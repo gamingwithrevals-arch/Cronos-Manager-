@@ -1,13 +1,15 @@
-//! Builds a ZIP archive from files and folders. The file manager's Compress action calls this.
-//! It writes to a temporary "<name>.part" file and renames it only when everything succeeded,
-//! so a failed or cancelled run never leaves a half-written archive behind.
+//! Builds ZIP, TAR, and TAR.GZ archives from files and folders with compression levels,
+//! optional AES-256 ZIP encryption, and optional multi-volume splitting (.001, .002, ...).
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use serde::Deserialize;
+use zip::aes::AesMode;
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::CompressionMethod;
 
@@ -18,57 +20,106 @@ pub struct CompressConfig {
     pub inputs: Vec<String>,
     #[serde(default)]
     pub store: bool,
+    #[serde(default = "default_format")]
+    pub format: String,
+    #[serde(default = "default_level")]
+    pub level: i64,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub split_bytes: u64,
+}
+
+fn default_format() -> String {
+    "zip".to_string()
+}
+
+fn default_level() -> i64 {
+    6
 }
 
 /// Returns (entries written, uncompressed bytes).
 pub fn compress(cfg: CompressConfig) -> Result<(usize, u64)> {
-    let output = PathBuf::from(&cfg.output);
     if cfg.inputs.is_empty() {
         bail!("Nothing to compress.");
     }
+    let output = PathBuf::from(&cfg.output);
     if output.exists() {
         bail!("A file named {} already exists. Choose another name.", output.display());
     }
+    if cfg.split_bytes > 0 {
+        let first_part = PathBuf::from(format!("{}.001", cfg.output));
+        if first_part.exists() {
+            bail!("Split archive {} already exists. Choose another name.", first_part.display());
+        }
+    }
+
     let part = PathBuf::from(format!("{}.part", cfg.output));
-    let file = File::create(&part).with_context(|| format!("creating {}", part.display()))?;
+    let fmt = cfg.format.trim().to_ascii_lowercase();
+    let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 9) };
+
+    let res = match fmt.as_str() {
+        "tar" => write_tar(&part, &cfg.inputs),
+        "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level as u32),
+        _ => write_zip(&part, &cfg.inputs, effective_level, cfg.password.as_deref()),
+    };
+
+    let (count, bytes) = match res {
+        Ok(stats) => stats,
+        Err(err) => {
+            let _ = fs::remove_file(&part);
+            return Err(err);
+        }
+    };
+
+    if cfg.split_bytes > 0 {
+        if let Err(err) = split_into_volumes(&part, &cfg.output, cfg.split_bytes) {
+            let _ = fs::remove_file(&part);
+            return Err(err);
+        }
+        let _ = fs::remove_file(&part);
+    } else {
+        fs::rename(&part, &output).with_context(|| format!("saving {}", output.display()))?;
+    }
+
+    Ok((count, bytes))
+}
+
+fn write_zip(
+    part: &Path,
+    inputs: &[String],
+    level: i64,
+    password: Option<&str>,
+) -> Result<(usize, u64)> {
+    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut writer = ZipWriter::new(file);
-    let method = if cfg.store {
+    let method = if level == 0 {
         CompressionMethod::Stored
     } else {
         CompressionMethod::Deflated
     };
-    let options = SimpleFileOptions::default().compression_method(method);
+    let mut options = SimpleFileOptions::default()
+        .compression_method(method)
+        .large_file(true);
+    if level > 0 {
+        options = options.compression_level(Some(level));
+    }
+    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+        options = options.with_aes_encryption(AesMode::Aes256, pwd);
+    }
+
     let mut count = 0usize;
     let mut bytes = 0u64;
-
-    if let Err(error) = write_inputs(&mut writer, &cfg.inputs, options, &mut count, &mut bytes) {
-        let _ = fs::remove_file(&part);
-        return Err(error);
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_zip_path(&mut writer, &path, &name, options, &mut count, &mut bytes)?;
     }
-    writer.finish().context("finishing the archive")?;
-    fs::rename(&part, &output).with_context(|| format!("saving {}", output.display()))?;
+    writer.finish().context("finishing ZIP archive")?;
     Ok((count, bytes))
 }
 
-fn write_inputs(
-    writer: &mut ZipWriter<File>,
-    inputs: &[String],
-    options: SimpleFileOptions,
-    count: &mut usize,
-    bytes: &mut u64,
-) -> Result<()> {
-    for input in inputs {
-        let path = PathBuf::from(input);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "item".to_string());
-        add_path(writer, &path, &name, options, count, bytes)?;
-    }
-    Ok(())
-}
-
-fn add_path(
+fn add_zip_path(
     writer: &mut ZipWriter<File>,
     path: &Path,
     name: &str,
@@ -78,7 +129,6 @@ fn add_path(
 ) -> Result<()> {
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if meta.file_type().is_symlink() {
-        // Links are skipped, so a link cannot pull in files outside the selection.
         return Ok(());
     }
     if meta.is_dir() {
@@ -86,16 +136,9 @@ fn add_path(
             .add_directory(format!("{name}/"), options)
             .with_context(|| format!("adding folder {name}"))?;
         *count += 1;
-        let mut children: Vec<PathBuf> = fs::read_dir(path)?
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .collect();
-        children.sort();
-        for child in children {
-            let child_name = child
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "item".to_string());
-            add_path(writer, &child, &format!("{name}/{child_name}"), options, count, bytes)?;
+        for child in sorted_children(path)? {
+            let child_name = file_name_of(&child);
+            add_zip_path(writer, &child, &format!("{name}/{child_name}"), options, count, bytes)?;
         }
     } else if meta.is_file() {
         writer
@@ -107,4 +150,117 @@ fn add_path(
         *count += 1;
     }
     Ok(())
+}
+
+fn write_tar(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
+    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let mut builder = tar::Builder::new(file);
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes)?;
+    }
+    builder.finish().context("finishing TAR archive")?;
+    Ok((count, bytes))
+}
+
+fn write_targz(part: &Path, inputs: &[String], level: u32) -> Result<(usize, u64)> {
+    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let encoder = GzEncoder::new(file, Compression::new(level.min(9)));
+    let mut builder = tar::Builder::new(encoder);
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes)?;
+    }
+    let encoder = builder.into_inner().context("finishing TAR stream")?;
+    encoder.finish().context("finishing GZIP stream")?;
+    Ok((count, bytes))
+}
+
+fn add_tar_path<W: Write>(
+    builder: &mut tar::Builder<W>,
+    path: &Path,
+    name: &str,
+    count: &mut usize,
+    bytes: &mut u64,
+) -> Result<()> {
+    let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        builder
+            .append_dir(name, path)
+            .with_context(|| format!("adding folder {name}"))?;
+        *count += 1;
+        for child in sorted_children(path)? {
+            let child_name = file_name_of(&child);
+            add_tar_path(builder, &child, &format!("{name}/{child_name}"), count, bytes)?;
+        }
+    } else if meta.is_file() {
+        builder
+            .append_path_with_name(path, name)
+            .with_context(|| format!("adding {name}"))?;
+        *bytes += meta.len();
+        *count += 1;
+    }
+    Ok(())
+}
+
+fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Result<()> {
+    let mut reader = File::open(part).context("opening archive for splitting")?;
+    let mut index = 1usize;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut created_parts: Vec<PathBuf> = Vec::new();
+
+    loop {
+        let mut written_in_vol = 0u64;
+        let mut vol_file: Option<File> = None;
+        let vol_path = PathBuf::from(format!("{base_output}.{:03}", index));
+
+        while written_in_vol < split_bytes {
+            let to_read = ((split_bytes - written_in_vol) as usize).min(buf.len());
+            let n = reader.read(&mut buf[..to_read])?;
+            if n == 0 {
+                break;
+            }
+            let file = match vol_file.as_mut() {
+                Some(f) => f,
+                None => {
+                    let f = File::create(&vol_path)
+                        .with_context(|| format!("creating {}", vol_path.display()))?;
+                    created_parts.push(vol_path.clone());
+                    vol_file = Some(f);
+                    vol_file.as_mut().unwrap()
+                }
+            };
+            file.write_all(&buf[..n])?;
+            written_in_vol += n as u64;
+        }
+
+        if vol_file.is_none() {
+            break;
+        }
+        index += 1;
+    }
+    Ok(())
+}
+
+fn sorted_children(path: &Path) -> Result<Vec<PathBuf>> {
+    let mut children: Vec<PathBuf> = fs::read_dir(path)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    children.sort();
+    Ok(children)
+}
+
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "item".to_string())
 }
