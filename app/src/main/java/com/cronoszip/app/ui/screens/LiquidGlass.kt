@@ -15,7 +15,7 @@ import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.SolidSurface
 import com.cronoszip.app.ui.theme.SolidSurfaceRim
 
-/** Unified card surface used across Browse, File Browser, and all panels to match GlassCard. */
+/** True translucent frosted glass modifier matching GlassCard across Browse and all sub-screens. */
 fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier {
     val shape = RoundedCornerShape(radius)
     return when {
@@ -26,14 +26,14 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
 
         AppPrefs.amoled -> this
             .clip(shape)
-            .background(Color(0xFF0A0E17))
+            .background(Color(0xFF0D0F14).copy(alpha = 0.90f))
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.05f),
-                        glow.copy(alpha = 0.28f),
+                        Color.White.copy(alpha = 0.16f),
+                        Color.White.copy(alpha = 0.04f),
+                        glow.copy(alpha = 0.24f),
                     ),
                 ),
                 shape = shape,
@@ -41,12 +41,12 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
 
         else -> this
             .clip(shape)
+            .background(Color(0xFF0A0D14).copy(alpha = 0.36f))
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0E2340),
-                        Color(0xFF0A1A30),
-                        Color(0xFF071324),
+                        Color.White.copy(alpha = 0.12f),
+                        Color.White.copy(alpha = 0.04f),
                     ),
                 ),
             )
@@ -55,8 +55,8 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
                 brush = Brush.linearGradient(
                     colors = listOf(
                         Color.White.copy(alpha = 0.28f),
-                        Color.White.copy(alpha = 0.06f),
-                        glow.copy(alpha = 0.30f),
+                        Color.White.copy(alpha = 0.07f),
+                        glow.copy(alpha = 0.28f),
                     ),
                 ),
                 shape = shape,
