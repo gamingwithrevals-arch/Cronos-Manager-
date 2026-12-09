@@ -1,0 +1,143 @@
+package com.cronoszip.app.service
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.cronoszip.app.MainActivity
+import com.cronoszip.app.R
+import com.cronoszip.app.data.LiveTaskStore
+import com.cronoszip.app.data.TransferProgress
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground service keeping large Copy, Move, and Delete operations alive across tab switches
+ * and backgrounding, while streaming live progress to both Android notifications and the Tasks tab.
+ */
+class FileOperationService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureChannel(this)
+        val notification = buildNotification(this, "File operation", "Preparing…", 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+        return START_NOT_STICKY
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "cronos_file_ops"
+        private const val NOTIF_ID = 4402
+
+        fun start(context: Context) {
+            runCatching { context.startForegroundService(Intent(context, FileOperationService::class.java)) }
+        }
+
+        fun stop(context: Context) {
+            runCatching { context.stopService(Intent(context, FileOperationService::class.java)) }
+        }
+
+        fun updateProgress(context: Context, p: TransferProgress) {
+            ensureChannel(context)
+            val pct = when {
+                p.totalBytes > 0L -> ((p.doneBytes * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
+                p.totalItems > 0 -> ((p.doneItems * 100) / p.totalItems).coerceIn(0, 100)
+                else -> 0
+            }
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            nm.notify(NOTIF_ID, buildNotification(context, "${p.title} (${p.doneItems}/${p.totalItems})", p.current, pct))
+        }
+
+        private fun ensureChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    nm.createNotificationChannel(
+                        NotificationChannel(CHANNEL_ID, "File operations", NotificationManager.IMPORTANCE_LOW),
+                    )
+                }
+            }
+        }
+
+        private fun buildNotification(context: Context, title: String, text: String, percent: Int) =
+            NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(text.ifBlank { "Working…" })
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setProgress(100, percent, percent == 0)
+                .setContentIntent(
+                    PendingIntent.getActivity(
+                        context,
+                        0,
+                        Intent(context, MainActivity::class.java),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
+                .build()
+    }
+}
+
+/** Coordinates background Copy/Move/Delete execution independent of screen lifecycle. */
+object BackgroundFileOps {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _completedTick = MutableStateFlow(0)
+    val completedTick = _completedTick.asStateFlow()
+
+    private val _lastMessage = MutableStateFlow<String?>(null)
+    val lastMessage = _lastMessage.asStateFlow()
+
+    fun clearMessage() {
+        _lastMessage.value = null
+    }
+
+    fun launch(
+        context: Context,
+        initial: TransferProgress,
+        work: suspend ((TransferProgress) -> Unit) -> Result<Int>,
+        successMessage: (Int) -> String,
+        cancelledMessage: String = "Cancelled.",
+        onFinished: (() -> Unit)? = null,
+    ) {
+        val appContext = context.applicationContext
+        FileOperationService.start(appContext)
+        LiveTaskStore.updateTransfer(initial)
+        FileOperationService.updateProgress(appContext, initial)
+
+        scope.launch {
+            val result = work { progress ->
+                LiveTaskStore.updateTransfer(progress)
+                FileOperationService.updateProgress(appContext, progress)
+            }
+            LiveTaskStore.updateTransfer(null)
+            FileOperationService.stop(appContext)
+            _lastMessage.value = result.fold(
+                onSuccess = {
+                    onFinished?.invoke()
+                    successMessage(it)
+                },
+                onFailure = { err ->
+                    if (err is InterruptedException) cancelledMessage
+                    else (err.message ?: "Operation failed.")
+                },
+            )
+            _completedTick.value += 1
+        }
+    }
+}
