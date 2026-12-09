@@ -1,5 +1,13 @@
 package com.cronoszip.app.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,14 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
@@ -39,33 +45,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.BuildConfig
 import com.cronoszip.app.data.AppPrefs
-import com.cronoszip.app.data.HistoryEntry
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.components.SectionLabel
 import com.cronoszip.app.ui.components.StatusPill
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
-import com.cronoszip.app.ui.theme.GlassWhite
 import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.util.formatBytes
-import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.util.hasStorageAccess
 import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
@@ -77,15 +81,25 @@ fun SettingsScreen(
     onOpenTheme: () -> Unit,
 ) {
     val settings = viewModel.settings
-    val history = viewModel.history
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var storageGranted by remember { mutableStateOf(hasStorageAccess(context)) }
-    var confirmClear by remember { mutableStateOf(false) }
+    var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notificationsGranted = granted || hasNotificationPermission(context)
+        if (!notificationsGranted) openNotificationSettings(context)
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) storageGranted = hasStorageAccess(context)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                storageGranted = hasStorageAccess(context)
+                notificationsGranted = hasNotificationPermission(context)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -99,10 +113,11 @@ fun SettingsScreen(
         item {
             ScreenHeader(
                 title = "Settings",
-                subtitle = "Theme, extraction safety & storage access",
+                subtitle = "Permissions, theme & extraction safety",
             )
         }
 
+        item { SectionLabel("Engine & permissions") }
         item {
             GlassCard(glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -111,7 +126,7 @@ fun SettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Extraction engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                         Text(
-                            if (viewModel.engineAvailable) "Rust core loaded and ready" else "Native library is unavailable in this build",
+                            if (viewModel.engineAvailable) "Rust core loaded and ready" else "Native library unavailable",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -121,27 +136,59 @@ fun SettingsScreen(
                         color = if (viewModel.engineAvailable) Success else Danger,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                Text("Version ${viewModel.appVersion} (code ${viewModel.appVersionCode})", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Spacer(Modifier.height(16.dp))
+
+                Spacer(Modifier.height(14.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                Spacer(Modifier.height(14.dp))
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Storage, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text("All files access", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         Text(
-                            if (storageGranted) "File access is enabled." else "Grant access to browse files outside the app folder.",
+                            if (storageGranted) "Enabled for full storage access." else "Required to browse & extract files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     if (storageGranted) StatusPill("Granted", Success)
-                    else SecondaryButton("Grant access", onClick = { requestAllFilesAccess(context) })
+                    else SecondaryButton("Allow", onClick = { requestAllFilesAccess(context) })
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                Spacer(Modifier.height(14.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Notifications, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Notifications", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text(
+                            if (notificationsGranted) "Shows live extraction & transfer alerts." else "Allow progress & completion alerts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if (notificationsGranted) {
+                        StatusPill("Granted", Success)
+                    } else {
+                        SecondaryButton("Allow") {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                openNotificationSettings(context)
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        item { SectionTitle("Appearance") }
+        item { SectionLabel("Appearance") }
         item {
             GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
                 Row(
@@ -166,7 +213,7 @@ fun SettingsScreen(
             }
         }
 
-        item { SectionTitle("Space safety") }
+        item { SectionLabel("Space safety") }
         item {
             GlassCard(contentPadding = PaddingValues(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -193,7 +240,7 @@ fun SettingsScreen(
             }
         }
 
-        item { SectionTitle("Extraction defaults") }
+        item { SectionLabel("Extraction defaults") }
         item {
             GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
                 SettingSwitch(
@@ -212,70 +259,31 @@ fun SettingsScreen(
             }
         }
 
-        item { SectionTitle("Recent archives", trailing = history.size.toString()) }
-        if (history.isEmpty()) {
-            item {
-                GlassCard(contentPadding = PaddingValues(18.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.History, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("Checked archives will appear here.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    }
-                }
-            }
-        } else {
-            items(history, key = { it.path }) { entry ->
-                HistoryRow(entry = entry, onClick = { viewModel.checkArchive(entry.path) })
-            }
-            item {
-                SecondaryButton(
-                    text = "Clear history",
-                    icon = Icons.Rounded.DeleteOutline,
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { confirmClear = true },
-                )
-            }
-        }
-
-        item { SectionTitle("About") }
+        item { SectionLabel("About") }
         item {
-            GlassCard(contentPadding = PaddingValues(18.dp)) {
-                Text("Cronos Manager", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Text("Version ${BuildConfig.VERSION_NAME} · Local file management & extraction", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Spacer(Modifier.height(8.dp))
+            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+                Text("Cronos Manager", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Archives stay on this device. The extraction engine verifies free space and archive integrity before processing.",
+                    text = "Cronos Manager is built by AizenEMU YT",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Version ${BuildConfig.VERSION_NAME} (code ${viewModel.appVersionCode})",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
+                Spacer(Modifier.height(14.dp))
+                PrimaryButton(
+                    text = "Support on YouTube",
+                    icon = Icons.Rounded.PlayArrow,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { uriHandler.openUri("https://youtube.com/@aizenemu") },
+                )
             }
         }
-    }
-
-    if (confirmClear) {
-        Dialog(onDismissRequest = { confirmClear = false }) {
-            GlassCard(glow = Danger) {
-                Text("Clear recent archives?", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                Text("This clears the list only. Archive files will not be changed.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton("Cancel", Modifier.weight(1f), onClick = { confirmClear = false })
-                    PrimaryButton("Clear", Modifier.weight(1f), onClick = {
-                        confirmClear = false
-                        viewModel.clearHistory()
-                    })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(title: String, trailing: String? = null) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
-        if (trailing != null) Text(trailing, style = MaterialTheme.typography.labelSmall, color = CronosCyan)
     }
 }
 
@@ -301,24 +309,19 @@ private fun SettingSwitch(
     if (!last) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
 }
 
-@Composable
-private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(GlassWhite.copy(alpha = 0.035f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.History, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f)) {
-            Text(entry.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${entry.status} · ${formatTime(entry.timestamp)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-        }
-        Spacer(Modifier.width(8.dp))
-        Text(entry.format.uppercase(), style = MaterialTheme.typography.labelSmall, color = if (entry.status.startsWith("Extracted")) Success else CronosCyan)
+private fun hasNotificationPermission(context: Context): Boolean {
+    val enabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else {
+        enabled
     }
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
 }
