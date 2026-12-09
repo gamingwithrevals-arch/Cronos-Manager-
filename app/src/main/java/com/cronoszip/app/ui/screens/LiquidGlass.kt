@@ -1,6 +1,5 @@
 package com.cronoszip.app.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,49 +11,55 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.ThemeMode
+import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.SolidSurface
 import com.cronoszip.app.ui.theme.SolidSurfaceRim
 
-/**
- * The app's panel surface. Normally a translucent liquid-glass panel with a bright rim.
- * Pure Material You swaps it for a solid Material 3 container, and AMOLED makes it solid black.
- */
-fun Modifier.liquidGlass(radius: Dp = 22.dp): Modifier {
+/** Unified card surface used across Browse, File Browser, and all panels to match GlassCard. */
+fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier {
     val shape = RoundedCornerShape(radius)
-    if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
-        return this
+    return when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> this
             .clip(shape)
             .background(SolidSurface)
-            .border(BorderStroke(1.dp, SolidSurfaceRim), shape)
-    }
-    if (AppPrefs.amoled) {
-        return this
+            .border(1.dp, SolidSurfaceRim, shape)
+
+        AppPrefs.amoled -> this
             .clip(shape)
-            .background(Color.Black)
-            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), shape)
-    }
-    return this
-        .clip(shape)
-        .background(
-            Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.16f),
-                    Color.White.copy(alpha = 0.05f),
-                    Color.White.copy(alpha = 0.09f),
-                ),
-            ),
-        )
-        .border(
-            BorderStroke(
-                1.dp,
-                Brush.linearGradient(
+            .background(Color(0xFF0A0E17))
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.55f),
-                        Color.White.copy(alpha = 0.08f),
                         Color.White.copy(alpha = 0.22f),
+                        Color.White.copy(alpha = 0.05f),
+                        glow.copy(alpha = 0.28f),
                     ),
                 ),
-            ),
-            shape,
-        )
+                shape = shape,
+            )
+
+        else -> this
+            .clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF0E2340),
+                        Color(0xFF0A1A30),
+                        Color(0xFF071324),
+                    ),
+                ),
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.28f),
+                        Color.White.copy(alpha = 0.06f),
+                        glow.copy(alpha = 0.30f),
+                    ),
+                ),
+                shape = shape,
+            )
+    }
 }
