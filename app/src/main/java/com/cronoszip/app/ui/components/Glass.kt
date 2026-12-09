@@ -52,10 +52,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
 import com.cronoszip.app.ui.theme.GlassWhite
+import com.cronoszip.app.ui.theme.SolidSurface
+import com.cronoszip.app.ui.theme.SolidSurfaceRim
 import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
@@ -95,27 +99,9 @@ fun BrandMark(
         )
         val w = size.width
         val stroke = w * 0.055f
-        drawLine(
-            color = Color.White,
-            start = Offset(w * 0.35f, w * 0.35f),
-            end = Offset(w * 0.65f, w * 0.35f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = Color.White,
-            start = Offset(w * 0.65f, w * 0.35f),
-            end = Offset(w * 0.35f, w * 0.65f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            color = Color.White,
-            start = Offset(w * 0.35f, w * 0.65f),
-            end = Offset(w * 0.65f, w * 0.65f),
-            strokeWidth = stroke,
-            cap = StrokeCap.Round,
-        )
+        drawLine(Color.White, Offset(w * 0.35f, w * 0.35f), Offset(w * 0.65f, w * 0.35f), stroke, StrokeCap.Round)
+        drawLine(Color.White, Offset(w * 0.65f, w * 0.35f), Offset(w * 0.35f, w * 0.65f), stroke, StrokeCap.Round)
+        drawLine(Color.White, Offset(w * 0.35f, w * 0.65f), Offset(w * 0.65f, w * 0.65f), stroke, StrokeCap.Round)
         drawCircle(
             color = if (animated) CronosCyan else Color.White.copy(alpha = 0.8f),
             radius = w * 0.042f,
@@ -148,23 +134,17 @@ fun Wordmark(
                     fontSize = textSize,
                     fontWeight = FontWeight.Black,
                     letterSpacing = (-1.4).sp,
-                    shadow = Shadow(
-                        color = CronosBlue.copy(alpha = 0.45f),
-                        blurRadius = 28f,
-                    ),
+                    shadow = Shadow(color = CronosBlue.copy(alpha = 0.45f), blurRadius = 28f),
                 ),
             )
             Text(
-                text = "Zip",
+                text = "Manager",
                 style = TextStyle(
                     color = TextPrimary,
                     fontSize = textSize,
                     fontWeight = FontWeight.Black,
                     letterSpacing = (-1.4).sp,
-                    shadow = Shadow(
-                        color = Color.White.copy(alpha = 0.18f),
-                        blurRadius = 22f,
-                    ),
+                    shadow = Shadow(color = Color.White.copy(alpha = 0.18f), blurRadius = 22f),
                 ),
             )
         }
@@ -172,26 +152,46 @@ fun Wordmark(
 }
 
 /**
- * The card used everywhere, including inside dialogs and overlays. It is solid dark blue now,
- * so the screen behind it no longer shows through. The blue border glow is kept.
+ * True translucent frosted glass surface with neutral tint (no hardcoded navy blue).
+ * Adapts automatically to Pure Material You and AMOLED black modes.
  */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: RoundedCornerShape = RoundedCornerShape(28.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
     glow: Color = CronosBlue,
-    contentPadding: PaddingValues = PaddingValues(20.dp),
+    contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(
-        modifier = modifier
+    val surfaceModifier = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
             .clip(shape)
+            .background(SolidSurface)
+            .border(1.dp, SolidSurfaceRim, shape)
+
+        AppPrefs.amoled -> Modifier
+            .clip(shape)
+            .background(Color(0xFF0D0F14).copy(alpha = 0.90f))
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.16f),
+                        Color.White.copy(alpha = 0.04f),
+                        glow.copy(alpha = 0.24f),
+                    ),
+                ),
+                shape = shape,
+            )
+
+        else -> Modifier
+            .clip(shape)
+            .background(Color(0xFF0A0D14).copy(alpha = 0.36f))
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0E2340),
-                        Color(0xFF0A1A30),
-                        Color(0xFF071324),
+                        Color.White.copy(alpha = 0.12f),
+                        Color.White.copy(alpha = 0.04f),
                     ),
                 ),
             )
@@ -199,13 +199,65 @@ fun GlassCard(
                 width = 1.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.34f),
+                        Color.White.copy(alpha = 0.28f),
+                        Color.White.copy(alpha = 0.07f),
+                        glow.copy(alpha = 0.28f),
+                    ),
+                ),
+                shape = shape,
+            )
+    }
+
+    Column(
+        modifier = modifier
+            .then(surfaceModifier)
+            .padding(contentPadding),
+        content = content,
+    )
+}
+
+/** High-legibility neutral frosted glass card for modal dialogs and action sheets. */
+@Composable
+fun GlassModalCard(
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(26.dp),
+    glow: Color = CronosCyan,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val surfaceModifier = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        Modifier
+            .clip(shape)
+            .background(SolidSurface)
+            .border(1.dp, SolidSurfaceRim, shape)
+    } else {
+        Modifier
+            .clip(shape)
+            .background(Color(0xFF0E1117).copy(alpha = 0.94f))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.09f),
+                        Color.White.copy(alpha = 0.02f),
+                    ),
+                ),
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.26f),
                         Color.White.copy(alpha = 0.06f),
                         glow.copy(alpha = 0.34f),
                     ),
                 ),
                 shape = shape,
             )
+    }
+
+    Column(
+        modifier = modifier
+            .then(surfaceModifier)
             .padding(contentPadding),
         content = content,
     )
@@ -219,23 +271,23 @@ fun PrimaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = modifier
-            .heightIn(min = 58.dp)
+            .heightIn(min = 52.dp)
             .clip(shape)
             .background(
                 if (enabled) {
-                    Brush.horizontalGradient(listOf(CronosBlue, Color(0xFF2478FF), CronosCyan))
+                    Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
                 } else {
                     Brush.horizontalGradient(
                         listOf(Color.White.copy(alpha = 0.09f), Color.White.copy(alpha = 0.05f)),
                     )
                 },
             )
-            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.35f else 0.08f), shape)
+            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.32f else 0.08f), shape)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 15.dp),
+            .padding(horizontal = 22.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -244,9 +296,9 @@ fun PrimaryButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (enabled) Color.White else TextSecondary,
-                modifier = Modifier.size(21.dp),
+                modifier = Modifier.size(20.dp),
             )
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(9.dp))
         }
         Text(
             text = text,
@@ -267,21 +319,21 @@ fun SecondaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(18.dp)
     Row(
         modifier = modifier
-            .heightIn(min = 52.dp)
+            .heightIn(min = 48.dp)
             .clip(shape)
-            .background(GlassWhite.copy(alpha = 0.055f))
+            .background(GlassWhite.copy(alpha = 0.07f))
             .border(
                 1.dp,
                 Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.04f)),
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f)),
                 ),
                 shape,
             )
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 13.dp),
+            .padding(horizontal = 18.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -290,14 +342,15 @@ fun SecondaryButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (enabled) TextPrimary else TextSecondary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(
             text = text,
             color = if (enabled) TextPrimary else TextSecondary,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -319,17 +372,17 @@ fun GlassChip(
             .background(
                 if (selected) {
                     Brush.horizontalGradient(
-                        listOf(CronosBlue.copy(alpha = 0.5f), CronosCyan.copy(alpha = 0.25f)),
+                        listOf(CronosBlue.copy(alpha = 0.36f), CronosCyan.copy(alpha = 0.20f)),
                     )
                 } else {
                     Brush.horizontalGradient(
-                        listOf(GlassWhite.copy(alpha = 0.06f), GlassWhite.copy(alpha = 0.025f)),
+                        listOf(GlassWhite.copy(alpha = 0.08f), GlassWhite.copy(alpha = 0.03f)),
                     )
                 },
             )
             .border(
                 1.dp,
-                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.11f),
+                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
                 shape,
             )
             .then(
@@ -343,7 +396,7 @@ fun GlassChip(
                     Modifier
                 },
             )
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 13.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -366,7 +419,7 @@ fun ScreenHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
@@ -378,6 +431,7 @@ fun ScreenHeader(
                 text = title,
                 style = MaterialTheme.typography.headlineSmall,
                 color = TextPrimary,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -401,10 +455,10 @@ fun ScreenHeader(
 fun BackCircle(onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(42.dp)
             .clip(CircleShape)
-            .background(GlassWhite.copy(alpha = 0.06f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+            .background(GlassWhite.copy(alpha = 0.08f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -412,7 +466,7 @@ fun BackCircle(onClick: () -> Unit) {
             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
             contentDescription = "Back",
             tint = TextPrimary,
-            modifier = Modifier.size(21.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -428,8 +482,8 @@ fun StatTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(GlassWhite.copy(alpha = 0.045f))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+            .background(GlassWhite.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -498,7 +552,7 @@ fun PlanBar(
     Canvas(modifier = modifier.fillMaxWidth().height(14.dp)) {
         val radius = size.height / 2f
         drawRoundRect(
-            color = Color.White.copy(alpha = 0.07f),
+            color = Color.White.copy(alpha = 0.08f),
             cornerRadius = CornerRadius(radius),
         )
         val needWidth = size.width * (needed.toFloat() / scale)
@@ -542,7 +596,7 @@ fun ProgressRing(
             val inset = stroke / 2f
             val arcSize = Size(size.width - stroke, size.height - stroke)
             drawArc(
-                color = Color.White.copy(alpha = 0.07f),
+                color = Color.White.copy(alpha = 0.08f),
                 startAngle = -90f,
                 sweepAngle = 360f,
                 useCenter = false,
@@ -552,7 +606,7 @@ fun ProgressRing(
             )
             val sweep = 360f * progress.coerceIn(0f, 1f)
             drawArc(
-                color = CronosBlue.copy(alpha = 0.28f),
+                color = CronosBlue.copy(alpha = 0.25f),
                 startAngle = -90f,
                 sweepAngle = sweep,
                 useCenter = false,
@@ -587,14 +641,10 @@ fun CheckingOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.66f))
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = {},
-            ),
+            .clickable(interactionSource = interaction, indication = null, onClick = {}),
         contentAlignment = Alignment.Center,
     ) {
-        GlassCard(modifier = Modifier.widthIn(max = 330.dp)) {
+        GlassModalCard(modifier = Modifier.widthIn(max = 330.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(38.dp),
@@ -604,17 +654,9 @@ fun CheckingOverlay(
                 )
                 Spacer(Modifier.width(16.dp))
                 Column {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                    )
+                    Text(message, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                     Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
             }
         }
@@ -630,17 +672,12 @@ fun StatusPill(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.12f))
-            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.38f), RoundedCornerShape(50))
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color),
-        )
+        Spacer(Modifier.size(6.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(6.dp))
         Text(
             text = text,
