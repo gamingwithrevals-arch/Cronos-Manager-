@@ -55,12 +55,14 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -107,6 +109,7 @@ import com.cronoszip.app.data.FileSort
 import com.cronoszip.app.data.FileTools
 import com.cronoszip.app.data.FileTransfer
 import com.cronoszip.app.data.ListOptions
+import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.data.PinnedStorage
 import com.cronoszip.app.data.SafStorage
 import com.cronoszip.app.data.SafTree
@@ -119,7 +122,6 @@ import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.SolidDialogCard
-import com.cronoszip.app.ui.components.StorageSpaceBar
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
@@ -158,12 +160,17 @@ private fun isTextEditable(name: String): Boolean {
     return ext in TEXT_EDITOR_EXTENSIONS || (name.startsWith(".") && !name.substring(1).contains('.'))
 }
 
-/** File kinds opened from the Home category tiles. */
+/** File kinds opened from the Home category dock. */
 private enum class Category(val label: String, val extensions: Set<String>, val emptyText: String) {
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
     Movies("Movies", setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v"), "No video files found in internal storage."),
     Music("Music", setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus"), "No music files found in internal storage."),
     Apk("APKs", setOf("apk"), "No APK files found in internal storage."),
+    Documents(
+        "Documents",
+        setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub"),
+        "No document files found in internal storage.",
+    ),
     Compress("Archives", setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz"), "No compressed files found in internal storage."),
 }
 
@@ -640,11 +647,19 @@ fun FileManagerScreen(
 
     fun runTransfer(paths: List<String>, cut: Boolean, dest: String, policy: ConflictPolicy) {
         scope.launch {
-            sel.progress = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
+            val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
+            sel.progress = initial
+            LiveTaskStore.updateTransfer(initial)
             val result = withContext(Dispatchers.IO) {
-                performTransfer(context, paths, cut, dest, policy) { p -> scope.launch { sel.progress = p } }
+                performTransfer(context, paths, cut, dest, policy) { p ->
+                    scope.launch {
+                        sel.progress = p
+                        LiveTaskStore.updateTransfer(p)
+                    }
+                }
             }
             sel.progress = null
+            LiveTaskStore.updateTransfer(null)
             result
                 .onSuccess { count ->
                     message = "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}."
@@ -703,11 +718,19 @@ fun FileManagerScreen(
     fun deletePaths(paths: List<String>) {
         if (paths.isEmpty()) return
         scope.launch {
-            sel.progress = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
+            val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
+            sel.progress = initial
+            LiveTaskStore.updateTransfer(initial)
             val result = withContext(Dispatchers.IO) {
-                deleteAll(context, paths) { p -> scope.launch { sel.progress = p } }
+                deleteAll(context, paths) { p ->
+                    scope.launch {
+                        sel.progress = p
+                        LiveTaskStore.updateTransfer(p)
+                    }
+                }
             }
             sel.progress = null
+            LiveTaskStore.updateTransfer(null)
             message = result.fold(
                 onSuccess = { "Deleted ${pluralItems(it)}." },
                 onFailure = { error ->
@@ -851,27 +874,26 @@ fun FileManagerScreen(
             },
             onMore = { showBrowserMenu = true },
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         FilesChipStrip(locationChips)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         SearchBar(query = query, onQuery = { query = it }, onClear = { query = "" })
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         if (granted) {
             PathCard(
                 title = activePane.category?.let { "All ${it.label.lowercase()}" }
                     ?: pathTitle(context, activePane.path),
                 itemCount = activeData.entries.size,
-                storagePath = root,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
         }
 
         if (batch.items.isNotEmpty()) {
             BatchPill(batch = batch, onClick = { showBatch = true })
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
         }
 
         message?.let {
@@ -879,7 +901,7 @@ fun FileManagerScreen(
                 text = it,
                 style = MaterialTheme.typography.bodySmall,
                 color = CronosCyan,
-                modifier = Modifier.padding(bottom = 8.dp),
+                modifier = Modifier.padding(bottom = 6.dp),
             )
         }
     }
@@ -1105,6 +1127,8 @@ fun FileManagerScreen(
 
     if (showBrowserMenu) {
         BrowserActionsDialog(
+            showHidden = showHiddenGlobal,
+            onToggleHidden = { AppPrefs.setShowHidden(context, it) },
             hasMount = activeMount != null,
             onSelectMode = {
                 showBrowserMenu = false
@@ -1653,37 +1677,35 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onClear: () -> U
     }
 }
 
+/** Compact path header bar without the redundant storage space bar. */
 @Composable
-private fun PathCard(title: String, itemCount: Int, storagePath: String) {
-    Column(
+private fun PathCard(title: String, itemCount: Int) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glassSurface(16.dp)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .glassSurface(14.dp)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(CronosCyan.copy(alpha = 0.14f))
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text(text = pluralItems(itemCount), style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 10.sp)
-            }
+        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(CronosCyan.copy(alpha = 0.14f))
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+            Text(text = pluralItems(itemCount), style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 10.sp)
         }
-        Spacer(Modifier.height(5.dp))
-        StorageSpaceBar(path = storagePath)
     }
 }
 
@@ -1850,6 +1872,8 @@ private fun SelectionDock(
 
 @Composable
 private fun BrowserActionsDialog(
+    showHidden: Boolean,
+    onToggleHidden: (Boolean) -> Unit,
     hasMount: Boolean,
     onSelectMode: () -> Unit,
     onAddStorage: () -> Unit,
@@ -1860,8 +1884,27 @@ private fun BrowserActionsDialog(
     Dialog(onDismissRequest = onDismiss) {
         SolidDialogCard(glow = CronosCyan) {
             Text("Browser actions", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-            Text("Manage selection and external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text("Display, selection and external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.04f))
+                    .clickable { onToggleHidden(!showHidden) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Visibility, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show hidden files", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                Switch(checked = showHidden, onCheckedChange = onToggleHidden)
+            }
 
             BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, zip, extract or delete", onSelectMode)
             BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
