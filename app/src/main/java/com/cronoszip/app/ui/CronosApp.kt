@@ -51,8 +51,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.BatchExtractor
 import com.cronoszip.app.data.BrowserMode
 import com.cronoszip.app.data.CheckData
+import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.data.UiEffect
 import com.cronoszip.app.service.ExtractionNotifications
@@ -78,9 +80,8 @@ import com.cronoszip.app.ui.screens.FileManagerScreen
 import com.cronoszip.app.ui.screens.InstalledAppsScreen
 import com.cronoszip.app.ui.screens.LanTransferScreen
 import com.cronoszip.app.ui.screens.SettingsScreen
+import com.cronoszip.app.ui.screens.TasksScreen
 import com.cronoszip.app.ui.screens.ThemeScreen
-import com.cronoszip.app.ui.screens.ToolsScreen
-import com.cronoszip.app.ui.screens.UpdaterScreen
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
@@ -97,10 +98,9 @@ private object Routes {
     const val Details = "details"
     const val Settings = "settings"
     const val Files = "files"
-    const val Update = "update"
     const val ThemePicker = "theme"
     const val Lan = "lan"
-    const val Tools = "tools"
+    const val Tasks = "tasks"
     const val ArchivePattern = "archive/{path}"
 
     fun browser(mode: BrowserMode) = "browser/${mode.name}"
@@ -112,6 +112,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val appContext = LocalContext.current
     remember { AppPrefs.load(appContext) }
     val extraction by viewModel.extraction.collectAsState()
+    val batchState by BatchExtractor.state.collectAsState()
+    val activeTransfer by LiveTaskStore.transfer.collectAsState()
     var wasRunning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
@@ -128,10 +130,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val currentTab: MainTab? = when (backStack?.destination?.route) {
         Routes.Home -> MainTab.Home
         Routes.Files -> MainTab.Browse
-        Routes.Tools -> MainTab.Tools
+        Routes.Tasks -> MainTab.Tasks
         Routes.Settings -> MainTab.Settings
         else -> null
     }
+    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
     KeepScreenOn(active = extraction.running)
 
@@ -195,13 +198,18 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         Column(Modifier.fillMaxSize()) {
             NavHost(navController = nav, startDestination = Routes.Home, modifier = Modifier.weight(1f)) {
                 composable(Routes.Home) {
-                    DashboardScreen { category, folder ->
-                        BrowseRequests.pending = BrowseRequest(category, folder)
-                        nav.navigate(Routes.Files) {
-                            popUpTo(Routes.Home) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    }
+                    DashboardScreen(
+                        onOpenBrowse = { category, folder ->
+                            BrowseRequests.pending = BrowseRequest(category, folder)
+                            nav.navigate(Routes.Files) {
+                                popUpTo(Routes.Home) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
+                        onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
+                        onOpenBackupApps = { showApps = true },
+                        onOpenLan = { nav.navigate(Routes.Lan) },
+                    )
                 }
                 composable(Routes.Files) {
                     FileManagerScreen(
@@ -209,18 +217,16 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
                     )
                 }
-                composable(Routes.Tools) {
-                    ToolsScreen(
-                        onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
-                        onOpenApps = { showApps = true },
-                        onOpenLan = { nav.navigate(Routes.Lan) },
+                composable(Routes.Tasks) {
+                    TasksScreen(
+                        viewModel = viewModel,
+                        onOpenExtractScreen = { nav.navigate(Routes.Extract) { launchSingleTop = true } },
                     )
                 }
                 composable(Routes.Settings) {
                     SettingsScreen(
                         viewModel = viewModel,
                         onOpenTheme = { nav.navigate(Routes.ThemePicker) },
-                        onOpenUpdate = { nav.navigate(Routes.Update) },
                     )
                 }
                 composable(Routes.ArchivePattern, listOf(navArgument("path") { type = NavType.StringType })) { entry ->
@@ -267,12 +273,15 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     )
                 }
                 composable(Routes.Details) { ArchiveDetailsScreen(viewModel) { nav.popBackStack() } }
-                composable(Routes.ThemePicker) { ThemeScreen { nav.popBackStack() } }
+                composable(Routes.ThemePicker) { ThemeScreen(viewModel = viewModel) { nav.popBackStack() } }
                 composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
-                composable(Routes.Update) { UpdaterScreen(viewModel) { nav.popBackStack() } }
             }
             if (currentTab != null) {
-                BottomNav(selected = currentTab, onSelect = { navigateTab(nav, it) })
+                BottomNav(
+                    selected = currentTab,
+                    onSelect = { navigateTab(nav, it) },
+                    hasActiveTasks = hasActiveTasks,
+                )
             }
         }
 
@@ -392,7 +401,7 @@ private fun navigateTab(nav: NavHostController, tab: MainTab) {
     val route = when (tab) {
         MainTab.Home -> Routes.Home
         MainTab.Browse -> Routes.Files
-        MainTab.Tools -> Routes.Tools
+        MainTab.Tasks -> Routes.Tasks
         MainTab.Settings -> Routes.Settings
     }
     nav.navigate(route) {
