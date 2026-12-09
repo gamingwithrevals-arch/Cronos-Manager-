@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +39,7 @@ import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 
-/** The Tools tab: archive, app, network, theme and update tools in one place. */
+/** Action shortcuts for archive, app, network, and external-storage tools. */
 @Composable
 fun ToolsScreen(
     onOpenExtract: () -> Unit,
@@ -52,105 +49,37 @@ fun ToolsScreen(
     onOpenUpdate: () -> Unit,
 ) {
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ScreenHeader(
-            title = "Tools",
-            subtitle = "Extract, share and keep the app current",
-        )
-        ToolRow(
-            icon = Icons.Rounded.Archive,
-            title = "Extract archives",
-            subtitle = "Open a zip, 7z, tar or rar file",
-            color = CronosBlue,
-            onClick = onOpenExtract,
-        )
-        ToolRow(
-            icon = Icons.Rounded.Apps,
-            title = "Installed apps",
-            subtitle = "Browse and back up apps on this phone",
-            color = CronosCyan,
-            onClick = onOpenApps,
-        )
-        ToolRow(
-            icon = Icons.Rounded.Wifi,
-            title = "LAN transfer",
-            subtitle = "Share files between two phones on Wi-Fi",
-            color = CronosBlue,
-            onClick = onOpenLan,
-        )
-        ToolRow(
-            icon = Icons.Rounded.Palette,
-            title = "Theme & colours",
-            subtitle = "Cronos blue, phone colours or your own",
-            color = CronosCyan,
-            onClick = onOpenTheme,
-        )
-        ToolRow(
-            icon = Icons.Rounded.Refresh,
-            title = "Check for updates",
-            subtitle = "See if a newer version is available",
-            color = CronosBlue,
-            onClick = onOpenUpdate,
-        )
+        ScreenHeader(title = "Tools")
+        ToolRow(Icons.Rounded.Archive, "Extract archives", "Open an archive and choose where to extract it.", CronosBlue, onOpenExtract)
+        ToolRow(Icons.Rounded.Apps, "Installed apps", "Browse and back up apps on this device.", CronosCyan, onOpenApps)
+        ToolRow(Icons.Rounded.Wifi, "LAN transfer", "Transfer files between devices on the same Wi-Fi network.", CronosBlue, onOpenLan)
     }
 }
 
 @Composable
-private fun ToolRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    color: Color,
-    onClick: () -> Unit,
-) {
+private fun ToolRow(icon: ImageVector, title: String, subtitle: String, color: Color, onClick: () -> Unit) {
     GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         glow = color,
         contentPadding = PaddingValues(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(color.copy(alpha = 0.18f)),
+                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(color.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = color,
-                    modifier = Modifier.size(22.dp),
-                )
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = TextSecondary,
-                modifier = Modifier.size(20.dp),
-            )
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
         }
     }
 }
