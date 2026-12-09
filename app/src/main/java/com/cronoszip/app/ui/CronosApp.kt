@@ -228,8 +228,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         viewModel = viewModel,
                         path = entry.arguments?.getString("path").orEmpty(),
                         onBack = { nav.popBackStack() },
-                        onPickFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                        onOpenFiles = {
+                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
+                        onDone = {
                             nav.navigate(Routes.Files) {
                                 popUpTo(Routes.Files) { inclusive = false }
                                 launchSingleTop = true
@@ -250,14 +250,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     ExtractSetupScreen(
                         viewModel = viewModel,
                         onBack = { nav.popBackStack() },
-                        onPickFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                        onOpenDetails = { nav.navigate(Routes.Details) },
+                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
+                        onViewContents = { nav.navigate(Routes.Details) },
                     )
                 }
                 composable(Routes.Extract) {
                     ExtractingScreen(
                         viewModel = viewModel,
-                        onOpenFiles = {
+                        onDone = {
                             nav.navigate(Routes.Files) {
                                 popUpTo(Routes.Files) { inclusive = false }
                                 launchSingleTop = true
