@@ -42,23 +42,28 @@ import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
+import com.cronoszip.app.viewmodel.CronosViewModel
 
 private val customSwatches = listOf(
-    0xFF2F7CFF.toInt(), // Cronos Blue
-    0xFF00C2FF.toInt(), // Electric Cyan
-    0xFF7C4DFF.toInt(), // Deep Violet
-    0xFFFF4D8D.toInt(), // Neon Rose
-    0xFFFF6B6B.toInt(), // Coral Red
-    0xFFFF9F43.toInt(), // Amber Orange
-    0xFF4ADE80.toInt(), // Emerald Green
-    0xFF14B8A6.toInt(), // Teal
+    0xFF2F7CFF.toInt(),
+    0xFF00C2FF.toInt(),
+    0xFF7C4DFF.toInt(),
+    0xFFFF4D8D.toInt(),
+    0xFFFF6B6B.toInt(),
+    0xFFFF9F43.toInt(),
+    0xFF4ADE80.toInt(),
+    0xFF14B8A6.toInt(),
 )
 
 @Composable
-fun ThemeScreen(onBack: () -> Unit) {
+fun ThemeScreen(
+    viewModel: CronosViewModel,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val currentMode = AppPrefs.themeMode
     val currentColor = AppPrefs.customThemeColor
+    val settings = viewModel.settings
 
     Column(
         modifier = Modifier
@@ -71,7 +76,7 @@ fun ThemeScreen(onBack: () -> Unit) {
     ) {
         ScreenHeader(
             title = "Theme & colours",
-            subtitle = "Choose how Cronos Manager looks across every screen",
+            subtitle = "Palette, AMOLED black & liquid background motion",
             onBack = onBack,
         )
 
@@ -86,26 +91,14 @@ fun ThemeScreen(onBack: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Text(mode.label, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = mode.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
+                        Text(mode.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                     if (selected) {
                         Spacer(Modifier.width(12.dp))
                         Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(CronosCyan.copy(alpha = 0.20f)),
+                            modifier = Modifier.size(28.dp).clip(CircleShape).background(CronosCyan.copy(alpha = 0.20f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Rounded.Check, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
@@ -131,9 +124,7 @@ fun ThemeScreen(onBack: () -> Unit) {
                                     .clickable { AppPrefs.setTheme(context, ThemeMode.Custom, argb) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (picked) {
-                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
+                                if (picked) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -141,11 +132,12 @@ fun ThemeScreen(onBack: () -> Unit) {
             }
         }
 
-        GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { AppPrefs.setAmoled(context, !AppPrefs.amoled) },
+                    .clickable { AppPrefs.setAmoled(context, !AppPrefs.amoled) }
+                    .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -153,9 +145,24 @@ fun ThemeScreen(onBack: () -> Unit) {
                     Text("Pure #000000 canvas behind every screen.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
+                Switch(checked = AppPrefs.amoled, onCheckedChange = { AppPrefs.setAmoled(context, it) })
+            }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.updateSettings(settings.copy(animations = !settings.animations)) }
+                    .padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Liquid background motion", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("Animate the background waves and glow.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                Spacer(Modifier.width(12.dp))
                 Switch(
-                    checked = AppPrefs.amoled,
-                    onCheckedChange = { AppPrefs.setAmoled(context, it) },
+                    checked = settings.animations,
+                    onCheckedChange = { viewModel.updateSettings(settings.copy(animations = it)) },
                 )
             }
         }
