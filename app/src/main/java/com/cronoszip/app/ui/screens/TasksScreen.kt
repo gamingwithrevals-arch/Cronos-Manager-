@@ -1,6 +1,7 @@
 package com.cronoszip.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -29,6 +32,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,14 +42,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.BatchExtractor
 import com.cronoszip.app.data.BatchStatus
 import com.cronoszip.app.data.FileTransfer
+import com.cronoszip.app.data.HistoryEntry
 import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.ui.components.GlassCard
+import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.components.SectionLabel
 import com.cronoszip.app.ui.components.StatusPill
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -54,9 +64,10 @@ import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
+import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.viewmodel.CronosViewModel
 
-/** Live task manager displaying ongoing extractions, batch queues, and file copy/move/delete jobs. */
+/** Live task center showing active extractions, batch queues, transfers, and recent archive history. */
 @Composable
 fun TasksScreen(
     viewModel: CronosViewModel,
@@ -65,11 +76,13 @@ fun TasksScreen(
     val extraction by viewModel.extraction.collectAsState()
     val batch by BatchExtractor.state.collectAsState()
     val transfer by LiveTaskStore.transfer.collectAsState()
+    val history = viewModel.history
+    var confirmClear by remember { mutableStateOf(false) }
 
     val hasExtraction = extraction.running || extraction.paused
     val hasBatch = batch.items.isNotEmpty()
     val hasTransfer = transfer != null
-    val hasAny = hasExtraction || hasBatch || hasTransfer
+    val hasAnyActive = hasExtraction || hasBatch || hasTransfer
 
     Column(
         modifier = Modifier
@@ -82,27 +95,27 @@ fun TasksScreen(
     ) {
         ScreenHeader(
             title = "Tasks",
-            subtitle = "Live extractions, batch queues & file transfers",
+            subtitle = "Live transfers, extractions & recent archive history",
         )
 
-        if (!hasAny) {
-            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(22.dp)) {
+        if (!hasAnyActive) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(44.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Success.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Success, modifier = Modifier.size(24.dp))
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Success, modifier = Modifier.size(23.dp))
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text("No active tasks", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Running archive extractions, batch queues, and copy/move/delete jobs appear here in real time.",
+                            "Active extractions, batch queues, and copy/move/delete transfers appear here live.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -194,7 +207,7 @@ fun TasksScreen(
                             .fillMaxWidth()
                             .padding(vertical = 3.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(GlassWhite.copy(alpha = 0.04f))
+                            .background(GlassWhite.copy(alpha = 0.05f))
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -244,5 +257,73 @@ fun TasksScreen(
                 SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = { FileTransfer.cancel() })
             }
         }
+
+        // Recent Archive Extraction History (moved here from Settings)
+        SectionLabel("Recent archives", trailing = history.size.toString())
+        if (history.isEmpty()) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Extracted and checked archives will appear here.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
+        } else {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                history.forEachIndexed { index, entry ->
+                    if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+                    TaskHistoryRow(entry = entry, onClick = { viewModel.checkArchive(entry.path) })
+                }
+            }
+            SecondaryButton(
+                text = "Clear history",
+                icon = Icons.Rounded.DeleteOutline,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { confirmClear = true },
+            )
+        }
+    }
+
+    if (confirmClear) {
+        Dialog(onDismissRequest = { confirmClear = false }) {
+            GlassModalCard(glow = Danger) {
+                Text("Clear recent archives?", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+                Spacer(Modifier.height(8.dp))
+                Text("This clears the history list only. Your archive files are not modified.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f), onClick = { confirmClear = false })
+                    PrimaryButton("Clear", Modifier.weight(1f), onClick = {
+                        confirmClear = false
+                        viewModel.clearHistory()
+                    })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskHistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.History, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(entry.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${entry.status} · ${formatTime(entry.timestamp)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = entry.format.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (entry.status.startsWith("Extracted")) Success else CronosCyan,
+        )
     }
 }
