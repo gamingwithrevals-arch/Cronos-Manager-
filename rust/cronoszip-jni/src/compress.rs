@@ -9,9 +9,8 @@ use anyhow::{bail, Context, Result};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::Deserialize;
-use zip::aes::AesMode;
 use zip::write::{SimpleFileOptions, ZipWriter};
-use zip::CompressionMethod;
+use zip::{AesMode, CompressionMethod};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,32 +97,27 @@ fn write_zip(
     } else {
         CompressionMethod::Deflated
     };
-    let mut options = SimpleFileOptions::default()
-        .compression_method(method)
-        .large_file(true);
-    if level > 0 {
-        options = options.compression_level(Some(level));
-    }
-    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
-        options = options.with_aes_encryption(AesMode::Aes256, pwd);
-    }
+    let pwd = password.filter(|p| !p.is_empty());
 
     let mut count = 0usize;
     let mut bytes = 0u64;
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_zip_path(&mut writer, &path, &name, options, &mut count, &mut bytes)?;
+        add_zip_path(&mut writer, &path, &name, method, level, pwd, &mut count, &mut bytes)?;
     }
     writer.finish().context("finishing ZIP archive")?;
     Ok((count, bytes))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_zip_path(
     writer: &mut ZipWriter<File>,
     path: &Path,
     name: &str,
-    options: SimpleFileOptions,
+    method: CompressionMethod,
+    level: i64,
+    password: Option<&str>,
     count: &mut usize,
     bytes: &mut u64,
 ) -> Result<()> {
@@ -131,19 +125,43 @@ fn add_zip_path(
     if meta.file_type().is_symlink() {
         return Ok(());
     }
+
+    let mut base_options = SimpleFileOptions::default()
+        .compression_method(method)
+        .large_file(true);
+    if level > 0 {
+        base_options = base_options.compression_level(Some(level));
+    }
+
     if meta.is_dir() {
         writer
-            .add_directory(format!("{name}/"), options)
+            .add_directory(format!("{name}/"), base_options)
             .with_context(|| format!("adding folder {name}"))?;
         *count += 1;
         for child in sorted_children(path)? {
             let child_name = file_name_of(&child);
-            add_zip_path(writer, &child, &format!("{name}/{child_name}"), options, count, bytes)?;
+            add_zip_path(
+                writer,
+                &child,
+                &format!("{name}/{child_name}"),
+                method,
+                level,
+                password,
+                count,
+                bytes,
+            )?;
         }
     } else if meta.is_file() {
-        writer
-            .start_file(name, options)
-            .with_context(|| format!("adding {name}"))?;
+        if let Some(pwd) = password {
+            let encrypted = base_options.with_aes_encryption(AesMode::Aes256, pwd);
+            writer
+                .start_file(name, encrypted)
+                .with_context(|| format!("adding {name}"))?;
+        } else {
+            writer
+                .start_file(name, base_options)
+                .with_context(|| format!("adding {name}"))?;
+        }
         let mut source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let copied = io::copy(&mut source, writer)?;
         *bytes += copied;
@@ -216,7 +234,6 @@ fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Resul
     let mut reader = File::open(part).context("opening archive for splitting")?;
     let mut index = 1usize;
     let mut buf = vec![0u8; 256 * 1024];
-    let mut created_parts: Vec<PathBuf> = Vec::new();
 
     loop {
         let mut written_in_vol = 0u64;
@@ -234,7 +251,6 @@ fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Resul
                 None => {
                     let f = File::create(&vol_path)
                         .with_context(|| format!("creating {}", vol_path.display()))?;
-                    created_parts.push(vol_path.clone());
                     vol_file = Some(f);
                     vol_file.as_mut().unwrap()
                 }
