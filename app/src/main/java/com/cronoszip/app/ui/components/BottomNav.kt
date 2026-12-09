@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,12 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,22 +34,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
+import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 
-/** The four main tabs of the app. */
+/** The four main tabs of Cronos Manager. */
 enum class MainTab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Rounded.Home),
     Browse("Browse", Icons.Rounded.Folder),
-    Tools("Tools", Icons.Rounded.Build),
+    Tasks("Tasks", Icons.Rounded.Sync),
     Settings("Settings", Icons.Rounded.Settings),
 }
 
-/** A floating glass bar with the four main tabs. Sits at the bottom of the main screens. */
 @Composable
 fun BottomNav(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
+    hasActiveTasks: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(32.dp)
@@ -67,6 +70,7 @@ fun BottomNav(
             BottomNavItem(
                 tab = tab,
                 selected = tab == selected,
+                showBadge = tab == MainTab.Tasks && hasActiveTasks,
                 onClick = { onSelect(tab) },
                 modifier = Modifier.weight(1f),
             )
@@ -78,6 +82,7 @@ fun BottomNav(
 private fun BottomNavItem(
     tab: MainTab,
     selected: Boolean,
+    showBadge: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
@@ -89,12 +94,23 @@ private fun BottomNavItem(
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(
-            imageVector = tab.icon,
-            contentDescription = tab.label,
-            tint = if (selected) CronosCyan else TextSecondary,
-            modifier = Modifier.size(24.dp),
-        )
+        Box {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = tab.label,
+                tint = if (selected) CronosCyan else TextSecondary,
+                modifier = Modifier.size(24.dp),
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Success),
+                )
+            }
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             text = tab.label,
