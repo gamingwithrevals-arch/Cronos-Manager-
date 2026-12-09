@@ -7,18 +7,19 @@ import androidx.compose.runtime.setValue
 
 /** Available app theme palettes. */
 enum class ThemeMode(val label: String, val description: String) {
-    Cronos("Cronos blue", "The original Cronos Manager look."),
-    Material("Phone colours (Material You)", "Colours taken from your wallpaper. Needs Android 12 or newer."),
-    PureMaterial("Pure Material You", "Solid Material You colours with no glass. Needs Android 12 or newer."),
-    Custom("Custom colour", "One accent colour you pick, used across the whole app."),
+    Cronos("Cronos blue", "The original Cronos Manager deep navy glass look."),
+    Material("Phone colours (Material You)", "Dynamic accents from your wallpaper (Android 12+)."),
+    PureMaterial("Pure Material You", "Solid Material You surfaces without glass (Android 12+)."),
+    Custom("Custom colour", "Pick one accent colour used across the entire app."),
 }
 
-/** App-wide display settings, persisted immediately and restored on launch. */
+/** App-wide display and browsing preferences, persisted immediately and restored on launch. */
 object AppPrefs {
     private const val PREFS = "cronoszip.prefs"
     private const val KEY_AMOLED = "amoled"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_CUSTOM_THEME_COLOR = "custom_theme_color"
+    private const val KEY_SHOW_HIDDEN = "show_hidden"
     private var loaded = false
 
     var amoled by mutableStateOf(false)
@@ -30,20 +31,31 @@ object AppPrefs {
     var customThemeColor by mutableStateOf(0xFF2F7CFF.toInt())
         private set
 
+    var showHidden by mutableStateOf(false)
+        private set
+
     fun load(context: Context) {
         if (loaded) return
         loaded = true
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         amoled = prefs.getBoolean(KEY_AMOLED, false)
         themeMode = prefs.getString(KEY_THEME_MODE, null)
             ?.let { saved -> ThemeMode.entries.firstOrNull { it.name == saved } }
             ?: ThemeMode.Cronos
         customThemeColor = prefs.getInt(KEY_CUSTOM_THEME_COLOR, 0xFF2F7CFF.toInt())
+        showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false)
     }
 
     fun setAmoled(context: Context, value: Boolean) {
+        load(context)
         amoled = value
-        preferences(context).edit().putBoolean(KEY_AMOLED, value).commit()
+        preferences(context).edit().putBoolean(KEY_AMOLED, value).apply()
+    }
+
+    fun setShowHidden(context: Context, value: Boolean) {
+        load(context)
+        showHidden = value
+        preferences(context).edit().putBoolean(KEY_SHOW_HIDDEN, value).apply()
     }
 
     fun setTheme(context: Context, mode: ThemeMode, customColor: Int = customThemeColor) {
@@ -53,7 +65,7 @@ object AppPrefs {
         preferences(context).edit()
             .putString(KEY_THEME_MODE, mode.name)
             .putInt(KEY_CUSTOM_THEME_COLOR, customColor)
-            .commit()
+            .apply()
     }
 
     private fun preferences(context: Context) = context.applicationContext
