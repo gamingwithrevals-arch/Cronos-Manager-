@@ -1,7 +1,9 @@
 package com.cronoszip.app.ui.screens
 
+import android.content.Context
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,13 +31,12 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,7 +45,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,19 +77,18 @@ import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.requestAllFilesAccess
 import java.io.File
-import java.nio.file.Files
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 
-private class DashFolder(val name: String, val path: String, val items: Int, val modified: Long)
+private data class ExternalDrive(
+    val label: String,
+    val path: String?,
+    val space: VolumeSpace?,
+)
 
-private data class QuickCategory(
-    val contentDescription: String,
-    val color: Color,
+private data class DashTileSpec(
+    val title: String,
     val icon: ImageVector,
+    val color: Color,
     val onClick: () -> Unit,
 )
 
@@ -104,30 +103,36 @@ fun DashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val compact = configuration.screenWidthDp < 360
-    val rootFile = dashStorageRoot()
-    val rootPath = rootFile.absolutePath
+    val rootPath = dashStorageRoot().absolutePath
     var granted by remember { mutableStateOf(dashHasAllFilesAccess()) }
+    var externalDrives by remember { mutableStateOf(detectExternalDrives(context)) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) granted = dashHasAllFilesAccess()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = dashHasAllFilesAccess()
+                externalDrives = detectExternalDrives(context)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val recentFolders by produceState<List<DashFolder>?>(initialValue = null, key1 = granted) {
-        value = if (granted) dashScanFolders(rootFile) else emptyList()
-    }
     val space = remember(rootPath) { volumeSpace(rootPath) }
 
     val categories = listOf(
-        QuickCategory("Images", CronosBlue, Icons.Rounded.Image) { onOpenBrowse("Images", null) },
-        QuickCategory("Videos", Color(0xFFFF4D8D), Icons.Rounded.PlayArrow) { onOpenBrowse("Movies", null) },
-        QuickCategory("Audio", Color(0xFFFF9F43), Icons.Rounded.MusicNote) { onOpenBrowse("Music", null) },
-        QuickCategory("APKs", Color(0xFF4ADE80), Icons.Rounded.Apps) { onOpenBrowse("Apk", null) },
-        QuickCategory("Documents", Color(0xFFFFC857), Icons.Rounded.Description) { onOpenBrowse("Documents", null) },
-        QuickCategory("Downloads", CronosCyan, Icons.Rounded.Download) { onOpenBrowse(null, File(rootPath, "Download").absolutePath) },
+        DashTileSpec("Images", Icons.Rounded.Image, CronosBlue) { onOpenBrowse("Images", null) },
+        DashTileSpec("Videos", Icons.Rounded.PlayArrow, Color(0xFFFF4D8D)) { onOpenBrowse("Movies", null) },
+        DashTileSpec("Audio", Icons.Rounded.MusicNote, Color(0xFFFF9F43)) { onOpenBrowse("Music", null) },
+        DashTileSpec("APKs", Icons.Rounded.Apps, Color(0xFF4ADE80)) { onOpenBrowse("Apk", null) },
+        DashTileSpec("Documents", Icons.Rounded.Description, Color(0xFFFFC857)) { onOpenBrowse("Documents", null) },
+        DashTileSpec("Downloads", Icons.Rounded.Download, CronosCyan) { onOpenBrowse(null, File(rootPath, "Download").absolutePath) },
+    )
+
+    val quickTools = listOf(
+        DashTileSpec("Extract", Icons.Rounded.Archive, CronosBlue, onOpenExtract),
+        DashTileSpec("Backup App", Icons.Rounded.Apps, Color(0xFF4ADE80), onOpenBackupApps),
+        DashTileSpec("LAN Transfer", Icons.Rounded.Wifi, CronosCyan, onOpenLan),
     )
 
     Column(
@@ -136,12 +141,13 @@ fun DashboardScreen(
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = if (compact) 12.dp else 16.dp)
-            .padding(top = 8.dp, bottom = 116.dp),
+            .padding(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         DashHeader(onSearch = { onOpenBrowse(null, null) })
         if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
 
+        // Internal Storage Card
         GlassCard(
             modifier = Modifier.fillMaxWidth().clickable { onOpenBrowse(null, rootPath) },
             contentPadding = PaddingValues(if (compact) 14.dp else 18.dp),
@@ -149,122 +155,67 @@ fun DashboardScreen(
             DashStorageSummary(space = space, compact = compact)
         }
 
-        // Minimal icon-only category dock (clean, zero text clutter)
-        SectionLabel("Categories")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            categories.forEach { cat ->
-                GlassCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(58.dp)
-                        .clickable(onClick = cat.onClick),
-                    shape = RoundedCornerShape(18.dp),
-                    glow = cat.color,
-                    contentPadding = PaddingValues(0.dp),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = cat.icon,
-                            contentDescription = cat.contentDescription,
-                            tint = cat.color,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
+        // Only shown when a physical SD card or USB drive is actually mounted
+        if (externalDrives.isNotEmpty()) {
+            SectionLabel("External storage")
+            externalDrives.forEach { drive ->
+                ExternalDriveCard(drive = drive) {
+                    onOpenBrowse(null, drive.path)
                 }
             }
         }
 
-        // Quick Tools moved onto Home dashboard
+        // Categories — exact same modern 3-column glass tile design as Quick Tools
+        SectionLabel("Categories")
+        categories.chunked(3).forEach { rowTiles ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                rowTiles.forEach { tile ->
+                    DashActionTile(spec = tile, modifier = Modifier.weight(1f))
+                }
+                repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        // Quick Tools
         SectionLabel("Quick tools")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            QuickToolTile(Icons.Rounded.Archive, "Extract", CronosBlue, Modifier.weight(1f), onOpenExtract)
-            QuickToolTile(Icons.Rounded.Apps, "Backup App", Color(0xFF4ADE80), Modifier.weight(1f), onOpenBackupApps)
-            QuickToolTile(Icons.Rounded.Wifi, "LAN Transfer", CronosCyan, Modifier.weight(1f), onOpenLan)
-        }
-
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-            SectionLabel("Storage locations")
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DashLocationChip(
-                    icon = Icons.Rounded.Storage,
-                    title = "Internal",
-                    subtitle = space?.let { formatBytes(it.free) + " free" } ?: "Unavailable",
-                    color = CronosCyan,
-                    modifier = Modifier.weight(1f),
-                ) { onOpenBrowse(null, rootPath) }
-                DashLocationChip(
-                    icon = Icons.Rounded.FolderOpen,
-                    title = "External",
-                    subtitle = "SD & USB",
-                    color = CronosBlue,
-                    modifier = Modifier.weight(1f),
-                ) { onOpenBrowse(null, null) }
-            }
-        }
-
-        GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-            SectionLabel("Recent folders")
-            Spacer(Modifier.height(6.dp))
-            val folders = recentFolders
-            if (folders == null) {
-                Text("Loading folders…", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp))
-            } else if (folders.isEmpty()) {
-                Text("No common folders found yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp))
-            } else {
-                folders.sortedByDescending { it.modified }.forEachIndexed { index, folder ->
-                    if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpenBrowse(null, folder.path) }
-                            .padding(horizontal = 4.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Folder, null, tint = CronosBlue, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(folder.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${dashTimeAgo(folder.modified)} · ${pluralCount(folder.items, "item")}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                        }
-                        Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-                    }
-                }
+            quickTools.forEach { tool ->
+                DashActionTile(spec = tool, modifier = Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-private fun QuickToolTile(
-    icon: ImageVector,
-    title: String,
-    color: Color,
+private fun DashActionTile(
+    spec: DashTileSpec,
     modifier: Modifier,
-    onClick: () -> Unit,
 ) {
     GlassCard(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.clickable(onClick = spec.onClick),
         shape = RoundedCornerShape(20.dp),
-        glow = color,
+        glow = spec.color,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
-                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.18f)),
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(spec.color.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(9.dp))
             Text(
-                text = title,
+                text = spec.title,
                 style = MaterialTheme.typography.labelMedium,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
@@ -276,32 +227,65 @@ private fun QuickToolTile(
 }
 
 @Composable
+private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        glow = CronosCyan,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(CronosCyan.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Usb, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(drive.label, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val info = drive.space?.let { "${formatBytes(it.free)} free of ${formatBytes(it.total)}" } ?: "Connected · Tap to browse"
+                Text(info, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+        }
+        drive.space?.let {
+            Spacer(Modifier.height(10.dp))
+            DashUsageBar(it.usedFraction)
+        }
+    }
+}
+
+@Composable
 private fun DashHeader(onSearch: () -> Unit) {
     Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(50.dp)
-                .clip(RoundedCornerShape(16.dp))
+                .size(48.dp)
+                .clip(RoundedCornerShape(15.dp))
                 .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(25.dp))
+            Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(24.dp))
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(13.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text("Cronos Manager", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("Manage • Extract • Organize", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
         }
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(42.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.06f))
-                .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                 .clickable(onClick = onSearch),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Search, "Search files", tint = TextPrimary, modifier = Modifier.size(22.dp))
+            Icon(Icons.Rounded.Search, "Search files", tint = TextPrimary, modifier = Modifier.size(21.dp))
         }
     }
 }
@@ -329,7 +313,7 @@ private fun DashStorageSummary(space: VolumeSpace?, compact: Boolean) {
 @Composable
 private fun DashUsageRing(fraction: Float) {
     val percent = (fraction * 100).roundToInt()
-    Box(Modifier.size(106.dp), Alignment.Center) {
+    Box(Modifier.size(104.dp), Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val strokePx = 11.dp.toPx()
             val inset = strokePx / 2f
@@ -378,38 +362,6 @@ private fun DashLegendRow(color: Color, label: String, value: String) {
 }
 
 @Composable
-private fun DashLocationChip(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    color: Color,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.05f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(color.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
 private fun DashPermissionCard(onAllow: () -> Unit) {
     GlassCard(Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
         Text("Allow file access", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
@@ -420,30 +372,25 @@ private fun DashPermissionCard(onAllow: () -> Unit) {
     }
 }
 
-private fun pluralCount(count: Int, singular: String): String =
-    if (count == 1) "1 $singular" else "$count ${singular}s"
-
-private fun dashTimeAgo(modified: Long): String {
-    if (modified <= 0L) return "unknown"
-    val minutes = (System.currentTimeMillis() - modified) / 60_000L
-    return when {
-        minutes < 1L -> "just now"
-        minutes < 60L -> "$minutes min ago"
-        minutes < 60L * 24L -> "${minutes / 60L} h ago"
-        else -> "${minutes / (60L * 24L)} d ago"
-    }
-}
-
 private fun dashStorageRoot(): File = Environment.getExternalStorageDirectory()
 
 private fun dashHasAllFilesAccess(): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
-private suspend fun dashScanFolders(root: File): List<DashFolder> = withContext(Dispatchers.IO) {
-    listOf("Download", "DCIM", "Documents", "Pictures").mapNotNull { name ->
-        currentCoroutineContext().ensureActive()
-        val dir = File(root, name)
-        if (!dir.isDirectory || Files.isSymbolicLink(dir.toPath())) null
-        else DashFolder(name, dir.absolutePath, dir.listFiles()?.count { !it.name.startsWith(".") } ?: 0, dir.lastModified())
-    }
+/** Detects actually connected removable SD cards and USB drives. Returns empty list when none are attached. */
+private fun detectExternalDrives(context: Context): List<ExternalDrive> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return emptyList()
+    val sm = context.getSystemService(StorageManager::class.java) ?: return emptyList()
+    return sm.storageVolumes
+        .filter { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }
+        .map { volume ->
+            val label = volume.getDescription(context).takeIf { !it.isNullOrBlank() } ?: "External Storage"
+            val dirPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                volume.directory?.absolutePath
+            } else {
+                null
+            }
+            val space = dirPath?.let { runCatching { volumeSpace(it) }.getOrNull() }
+            ExternalDrive(label = label, path = dirPath, space = space)
+        }
 }
