@@ -1,6 +1,5 @@
 package com.cronoszip.app.ui.screens
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,15 +13,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
@@ -73,11 +74,8 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     viewModel: CronosViewModel,
-    onBack: () -> Unit,
-    onOpenFiles: () -> Unit = {},
-    onOpenUpdate: () -> Unit = {},
-    onOpenLan: () -> Unit = {},
-    onOpenTheme: () -> Unit = {},
+    onOpenTheme: () -> Unit,
+    onOpenUpdate: () -> Unit,
 ) {
     val settings = viewModel.settings
     val history = viewModel.history
@@ -95,11 +93,16 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 112.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item { ScreenHeader(title = "Settings") }
+        item {
+            ScreenHeader(
+                title = "Settings",
+                subtitle = "Appearance, browsing, extraction safety & updates",
+            )
+        }
 
         item {
             GlassCard(glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
@@ -143,6 +146,13 @@ fun SettingsScreen(
         item {
             GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
                 ThemeEntryRow(onClick = onOpenTheme)
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+                SettingSwitch(
+                    title = "Show hidden files",
+                    detail = "Display dot-files and hidden folders in Browse.",
+                    checked = AppPrefs.showHidden,
+                    onCheckedChange = { AppPrefs.setShowHidden(context, it) },
+                )
                 SettingSwitch(
                     title = "AMOLED black",
                     detail = "Use a pure black background throughout the app.",
@@ -267,6 +277,25 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun ThemeEntryRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Palette, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Theme & colours", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(AppPrefs.themeMode.label, style = MaterialTheme.typography.bodySmall, color = CronosCyan)
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
 private fun SectionTitle(title: String, trailing: String? = null) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
@@ -299,8 +328,11 @@ private fun SettingSwitch(
 @Composable
 private fun HistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(GlassWhite.copy(alpha = 0.035f)).clickable(onClick = onClick)
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(GlassWhite.copy(alpha = 0.035f))
+            .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
