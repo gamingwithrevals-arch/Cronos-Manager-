@@ -232,3 +232,1810 @@ private object MountStore {
         runCatching { context.contentResolver.releasePersistableUriPermission(uri, GRANT_FLAGS) }
     }
 }
+private fun pluralItems(count: Int): String = if (count == 1) "1 item" else "$count items"
+private fun pluralFiles(count: Int): String = if (count == 1) "1 file" else "$count files"
+private fun pluralMatches(count: Int): String = if (count == 1) "1 match" else "$count matches"
+
+private fun internalRoot(): String = Environment.getExternalStorageDirectory().absolutePath
+
+private fun insideRoot(path: String): Boolean {
+    val root = internalRoot()
+    return path == root || path.startsWith("$root/")
+}
+
+private fun treeIdOf(uri: Uri): String? {
+    if (uri.scheme != "content") return null
+    val segments = uri.pathSegments
+    val index = segments.indexOf("tree")
+    return if (index >= 0 && index + 1 < segments.size) segments[index + 1] else null
+}
+
+private fun treeUriOf(uri: Uri): Uri? {
+    val id = treeIdOf(uri) ?: return null
+    val authority = uri.authority ?: return null
+    return DocumentsContract.buildTreeDocumentUri(authority, id)
+}
+
+private fun upTargetOf(pane: PaneState): String? {
+    val path = pane.path
+    if (SafStorage.isSaf(path)) {
+        val previous = pane.history.lastOrNull() ?: return null
+        if (!SafStorage.isSaf(previous)) return null
+        return if (treeIdOf(Uri.parse(previous)) == treeIdOf(Uri.parse(path))) previous else null
+    }
+    if (path == internalRoot() || !insideRoot(path)) return null
+    return File(path).parent?.takeIf { insideRoot(it) }
+}
+
+private fun PaneState.openFolder(target: String) {
+    if (path.isNotBlank() && path != target) history.add(path)
+    category = null
+    path = target
+}
+
+private fun PaneState.goUp(): Boolean {
+    val target = upTargetOf(this) ?: return false
+    if (SafStorage.isSaf(path) && history.isNotEmpty()) history.removeAt(history.lastIndex)
+    category = null
+    path = target
+    return true
+}
+
+private fun isLocalArchive(path: String): Boolean = !SafStorage.isSaf(path) && isArchive(File(path).name)
+
+private fun batchDone(b: BatchState): Int =
+    b.items.count { it.status != BatchStatus.Waiting && it.status != BatchStatus.Working }
+
+private fun toggleSelect(sel: SelectionState, path: String) {
+    if (path in sel.selected) sel.selected.remove(path) else sel.selected.add(path)
+}
+
+private fun unreadableMessage(path: String): String =
+    if (path.contains("/Android/data") || path.contains("/Android/obb")) {
+        "Android does not allow reading private app directories (Android/data and Android/obb) directly."
+    } else {
+        "This folder cannot be read."
+    }
+
+private fun mountLabelOf(context: Context, treeUri: Uri): String {
+    val authority = treeUri.authority
+    if (authority != null) {
+        val label = runCatching {
+            val pm = context.packageManager
+            val provider = pm.resolveContentProvider(authority, 0)
+            val appInfo = provider?.applicationInfo ?: return@runCatching null
+            pm.getApplicationLabel(appInfo).toString()
+        }.getOrNull()
+        if (!label.isNullOrBlank()) return label
+    }
+    return SafStorage.displayName(context, treeUri) ?: "Storage"
+}
+
+private fun pathTitle(context: Context, path: String): String {
+    if (!SafStorage.isSaf(path)) return path
+    val tree = treeUriOf(Uri.parse(path)) ?: return "Storage"
+    return mountLabelOf(context, tree)
+}
+
+private fun localResult(path: String, opts: ListOptions): Result<List<FileItem>> {
+    val items = FileListing.listLocal(path, opts)
+    return if (items != null) {
+        Result.success(FileSort.sort(items, opts.sort, opts.descending))
+    } else {
+        Result.failure(IllegalStateException(unreadableMessage(path)))
+    }
+}
+
+private fun mountResult(context: Context, docPath: String, opts: ListOptions): Result<List<FileItem>> = runCatching {
+    val uri = Uri.parse(docPath)
+    val tree = treeUriOf(uri) ?: throw IllegalStateException("This storage link is invalid. Remove it and add it again.")
+    val docId = DocumentsContract.getDocumentId(uri)
+    val items = SafTree.list(context, tree, docId).getOrThrow()
+    FileSort.sort(items.filter { opts.showHidden || !it.name.startsWith(".") }, opts.sort, opts.descending)
+}
+
+private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, opts: ListOptions) {
+    data.loading = true
+    data.error = null
+    val category = pane.category
+    if (category != null) {
+        data.entries = emptyList()
+        FileScan.find(File(internalRoot())) { f -> f.isFile && f.extension.lowercase() in category.extensions }
+            .collect { found -> data.entries = FileSort.sort(found, opts.sort, opts.descending) }
+        data.loading = false
+        return
+    }
+    val path = pane.path
+    val result: Result<List<FileItem>> = withContext(Dispatchers.IO) {
+        if (SafStorage.isSaf(path)) mountResult(context, path, opts) else localResult(path, opts)
+    }
+    result
+        .onSuccess { data.entries = it }
+        .onFailure { failure ->
+            data.entries = emptyList()
+            data.error = failure.message ?: "This folder cannot be read."
+        }
+    data.loading = false
+}
+
+private fun pathSuggestionsFor(typed: String): List<String> {
+    val asFile = File(typed)
+    val parent: File
+    val prefix: String
+    if (typed.endsWith("/")) {
+        parent = asFile
+        prefix = ""
+    } else {
+        parent = asFile.parentFile ?: return emptyList()
+        prefix = asFile.name
+    }
+    if (!parent.isDirectory || !insideRoot(parent.absolutePath)) return emptyList()
+    return parent.listFiles()
+        .orEmpty()
+        .filter { it.isDirectory && (AppPrefs.showHidden || !it.name.startsWith(".")) && it.name.startsWith(prefix, ignoreCase = true) }
+        .filter { insideRoot(it.absolutePath) }
+        .sortedBy { it.name.lowercase() }
+        .take(8)
+        .map { it.absolutePath }
+}
+
+private fun docInfo(context: Context, uri: Uri): Pair<String, Boolean>? {
+    val cursor = context.contentResolver.query(
+        uri,
+        arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+        null,
+        null,
+        null,
+    ) ?: return null
+    return cursor.use { c ->
+        if (!c.moveToFirst()) null
+        else {
+            val name = c.getString(0)
+            if (name == null) null else name to (c.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR)
+        }
+    }
+}
+
+private fun displayNameOf(context: Context, path: String): String =
+    if (SafStorage.isSaf(path)) (docInfo(context, Uri.parse(path))?.first ?: path) else File(path).name
+
+/** Opens either a local or SAF-mounted archive in the extraction viewer. */
+private fun openArchiveItem(
+    context: Context,
+    item: FileItem,
+    onArchive: (String) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    if (SafStorage.isSaf(item.path)) {
+        val uri = Uri.parse(item.path)
+        val local: String? = PinnedStorage.resolveDocumentPath(uri)
+            ?: SafStorage.copyToCache(context, uri, item.name)?.absolutePath
+        if (local != null) onArchive(local)
+        else onMessage("Could not read this archive from mounted storage.")
+    } else {
+        onArchive(item.path)
+    }
+}
+
+private fun openFile(
+    context: Context,
+    item: FileItem,
+    onArchive: (String) -> Unit,
+    onEditText: (FileItem) -> Unit,
+    onMessage: (String) -> Unit,
+) {
+    if (item.directory) return
+    if (isTextEditable(item.name)) {
+        onEditText(item)
+        return
+    }
+    if (isArchive(item.name)) {
+        openArchiveItem(context, item, onArchive, onMessage)
+        return
+    }
+    if (SafStorage.isSaf(item.path)) {
+        val uri = Uri.parse(item.path)
+        runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
+            .onFailure { onEditText(item) }
+        return
+    }
+    FileOpener.open(context, item.path).onFailure { onEditText(item) }
+}
+
+private fun copyOne(context: Context, src: String, dest: String): Result<Unit> = runCatching {
+    val destMounted = SafStorage.isSaf(dest)
+    if (!SafStorage.isSaf(src)) {
+        if (destMounted) {
+            SafTree.copyToTree(context, File(src), Uri.parse(dest)).getOrThrow()
+        } else {
+            FileTransfer.run(TransferKind.Copy, listOf(src), File(dest), ConflictPolicy.KeepBoth) { _ -> }.getOrThrow()
+        }
+    } else {
+        val srcUri = Uri.parse(src)
+        val info = docInfo(context, srcUri) ?: throw IllegalStateException("The item no longer exists.")
+        val tree = treeUriOf(srcUri) ?: throw IllegalStateException("Could not reach the mounted storage.")
+        val docId = DocumentsContract.getDocumentId(srcUri)
+        if (destMounted) {
+            val staging = File(context.cacheDir, "mount-transfer").apply { mkdirs() }
+            val staged = SafTree.copyFromTree(context, tree, docId, info.first, info.second, staging).getOrThrow()
+            try {
+                SafTree.copyToTree(context, staged, Uri.parse(dest)).getOrThrow()
+            } finally {
+                staged.deleteRecursively()
+            }
+        } else {
+            SafTree.copyFromTree(context, tree, docId, info.first, info.second, File(dest)).getOrThrow()
+        }
+    }
+    Unit
+}
+
+private fun deleteAll(context: Context, paths: List<String>, onProgress: (TransferProgress) -> Unit): Result<Int> =
+    runCatching {
+        val mounted = paths.filter { SafStorage.isSaf(it) }
+        val local = paths.filter { !SafStorage.isSaf(it) }
+        if (local.isNotEmpty()) {
+            FileTransfer.run(TransferKind.Delete, local, null) { p -> onProgress(p) }.getOrThrow()
+        }
+        mounted.forEachIndexed { index, path ->
+            onProgress(TransferProgress("Deleting", displayNameOf(context, path), 0L, 0L, index, mounted.size))
+            SafTree.delete(context, Uri.parse(path)).getOrThrow()
+        }
+        paths.size
+    }
+
+private fun performTransfer(
+    context: Context,
+    paths: List<String>,
+    cut: Boolean,
+    dest: String,
+    policy: ConflictPolicy,
+    onProgress: (TransferProgress) -> Unit,
+): Result<Int> {
+    val touchesMount = paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(dest)
+    if (!touchesMount) {
+        val kind = if (cut) TransferKind.Move else TransferKind.Copy
+        return FileTransfer.run(kind, paths, File(dest), policy) { p -> onProgress(p) }
+    }
+    val title = if (cut) "Moving" else "Copying"
+    return runCatching {
+        paths.forEachIndexed { index, src ->
+            onProgress(TransferProgress(title, displayNameOf(context, src), 0L, 0L, index, paths.size))
+            copyOne(context, src, dest).getOrThrow()
+            if (cut) deleteAll(context, listOf(src), onProgress).getOrThrow()
+        }
+        paths.size
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is android.content.ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+private fun Modifier.glassSurface(radius: Dp = 20.dp): Modifier = liquidGlass(radius)
+@Composable
+fun FileManagerScreen(
+    viewModel: CronosViewModel,
+    onOpenArchive: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val root = internalRoot()
+    remember(context) { AppPrefs.load(context) }
+
+    var granted by remember { mutableStateOf(hasStorageAccess(context)) }
+    var mounts by remember { mutableStateOf(MountStore.list(context)) }
+    val mountLabels = remember(mounts) { mounts.associateWith { mountLabelOf(context, it) } }
+    var split by remember { mutableStateOf(false) }
+    var activeIndex by remember { mutableStateOf(0) }
+    val paneA = remember { PaneState(root) }
+    val paneB = remember { PaneState(root) }
+    val dataA = remember { PaneData() }
+    val dataB = remember { PaneData() }
+    val sel = remember { SelectionState() }
+    val batch by BatchExtractor.state.collectAsState()
+    val extraction by viewModel.extraction.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var refresh by remember { mutableStateOf(0) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<PendingTransfer?>(null) }
+    var exitArmed by remember { mutableStateOf(false) }
+    var showBrowserMenu by remember { mutableStateOf(false) }
+    var showBatch by remember { mutableStateOf(false) }
+    var batchArchives by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchPasswords by remember { mutableStateOf(emptyPasswords()) }
+    var passwordQueue by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchPasswordWrong by remember { mutableStateOf(false) }
+    var batchPasswordBusy by remember { mutableStateOf(false) }
+    val passwordScope = rememberCoroutineScope()
+
+    fun startBatch(paths: List<String>, passwords: Map<String, String>) {
+        val s = viewModel.settings
+        BatchExtractor.start(paths, s.keepArchiveByDefault, s.keepFreeBytes, s.verifyFirstByDefault, passwords)
+        showBatch = true
+    }
+
+    var showCompress by remember { mutableStateOf(false) }
+    var zipInputs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var zipDestDir by remember { mutableStateOf(root) }
+    var zipName by remember { mutableStateOf("Archive.zip") }
+    var compressing by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var sortMode by remember { mutableStateOf(SortMode.Name) }
+    var descending by remember { mutableStateOf(false) }
+    var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
+
+    val activePane = if (split && activeIndex == 1) paneB else paneA
+    val activeData = if (split && activeIndex == 1) dataB else dataA
+    val destPane = if (activeIndex == 0) paneB else paneA
+    val currentTreeId = treeIdOf(Uri.parse(activePane.path))
+    val activeMount: Uri? = if (activePane.category == null && currentTreeId != null) {
+        mounts.firstOrNull { treeIdOf(it) == currentTreeId }
+    } else {
+        null
+    }
+    val upTarget: String? = if (activePane.category == null) upTargetOf(activePane) else null
+
+    val showHiddenGlobal = AppPrefs.showHidden
+    val optsA = ListOptions(showHiddenGlobal || SafStorage.isSaf(paneA.path), sortMode, descending)
+    val optsB = ListOptions(showHiddenGlobal || SafStorage.isSaf(paneB.path), sortMode, descending)
+
+    fun navigate(pane: PaneState, target: String) {
+        pane.openFolder(target)
+        sel.selected.clear()
+    }
+
+    fun up(pane: PaneState) {
+        if (pane.goUp()) sel.selected.clear()
+    }
+
+    fun jump(category: Category?) {
+        activePane.history.clear()
+        activePane.category = category
+        activePane.path = root
+        query = ""
+        message = null
+        sel.selected.clear()
+    }
+
+    fun promptCompressSingle(item: FileItem) {
+        if (SafStorage.isSaf(item.path)) {
+            message = "Compression is supported for files on internal storage."
+            return
+        }
+        val base = if (item.directory) item.name else item.name.substringBeforeLast('.').ifBlank { item.name }
+        zipInputs = listOf(item.path)
+        zipDestDir = File(item.path).parent ?: root
+        zipName = "$base.zip"
+        showCompress = true
+    }
+
+    val browseRequest = BrowseRequests.pending
+    LaunchedEffect(browseRequest) {
+        val request = browseRequest ?: return@LaunchedEffect
+        BrowseRequests.pending = null
+        activeIndex = 0
+        activePane.history.clear()
+        activePane.category = null
+        request.folder?.let { activePane.path = it }
+        request.category?.let { name ->
+            Category.entries.firstOrNull { it.name == name }?.let { jump(it) }
+        }
+    }
+
+    fun openMount(uri: Uri) {
+        activePane.history.clear()
+        activePane.category = null
+        activePane.path = SafTree.rootDocumentUri(uri).toString()
+        query = ""
+        message = null
+        sel.selected.clear()
+    }
+
+    fun removeMount(uri: Uri) {
+        MountStore.remove(context, uri)
+        mounts = MountStore.list(context)
+        val removedId = treeIdOf(uri)
+        listOf(paneA, paneB).forEach { pane ->
+            if (removedId != null && treeIdOf(Uri.parse(pane.path)) == removedId) {
+                pane.history.clear()
+                pane.category = null
+                pane.path = root
+            }
+        }
+        message = "Storage removed."
+    }
+
+    fun setClipboard(paths: List<String>, cut: Boolean) {
+        sel.clipboard = Clip(paths, cut)
+        sel.selecting = false
+        sel.selected.clear()
+        message = "${if (cut) "Cut" else "Copied"} ${pluralItems(paths.size)}. Open a folder and tap Paste here."
+    }
+
+    fun takeSelection(cut: Boolean) {
+        val paths = sel.selected.toList()
+        if (paths.isEmpty()) {
+            message = "Tap items to select them first."
+            return
+        }
+        setClipboard(paths, cut)
+    }
+
+    fun runTransfer(paths: List<String>, cut: Boolean, dest: String, policy: ConflictPolicy) {
+        scope.launch {
+            val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
+            sel.progress = initial
+            LiveTaskStore.updateTransfer(initial)
+            val result = withContext(Dispatchers.IO) {
+                performTransfer(context, paths, cut, dest, policy) { p ->
+                    scope.launch {
+                        sel.progress = p
+                        LiveTaskStore.updateTransfer(p)
+                    }
+                }
+            }
+            sel.progress = null
+            LiveTaskStore.updateTransfer(null)
+            result
+                .onSuccess { count ->
+                    message = "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}."
+                    if (cut && sel.clipboard?.paths == paths) sel.clipboard = null
+                }
+                .onFailure { error ->
+                    message = if (error is InterruptedException) "Cancelled." else (error.message ?: "Transfer failed.")
+                }
+            refresh++
+        }
+    }
+
+    fun startTransfer(paths: List<String>, cut: Boolean, dest: String) {
+        if (paths.isEmpty()) return
+        if (!SafStorage.isSaf(dest) && !insideRoot(dest)) {
+            message = "Choose a folder inside internal storage or a mounted storage."
+            return
+        }
+        val phoneOnly = paths.none { SafStorage.isSaf(it) } && !SafStorage.isSaf(dest)
+        if (phoneOnly && paths.all { File(it).parent == dest }) {
+            message = "Those items are already in this folder."
+            return
+        }
+        val names = if (phoneOnly) FileTransfer.conflicts(paths, File(dest)) else emptyList()
+        if (names.isNotEmpty()) pending = PendingTransfer(paths, cut, dest, names)
+        else runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+    }
+
+    fun pasteClipboard() {
+        val clip = sel.clipboard ?: return
+        if (activePane.category != null) {
+            message = "Open a folder to paste into."
+            return
+        }
+        startTransfer(clip.paths, clip.cut, activePane.path)
+    }
+
+    fun transferSelected(cut: Boolean, dest: PaneState) {
+        val paths = sel.selected.toList()
+        if (paths.isEmpty()) {
+            message = "Tap items to select them first."
+            return
+        }
+        if (dest.category != null) {
+            message = "Open a folder in the other pane first."
+            return
+        }
+        sel.selecting = false
+        sel.selected.clear()
+        startTransfer(paths, cut, dest.path)
+    }
+
+    fun deletePaths(paths: List<String>) {
+        if (paths.isEmpty()) return
+        scope.launch {
+            val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
+            sel.progress = initial
+            LiveTaskStore.updateTransfer(initial)
+            val result = withContext(Dispatchers.IO) {
+                deleteAll(context, paths) { p ->
+                    scope.launch {
+                        sel.progress = p
+                        LiveTaskStore.updateTransfer(p)
+                    }
+                }
+            }
+            sel.progress = null
+            LiveTaskStore.updateTransfer(null)
+            message = result.fold(
+                onSuccess = { "Deleted ${pluralItems(it)}." },
+                onFailure = { error -> if (error is InterruptedException) "Delete cancelled." else (error.message ?: "Delete failed.") },
+            )
+            refresh++
+        }
+    }
+
+    val mountLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            if (SafTree.persist(context, uri)) {
+                MountStore.add(context, uri)
+                mounts = MountStore.list(context)
+                openMount(uri)
+            } else {
+                message = "Could not obtain permission for this storage."
+            }
+        }
+    }
+
+    val legacyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = hasStorageAccess(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) granted = hasStorageAccess(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(paneA.path, paneA.category, refresh, optsA) { loadPane(context, paneA, dataA, optsA) }
+    LaunchedEffect(paneB.path, paneB.category, refresh, optsB) { loadPane(context, paneB, dataB, optsB) }
+    LaunchedEffect(paneA.path, paneA.category, paneB.path, paneB.category) { sel.selected.clear() }
+    LaunchedEffect(batch.finished) { if (batch.finished) refresh++ }
+
+    LaunchedEffect(extraction.success, extraction.output) {
+        val out = extraction.output
+        if (extraction.success && out.isNotBlank() && out != ExtractionHint.applied) {
+            ExtractionHint.applied = out
+            navigate(paneA, out)
+            activeIndex = 0
+            message = "Showing extracted files."
+        }
+    }
+
+    LaunchedEffect(query) {
+        val typed = query.trim()
+        searchResults = emptyList()
+        suggestions = emptyList()
+        if (typed.isBlank()) {
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(200)
+        if (typed.startsWith("/")) {
+            suggestions = withContext(Dispatchers.IO) { pathSuggestionsFor(typed) }
+        } else {
+            searching = true
+            FileScan.find(File(root)) { f -> f.name.contains(typed, ignoreCase = true) }
+                .collect { searchResults = FileSort.sort(it, sortMode, descending) }
+            searching = false
+        }
+    }
+
+    LaunchedEffect(exitArmed) {
+        if (exitArmed) {
+            delay(2000)
+            exitArmed = false
+            message = null
+        }
+    }
+
+    BackHandler(enabled = true) {
+        when {
+            sel.selecting -> {
+                sel.selecting = false
+                sel.selected.clear()
+            }
+            sel.clipboard != null -> {
+                sel.clipboard = null
+                message = "Cancelled."
+            }
+            query.isNotBlank() -> query = ""
+            activePane.category != null -> activePane.category = null
+            upTarget != null -> up(activePane)
+            exitArmed -> context.findActivity()?.finish()
+            else -> {
+                exitArmed = true
+                message = "Press back again to exit."
+            }
+        }
+    }
+
+    val internalSelected = activePane.category == null && activeMount == null && !SafStorage.isSaf(activePane.path)
+    val locationChips = buildList {
+        add(FilesChipSpec("Internal", internalSelected) { jump(null) })
+        activePane.category?.let { activeCat -> add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) }) }
+        mounts.forEach { uri -> add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }) }
+    }
+
+    val upA = if (paneA.category == null) upTargetOf(paneA) else null
+    val upB = if (paneB.category == null) upTargetOf(paneB) else null
+    val cycleSort = {
+        val modes = SortMode.entries
+        sortMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
+    }
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.screenWidthDp > configuration.screenHeightDp
+
+    val header: @Composable ColumnScope.() -> Unit = {
+        TopBar(
+            title = "Files",
+            split = split,
+            onToggleSplit = {
+                split = !split
+                activeIndex = 0
+            },
+            onMore = { showBrowserMenu = true },
+        )
+        Spacer(Modifier.height(6.dp))
+        FilesChipStrip(locationChips)
+        Spacer(Modifier.height(6.dp))
+        SearchBar(query = query, onQuery = { query = it }, onClear = { query = "" })
+        Spacer(Modifier.height(6.dp))
+        if (granted) {
+            PathCard(
+                title = activePane.category?.let { "All ${it.label.lowercase()}" } ?: pathTitle(context, activePane.path),
+                itemCount = activeData.entries.size,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        if (batch.items.isNotEmpty()) {
+            BatchPill(batch = batch, onClick = { showBatch = true })
+            Spacer(Modifier.height(6.dp))
+        }
+        message?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = CronosCyan, modifier = Modifier.padding(bottom = 4.dp))
+        }
+    }
+
+    val panes: @Composable ColumnScope.() -> Unit = {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                !granted -> PermissionCard {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) requestAllFilesAccess(context)
+                    else legacyPermission.launch(
+                        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else {
+                            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        },
+                    )
+                }
+                query.isNotBlank() -> SearchPanel(
+                    query = query,
+                    results = searchResults,
+                    searching = searching,
+                    suggestions = suggestions,
+                    onPickPath = {
+                        navigate(activePane, it)
+                        query = ""
+                    },
+                    onPickItem = { item ->
+                        if (item.directory) navigate(activePane, item.path)
+                        else {
+                            navigate(activePane, File(item.path).parent.orEmpty())
+                            message = "Found ${item.name}."
+                        }
+                        query = ""
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                split -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                    PaneView(
+                        paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
+                        compact = true, highlighted = activeIndex == 0, hasUp = upA != null,
+                        onActivate = { activeIndex = 0 }, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
+                        onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onClipboard = ::setClipboard, onDelete = ::deletePaths,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    PaneView(
+                        paneB, dataB, sel, sortMode, descending, cycleSort, { descending = !descending },
+                        compact = true, highlighted = activeIndex == 1, hasUp = upB != null,
+                        onActivate = { activeIndex = 1 }, onNavigate = { navigate(paneB, it) }, onUp = { up(paneB) },
+                        onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onClipboard = ::setClipboard, onDelete = ::deletePaths,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                }
+                else -> PaneView(
+                    paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
+                    compact = false, highlighted = false, hasUp = upA != null,
+                    onActivate = {}, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
+                    onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                    onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
+                    onClipboard = ::setClipboard, onDelete = ::deletePaths,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        sel.progress?.let { p ->
+            Spacer(Modifier.height(8.dp))
+            TransferBar(p = p, onCancel = { FileTransfer.cancel() })
+        }
+
+        sel.clipboard?.let { clip ->
+            Spacer(Modifier.height(8.dp))
+            PasteBar(
+                count = clip.paths.size,
+                cut = clip.cut,
+                destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
+                canPaste = activePane.category == null,
+                onPaste = ::pasteClipboard,
+                onCancel = {
+                    sel.clipboard = null
+                    message = "Cancelled."
+                },
+            )
+        }
+
+        if (sel.selecting) {
+            Spacer(Modifier.height(8.dp))
+            SelectionDock(
+                count = sel.selected.size,
+                archiveCount = sel.selected.count { isLocalArchive(it) },
+                split = split,
+                sideLabel = if (activeIndex == 0) "right" else "left",
+                onSelectAll = {
+                    activeData.entries.forEach { if (it.path !in sel.selected) sel.selected.add(it.path) }
+                    message = "Selected ${pluralItems(sel.selected.size)}."
+                },
+                onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
+                onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
+                onZip = {
+                    if (sel.selected.isEmpty()) message = "Tap items to select them first."
+                    else if (activePane.category != null) message = "Open a folder first to save the zip."
+                    else {
+                        zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
+                        zipDestDir = activePane.path
+                        zipName = "Archive.zip"
+                        showCompress = true
+                    }
+                },
+                onExtract = {
+                    val archives = sel.selected.filter { isLocalArchive(it) }
+                    when {
+                        sel.selected.isEmpty() -> message = "Tap items to select them first."
+                        archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar) on phone storage to extract."
+                        batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
+                        else -> {
+                            sel.selecting = false
+                            sel.selected.clear()
+                            passwordScope.launch {
+                                val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
+                                if (locked.isEmpty()) startBatch(archives, emptyMap())
+                                else {
+                                    batchArchives = archives
+                                    batchPasswords = emptyPasswords()
+                                    batchPasswordWrong = false
+                                    passwordQueue = locked
+                                }
+                            }
+                        }
+                    }
+                },
+                onDelete = {
+                    if (sel.selected.isEmpty()) message = "Tap items to select them first."
+                    else confirmDelete = true
+                },
+                onDone = {
+                    sel.selecting = false
+                    sel.selected.clear()
+                },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+
+    if (landscape) {
+        Row(
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(0.40f).fillMaxHeight().verticalScroll(rememberScrollState())) { header() }
+            Column(Modifier.weight(0.60f).fillMaxHeight()) { panes() }
+        }
+    } else {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
+            header()
+            panes()
+        }
+    }
+
+    editingTextItem?.let { target ->
+        FileTextEditor(
+            item = target,
+            onSaved = {
+                message = "Saved ${target.name}."
+                refresh++
+            },
+            onError = { message = it },
+            onDismiss = { editingTextItem = null },
+        )
+    }
+
+    if (showBrowserMenu) {
+        BrowserActionsDialog(
+            showHidden = showHiddenGlobal,
+            onToggleHidden = { AppPrefs.setShowHidden(context, it) },
+            hasMount = activeMount != null,
+            onSelectMode = {
+                showBrowserMenu = false
+                sel.selecting = true
+            },
+            onAddStorage = {
+                showBrowserMenu = false
+                mountLauncher.launch(null)
+            },
+            onRemoveStorage = {
+                showBrowserMenu = false
+                activeMount?.let { removeMount(it) }
+            },
+            onRefresh = {
+                showBrowserMenu = false
+                refresh++
+            },
+            onDismiss = { showBrowserMenu = false },
+        )
+    }
+
+    passwordQueue.firstOrNull()?.let { locked ->
+        ArchivePasswordDialog(
+            archiveName = File(locked).name,
+            wrong = batchPasswordWrong,
+            busy = batchPasswordBusy,
+            onCancel = {
+                passwordQueue = passwordQueue.drop(1)
+                batchPasswordWrong = false
+                if (passwordQueue.isEmpty()) startBatch(batchArchives, batchPasswords)
+            },
+            onUnlock = { attempt ->
+                batchPasswordBusy = true
+                passwordScope.launch {
+                    val ok = withContext(Dispatchers.IO) { ArchiveProtection.unlocks(locked, attempt) }
+                    batchPasswordBusy = false
+                    if (ok) {
+                        batchPasswords = batchPasswords + (locked to attempt)
+                        batchPasswordWrong = false
+                        passwordQueue = passwordQueue.drop(1)
+                        if (passwordQueue.isEmpty()) startBatch(batchArchives, batchPasswords)
+                    } else {
+                        batchPasswordWrong = true
+                    }
+                }
+            },
+        )
+    }
+
+    if (showBatch) {
+        BatchDialog(
+            batch = batch,
+            onStop = { BatchExtractor.stop() },
+            onHide = { showBatch = false },
+            onClose = {
+                showBatch = false
+                BatchExtractor.clear()
+            },
+        )
+    }
+
+    if (showCompress) {
+        CompressDialog(
+            count = zipInputs.size,
+            busy = compressing,
+            name = zipName,
+            onName = { zipName = it },
+            onCancel = { showCompress = false },
+            onCompress = { store ->
+                val typed = zipName.trim()
+                val clean = if (typed.endsWith(".zip", ignoreCase = true)) typed else "$typed.zip"
+                when {
+                    typed.isBlank() || typed.contains('/') || typed.contains('\\') -> message = "Use a plain name for the zip file."
+                    zipInputs.isEmpty() -> message = "Nothing to zip. Select files on phone storage first."
+                    SafStorage.isSaf(zipDestDir) -> message = "Open a folder on phone storage to save the zip."
+                    else -> {
+                        val output = File(zipDestDir, clean).absolutePath
+                        val inputs = zipInputs
+                        compressing = true
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { Compressor.compress(output, inputs, store = store) }
+                            compressing = false
+                            showCompress = false
+                            sel.selecting = false
+                            sel.selected.clear()
+                            message = result.fold(
+                                onSuccess = { "Created $clean (${it.entries} entries, ${formatBytes(it.bytes)})." },
+                                onFailure = { it.message ?: "Compression failed." },
+                            )
+                            refresh++
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    pending?.let { p ->
+        ConflictDialog(
+            names = p.names,
+            onChoose = { policy ->
+                pending = null
+                runTransfer(p.paths, p.cut, p.dest, policy)
+            },
+            onCancel = { pending = null },
+        )
+    }
+
+    if (confirmDelete) {
+        Dialog(onDismissRequest = { confirmDelete = false }) {
+            GlassModalCard(glow = Warning) {
+                Text("Delete ${pluralItems(sel.selected.size)}?", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Spacer(Modifier.height(8.dp))
+                Text("They will be deleted permanently. Folders are deleted with everything inside them.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { confirmDelete = false }
+                    PrimaryButton("Delete", Modifier.weight(1f)) {
+                        val paths = sel.selected.toList()
+                        confirmDelete = false
+                        sel.selecting = false
+                        sel.selected.clear()
+                        deletePaths(paths)
+                    }
+                }
+            }
+        }
+    }
+}
+@Composable
+private fun PaneView(
+    pane: PaneState,
+    data: PaneData,
+    sel: SelectionState,
+    sortMode: SortMode,
+    descending: Boolean,
+    onCycleSort: () -> Unit,
+    onToggleDirection: () -> Unit,
+    compact: Boolean,
+    highlighted: Boolean,
+    hasUp: Boolean,
+    onActivate: () -> Unit,
+    onNavigate: (String) -> Unit,
+    onUp: () -> Unit,
+    onOpenArchive: (String) -> Unit,
+    onCompress: (FileItem) -> Unit,
+    onEditText: (FileItem) -> Unit,
+    onMessage: (String) -> Unit,
+    onChanged: () -> Unit,
+    onClipboard: (List<String>, Boolean) -> Unit,
+    onDelete: (List<String>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val category = pane.category
+    val listState = rememberLazyListState()
+    var actionItem by remember { mutableStateOf<FileItem?>(null) }
+    var infoItem by remember { mutableStateOf<FileItem?>(null) }
+    var renameItem by remember { mutableStateOf<FileItem?>(null) }
+    var deleteItem by remember { mutableStateOf<FileItem?>(null) }
+    var showNewFolder by remember { mutableStateOf(false) }
+    var showNewFile by remember { mutableStateOf(false) }
+    var inputName by remember { mutableStateOf("") }
+
+    LaunchedEffect(pane.path, pane.category, sortMode, descending) {
+        listState.scrollToItem(0)
+    }
+
+    Column(
+        modifier = modifier
+            .glassSurface(if (compact) 18.dp else 20.dp)
+            .then(
+                if (highlighted && compact) Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                else Modifier,
+            )
+            .clickable(enabled = compact) { onActivate() }
+            .padding(if (compact) 6.dp else 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (category == null) {
+                GlassChip("+ Folder") {
+                    inputName = ""
+                    showNewFolder = true
+                }
+                GlassChip("+ File") { showNewFile = true }
+                Spacer(Modifier.weight(1f))
+            } else {
+                Text(
+                    text = if (data.loading) "Scanning…" else "${category.label}: ${pluralFiles(data.entries.size)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CronosCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            GlassChip("Sort: ${sortMode.label}", onClick = onCycleSort)
+            GlassChip(if (descending) "↓" else "↑", selected = descending, onClick = onToggleDirection)
+        }
+        Spacer(Modifier.height(6.dp))
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            val error = data.error
+            when {
+                error != null -> Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
+                }
+                data.loading && data.entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                }
+                category != null && data.entries.isEmpty() -> Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(category.emptyText, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
+                }
+                else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    if (hasUp && category == null) {
+                        item(key = "..up..") { UpRow(compact = compact, onClick = onUp) }
+                    }
+                    itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
+                        EntryRow(
+                            item = item,
+                            selecting = sel.selecting,
+                            checked = item.path in sel.selected,
+                            compact = compact,
+                            subtitle = when {
+                                category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
+                                item.directory -> "Folder"
+                                compact -> formatBytes(item.size)
+                                else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
+                            },
+                            divider = index < data.entries.lastIndex,
+                            onTap = {
+                                when {
+                                    sel.selecting -> toggleSelect(sel, item.path)
+                                    item.directory -> onNavigate(item.path)
+                                    else -> openFile(context, item, onOpenArchive, onEditText, onMessage)
+                                }
+                            },
+                            onMore = { actionItem = item },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Modern frosted-glass item action menu (opened via 3-dot button OR long-press hold)
+    actionItem?.let { item ->
+        val isArch = !item.directory && isArchive(item.name)
+        val canZip = !SafStorage.isSaf(item.path)
+        Dialog(onDismissRequest = { actionItem = null }) {
+            GlassModalCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (item.directory) "Folder" else formatBytes(item.size),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(12.dp))
+                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    if (isArch) {
+                        ActionSheetRow(Icons.Rounded.Archive, "Extract archive", CronosCyan) {
+                            actionItem = null
+                            openArchiveItem(context, item, onOpenArchive, onMessage)
+                        }
+                    }
+                    if (!item.directory && isTextEditable(item.name)) {
+                        ActionSheetRow(Icons.Rounded.Edit, "Edit / View Text", CronosCyan) {
+                            actionItem = null
+                            onEditText(item)
+                        }
+                    }
+                    if (canZip) {
+                        ActionSheetRow(Icons.Rounded.Archive, "Compress to ZIP", CronosBlue) {
+                            actionItem = null
+                            onCompress(item)
+                        }
+                    }
+                    ActionSheetRow(Icons.Rounded.SelectAll, "Select") {
+                        sel.selecting = true
+                        if (item.path !in sel.selected) sel.selected.add(item.path)
+                        actionItem = null
+                    }
+                    ActionSheetRow(Icons.Rounded.ContentCopy, "Copy") {
+                        onClipboard(listOf(item.path), false)
+                        actionItem = null
+                    }
+                    ActionSheetRow(Icons.Rounded.DriveFileMove, "Move") {
+                        onClipboard(listOf(item.path), true)
+                        actionItem = null
+                    }
+                    if (category == null) {
+                        ActionSheetRow(Icons.Rounded.Edit, "Rename") {
+                            inputName = item.name
+                            renameItem = item
+                            actionItem = null
+                        }
+                    }
+                    ActionSheetRow(Icons.Rounded.Info, "Properties") {
+                        infoItem = item
+                        actionItem = null
+                    }
+                    ActionSheetRow(Icons.Rounded.DeleteOutline, "Delete", Danger) {
+                        deleteItem = item
+                        actionItem = null
+                    }
+                }
+            }
+        }
+    }
+
+    infoItem?.let { InfoDialog(item = it, onDismiss = { infoItem = null }) }
+
+    if (showNewFile) {
+        NewFileDialog(pane.path, { onMessage(it); onChanged() }) { showNewFile = false }
+    }
+
+    if (showNewFolder) {
+        Dialog(onDismissRequest = { showNewFolder = false }) {
+            GlassModalCard(glow = CronosCyan) {
+                Text("New folder", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(inputName, { inputName = it }, Modifier.fillMaxWidth(), placeholder = { Text("Folder name", color = TextSecondary) }, singleLine = true)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { showNewFolder = false }
+                    PrimaryButton("Create", Modifier.weight(1f), enabled = inputName.isNotBlank()) {
+                        val name = inputName.trim()
+                        val here = pane.path
+                        showNewFolder = false
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                if (SafStorage.isSaf(here)) SafTree.createFolder(context, Uri.parse(here), name).map { name }
+                                else FileOperations.createFolder(File(here), name).map { it.name }
+                            }
+                            result.onSuccess { onMessage("Created $it.") }.onFailure { onMessage(it.message ?: "Could not create folder.") }
+                            onChanged()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    renameItem?.let { target ->
+        Dialog(onDismissRequest = { renameItem = null }) {
+            GlassModalCard(glow = CronosCyan) {
+                Text("Rename", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(inputName, { inputName = it }, Modifier.fillMaxWidth(), placeholder = { Text("New name", color = TextSecondary) }, singleLine = true)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { renameItem = null }
+                    PrimaryButton("Rename", Modifier.weight(1f), enabled = inputName.isNotBlank()) {
+                        val name = inputName.trim()
+                        val targetPath = target.path
+                        renameItem = null
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                if (SafStorage.isSaf(targetPath)) SafTree.rename(context, Uri.parse(targetPath), name).map { name }
+                                else FileOperations.rename(File(targetPath), name).map { it.name }
+                            }
+                            result.onSuccess { onMessage("Renamed to $it.") }.onFailure { onMessage(it.message ?: "Could not rename.") }
+                            onChanged()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    deleteItem?.let { target ->
+        Dialog(onDismissRequest = { deleteItem = null }) {
+            GlassModalCard(glow = Warning) {
+                Text("Delete?", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (target.directory) "This folder and everything inside it will be deleted permanently." else "This file will be deleted permanently.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { deleteItem = null }
+                    PrimaryButton("Delete", Modifier.weight(1f)) {
+                        val path = target.path
+                        deleteItem = null
+                        onDelete(listOf(path))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionSheetRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color = TextPrimary,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(GlassWhite.copy(alpha = 0.05f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = if (tint == Danger) Danger else TextPrimary, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun SearchPanel(
+    query: String,
+    results: List<FileItem>,
+    searching: Boolean,
+    suggestions: List<String>,
+    onPickPath: (String) -> Unit,
+    onPickItem: (FileItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val typed = query.trim()
+    Column(modifier = modifier.glassSurface(18.dp).padding(10.dp)) {
+        if (typed.startsWith("/")) {
+            Text("Jump to folder", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Spacer(Modifier.height(6.dp))
+            val exact = File(typed).takeIf { it.isDirectory && insideRoot(it.absolutePath) }
+            if (exact != null) SearchRow(Icons.Rounded.FolderOpen, "Go to ${exact.name}", exact.absolutePath) { onPickPath(exact.absolutePath) }
+            suggestions.forEach { path -> SearchRow(Icons.Rounded.Folder, File(path).name, path) { onPickPath(path) } }
+            if (exact == null && suggestions.isEmpty()) Text("No folder matches this path yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        } else {
+            Text(
+                text = when {
+                    searching && results.isEmpty() -> "Searching internal storage…"
+                    searching -> "${pluralMatches(results.size)} so far…"
+                    results.isEmpty() -> "No matches for \"$typed\""
+                    else -> pluralMatches(results.size)
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                items(results, key = { it.path }) { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPickItem(item) }.padding(horizontal = 6.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FileThumb(item = item, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(item.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(File(item.path).parent.orEmpty(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = CronosCyan, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun FilesChipStrip(chips: List<FilesChipSpec>) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(chips) { chip -> GlassChip(chip.text, chip.selected, onClick = chip.onClick) }
+    }
+}
+
+@Composable
+private fun SearchBar(query: String, onQuery: (String) -> Unit, onClear: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(GlassWhite.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .padding(start = 13.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Search, null, tint = CronosCyan, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(8.dp))
+        BasicTextField(
+            value = query,
+            onValueChange = onQuery,
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            maxLines = 1,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = TextPrimary),
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text("Search or type / for path…", color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    inner()
+                }
+            },
+        )
+        if (query.isNotEmpty()) {
+            IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, "Clear search", tint = TextSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PathCard(title: String, itemCount: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth().glassSurface(12.dp).padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.FolderOpen, null, tint = CronosCyan, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(title, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.clip(RoundedCornerShape(50)).background(CronosCyan.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+            Text(pluralItems(itemCount), style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 10.sp)
+        }
+    }
+}
+
+@Composable
+private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onMore: () -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Box(
+            modifier = Modifier
+                .height(36.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (split) CronosBlue.copy(alpha = 0.35f) else GlassWhite.copy(alpha = 0.08f))
+                .border(1.dp, if (split) CronosCyan.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                .clickable(onClick = onToggleSplit)
+                .padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(if (split) "Single pane" else "Dual pane", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(GlassWhite.copy(alpha = 0.08f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .clickable(onClick = onMore),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.MoreHoriz, "Browser actions", tint = TextPrimary, modifier = Modifier.size(19.dp))
+        }
+    }
+}
+
+@Composable
+private fun BatchPill(batch: BatchState, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().glassSurface(50.dp).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(if (batch.running) "Extracting ${batchDone(batch)} of ${batch.items.size}" else "Batch finished", style = MaterialTheme.typography.labelMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+        Text("View", style = MaterialTheme.typography.labelMedium, color = CronosCyan)
+    }
+}
+
+@Composable
+private fun PermissionCard(onAllow: () -> Unit) {
+    Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
+        GlassCard(glow = CronosCyan) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(CronosCyan.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Shield, null, tint = CronosCyan, modifier = Modifier.size(24.dp))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Storage access is needed", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text("Cronos Manager needs access to read files and open archives.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Spacer(Modifier.height(16.dp))
+            PrimaryButton("Allow access", Modifier.fillMaxWidth(), icon = Icons.Rounded.Storage, onClick = onAllow)
+        }
+    }
+}
+
+@Composable
+private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
+    val fraction = when {
+        p.totalBytes > 0L -> (p.doneBytes.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f)
+        p.totalItems > 0 -> (p.doneItems.toFloat() / p.totalItems.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    Column(Modifier.fillMaxWidth().glassSurface(18.dp).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${p.title}… ${p.doneItems} of ${p.totalItems}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+            Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = CronosCyan)
+        }
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
+        Spacer(Modifier.height(5.dp))
+        Text(
+            if (p.totalBytes > 0L) "${formatBytes(p.doneBytes)} of ${formatBytes(p.totalBytes)} · ${p.current}" else p.current,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(8.dp))
+        SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = onCancel)
+    }
+}
+
+@Composable
+private fun PasteBar(count: Int, cut: Boolean, destination: String, canPaste: Boolean, onPaste: () -> Unit, onCancel: () -> Unit) {
+    Column(Modifier.fillMaxWidth().glassSurface(18.dp).padding(12.dp)) {
+        Text("${if (cut) "Move" else "Copy"} ${pluralItems(count)} here?", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+        Spacer(Modifier.height(3.dp))
+        Text(destination, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SecondaryButton("Cancel", Modifier.weight(1f), onClick = onCancel)
+            PrimaryButton(if (cut) "Move here" else "Paste here", Modifier.weight(1f), enabled = canPaste, onClick = onPaste)
+        }
+    }
+}
+
+@Composable
+private fun SelectionDock(
+    count: Int,
+    archiveCount: Int,
+    split: Boolean,
+    sideLabel: String,
+    onSelectAll: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onZip: () -> Unit,
+    onExtract: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().glassSurface(22.dp).padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("$count selected", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+            Text("Done", style = MaterialTheme.typography.labelLarge, color = CronosCyan, modifier = Modifier.clickable(onClick = onDone).padding(4.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { GlassChip("Select all", onClick = onSelectAll) }
+            if (split) {
+                item { GlassChip("Copy to $sideLabel", selected = count > 0, onClick = onCopy) }
+                item { GlassChip("Move to $sideLabel", onClick = onMove) }
+            } else {
+                item { GlassChip("Copy", selected = count > 0, onClick = onCopy) }
+                item { GlassChip("Move", onClick = onMove) }
+            }
+            item { GlassChip("Zip", selected = count > 0, onClick = onZip) }
+            item { GlassChip("Extract", selected = archiveCount > 0, onClick = onExtract) }
+            item { GlassChip("Delete", onClick = onDelete) }
+        }
+    }
+}
+
+@Composable
+private fun BrowserActionsDialog(
+    showHidden: Boolean,
+    onToggleHidden: (Boolean) -> Unit,
+    hasMount: Boolean,
+    onSelectMode: () -> Unit,
+    onAddStorage: () -> Unit,
+    onRemoveStorage: () -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        GlassModalCard(glow = CronosCyan) {
+            Text("Browser actions", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Text("Display, selection & external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.05f))
+                    .clickable { onToggleHidden(!showHidden) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Visibility, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Show hidden files", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                Switch(checked = showHidden, onCheckedChange = onToggleHidden)
+            }
+
+            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, zip, extract or delete", onSelectMode)
+            BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
+            if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
+            BrowserActionRow(Icons.Rounded.Refresh, "Refresh folder", "Reload directory contents", onRefresh)
+
+            Spacer(Modifier.height(14.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun BrowserActionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(GlassWhite.copy(alpha = 0.05f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        }
+        Icon(Icons.AutoMirrored.Rounded.ArrowForward, null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun UpRow(compact: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = if (compact) 7.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Upload, null, tint = TextSecondary, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(10.dp))
+        Text("Up one folder", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EntryRow(
+    item: FileItem,
+    selecting: Boolean,
+    checked: Boolean,
+    compact: Boolean,
+    subtitle: String,
+    divider: Boolean,
+    onTap: () -> Unit,
+    onMore: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = onTap,
+                    onLongClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onMore()
+                    },
+                )
+                .padding(horizontal = if (compact) 2.dp else 4.dp, vertical = if (compact) 7.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selecting) {
+                Icon(
+                    imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (checked) CronosCyan else TextSecondary,
+                    modifier = Modifier.size(if (compact) 16.dp else 19.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
+            Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!selecting) {
+                if (!compact && item.directory) {
+                    Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.5f), modifier = Modifier.size(17.dp))
+                }
+                IconButton(onClick = onMore, modifier = Modifier.size(if (compact) 26.dp else 30.dp)) {
+                    Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 15.dp else 17.dp))
+                }
+            }
+        }
+        if (divider) {
+            Box(Modifier.fillMaxWidth().padding(start = if (compact) 34.dp else 50.dp).height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+        }
+    }
+}
+
+@Composable
+private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("New file.txt") }
+    var busy by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
+        GlassModalCard(glow = CronosCyan) {
+            Text("New file", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text("The file is created in the current folder.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), placeholder = { Text("File name, e.g. notes.txt", color = TextSecondary) }, singleLine = true)
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { if (!busy) onDismiss() }
+                PrimaryButton(if (busy) "Creating…" else "Create", Modifier.weight(1f), enabled = !busy && name.isNotBlank()) {
+                    busy = true
+                    val typed = name.trim()
+                    scope.launch {
+                        val created = withContext(Dispatchers.IO) {
+                            if (SafStorage.isSaf(dir)) SafTree.createFile(context, Uri.parse(dir), typed).map { typed }
+                            else FileTools.createFile(File(dir), typed).map { it.name }
+                        }
+                        busy = false
+                        onResult(created.fold(onSuccess = { "Created $it." }, onFailure = { it.message ?: "The file could not be created." }))
+                        onDismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchDialog(batch: BatchState, onStop: () -> Unit, onHide: () -> Unit, onClose: () -> Unit) {
+    Dialog(onDismissRequest = { if (batch.running) onHide() else onClose() }) {
+        GlassModalCard(glow = CronosCyan) {
+            Text("Batch extract", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (batch.running) "${batchDone(batch)} of ${batch.items.size} done. Stop pauses the current archive and skips the rest."
+                else "Finished: ${batchDone(batch)} of ${batch.items.size}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(12.dp))
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                batch.items.forEach { item ->
+                    BatchRow(item)
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            if (batch.running) {
+                SecondaryButton("Stop", Modifier.fillMaxWidth(), onClick = onStop)
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton("Hide", Modifier.fillMaxWidth(), onClick = onHide)
+            } else {
+                PrimaryButton("Close", Modifier.fillMaxWidth(), onClick = onClose)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchRow(item: BatchItem) {
+    val color = when (item.status) {
+        BatchStatus.Done -> Success
+        BatchStatus.Failed -> Danger
+        BatchStatus.Skipped, BatchStatus.Paused -> Warning
+        BatchStatus.Working -> CronosCyan
+        BatchStatus.Waiting -> TextSecondary
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(GlassWhite.copy(alpha = 0.05f)).padding(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(item.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Text(item.status.name, style = MaterialTheme.typography.labelSmall, color = color)
+        }
+        if (item.message.isNotBlank()) Text(item.message, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+    }
+}
+
+@Composable
+private fun InfoDialog(item: FileItem, onDismiss: () -> Unit) {
+    val details by produceState<FileDetails?>(initialValue = null, item.path) {
+        value = withContext(Dispatchers.IO) { FileTools.details(item.path) }
+    }
+    val d = details
+    val sizeText = when {
+        d != null -> formatBytes(d.size)
+        item.directory -> "Calculating…"
+        else -> formatBytes(item.size)
+    }
+    val typeText = when {
+        item.directory -> "Folder"
+        FileOpener.mimeFor(item.name) == "*/*" -> "File"
+        else -> FileOpener.mimeFor(item.name)
+    }
+    Dialog(onDismissRequest = onDismiss) {
+        GlassModalCard(glow = CronosCyan) {
+            Text("Properties", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Spacer(Modifier.height(8.dp))
+            Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(12.dp))
+            InfoRow("Type", typeText)
+            InfoRow("Size", sizeText)
+            if (d != null && d.isDirectory) InfoRow("Items inside", "${d.items} (direct)")
+            InfoRow("Modified", formatTime(d?.modified ?: item.modified))
+            InfoRow("Hidden", yesNo(d?.hidden ?: item.name.startsWith(".")))
+            if (d != null) {
+                InfoRow("Readable", yesNo(d.readable))
+                InfoRow("Writable", yesNo(d.writable))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("Location", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+            Text(d?.path ?: item.path, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+            Spacer(Modifier.height(16.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(10.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+    }
+}
+
+private fun yesNo(value: Boolean): String = if (value) "Yes" else "No"
+private fun emptyPasswords(): Map<String, String> = emptyMap()
