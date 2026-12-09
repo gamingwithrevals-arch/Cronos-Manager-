@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,24 +40,47 @@ import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 
-/** Action shortcuts for archive, app, network, and external-storage tools. */
+/** Action shortcuts for archive extraction, installed app backups, and wireless LAN transfer. */
 @Composable
 fun ToolsScreen(
     onOpenExtract: () -> Unit,
     onOpenApps: () -> Unit,
     onOpenLan: () -> Unit,
-    onOpenTheme: () -> Unit,
-    onOpenUpdate: () -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 112.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(top = 8.dp, bottom = 116.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ScreenHeader(title = "Tools")
-        ToolRow(Icons.Rounded.Archive, "Extract archives", "Open an archive and choose where to extract it.", CronosBlue, onOpenExtract)
-        ToolRow(Icons.Rounded.Apps, "Installed apps", "Browse and back up apps on this device.", CronosCyan, onOpenApps)
-        ToolRow(Icons.Rounded.Wifi, "LAN transfer", "Transfer files between devices on the same Wi-Fi network.", CronosBlue, onOpenLan)
+        ScreenHeader(
+            title = "Tools",
+            subtitle = "Extract archives, back up apps & share over Wi-Fi",
+        )
+        ToolRow(
+            icon = Icons.Rounded.Archive,
+            title = "Extract archives",
+            subtitle = "Open an archive and choose where to extract it.",
+            color = CronosBlue,
+            onClick = onOpenExtract,
+        )
+        ToolRow(
+            icon = Icons.Rounded.Apps,
+            title = "Installed apps",
+            subtitle = "Browse and back up APK files on this device.",
+            color = CronosCyan,
+            onClick = onOpenApps,
+        )
+        ToolRow(
+            icon = Icons.Rounded.Wifi,
+            title = "LAN transfer",
+            subtitle = "Transfer files between devices on the same Wi-Fi network.",
+            color = CronosBlue,
+            onClick = onOpenLan,
+        )
     }
 }
 
@@ -65,14 +89,17 @@ private fun ToolRow(icon: ImageVector, title: String, subtitle: String, color: C
     GlassCard(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         glow = color,
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(color.copy(alpha = 0.18f)),
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(color.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(23.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
