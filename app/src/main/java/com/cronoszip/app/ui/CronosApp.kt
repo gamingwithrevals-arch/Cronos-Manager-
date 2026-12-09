@@ -41,14 +41,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.cronoszip.app.data.AppPrefs
@@ -60,28 +59,27 @@ import com.cronoszip.app.service.ExtractionNotifications
 import com.cronoszip.app.service.ExtractionService
 import com.cronoszip.app.service.etaText
 import com.cronoszip.app.ui.background.LiquidBackground
+import com.cronoszip.app.ui.components.BottomNav
 import com.cronoszip.app.ui.components.CheckingOverlay
+import com.cronoszip.app.ui.components.MainTab
 import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.SolidDialogCard
 import com.cronoszip.app.ui.screens.ArchiveDetailsScreen
 import com.cronoszip.app.ui.screens.ArchiveViewerScreen
+import com.cronoszip.app.ui.screens.BrowseRequest
+import com.cronoszip.app.ui.screens.BrowseRequests
+import com.cronoszip.app.ui.screens.DashboardScreen
 import com.cronoszip.app.ui.screens.ExtractSetupScreen
-import com.cronoszip.app.ui.screens.LanTransferScreen
 import com.cronoszip.app.ui.screens.ExtractingScreen
 import com.cronoszip.app.ui.screens.FileBrowserScreen
 import com.cronoszip.app.ui.screens.FileManagerScreen
-import com.cronoszip.app.ui.screens.HomeScreen
 import com.cronoszip.app.ui.screens.InstalledAppsScreen
-import com.cronoszip.app.ui.screens.DashboardScreen
-import com.cronoszip.app.ui.screens.ToolsScreen
-import com.cronoszip.app.ui.screens.BrowseRequest
-import com.cronoszip.app.ui.screens.BrowseRequests
-import com.cronoszip.app.ui.components.BottomNav
-import com.cronoszip.app.ui.components.MainTab
+import com.cronoszip.app.ui.screens.LanTransferScreen
 import com.cronoszip.app.ui.screens.SettingsScreen
 import com.cronoszip.app.ui.screens.ThemeScreen
+import com.cronoszip.app.ui.screens.ToolsScreen
 import com.cronoszip.app.ui.screens.UpdaterScreen
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -93,17 +91,9 @@ import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.launch
 
 private object Routes {
-    const val Home = "home"
-    const val Setup = "setup"
-    const val Extract = "extract"
-    const val Details = "details"
-    const val Settings = "settings"
-    const val Files = "files"
-    const val Update = "update"
-    const val ThemePicker = "theme"
-    const val Lan = "lan"
-    const val Tools = "tools"
-    const val ArchivePattern = "archive/{path}"
+    const val Home = "home"; const val Setup = "setup"; const val Extract = "extract"; const val Details = "details"
+    const val Settings = "settings"; const val Files = "files"; const val Update = "update"; const val ThemePicker = "theme"
+    const val Lan = "lan"; const val Tools = "tools"; const val ArchivePattern = "archive/{path}"
     fun browser(mode: BrowserMode) = "browser/${mode.name}"
     fun archiveView(path: String) = "archive/${Uri.encode(path)}"
 }
@@ -112,440 +102,119 @@ private object Routes {
 fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val appContext = LocalContext.current
     remember { AppPrefs.load(appContext) }
-
     val extraction by viewModel.extraction.collectAsState()
     var wasRunning by remember { mutableStateOf(false) }
-    val notificationPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
-
     val nav = rememberNavController()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-
     var passwordDialog by remember { mutableStateOf(false) }
     var wrongPassword by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var noSpaceCheck by remember { mutableStateOf<CheckData?>(null) }
     var showApps by remember { mutableStateOf(false) }
 
-    // The tab the bottom bar should highlight. Null on screens without the bar.
     val backStack by nav.currentBackStackEntryAsState()
     val currentTab: MainTab? = when (backStack?.destination?.route) {
-        Routes.Home -> MainTab.Home
-        Routes.Files -> MainTab.Browse
-        Routes.Tools -> MainTab.Tools
-        Routes.Settings -> MainTab.Settings
-        else -> null
+        Routes.Home -> MainTab.Home; Routes.Files -> MainTab.Browse; Routes.Tools -> MainTab.Tools; Routes.Settings -> MainTab.Settings; else -> null
     }
-
-    // The archive screen runs its own check and extraction, so those must not jump to the old screens.
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
-
-    // Keeps the screen awake while an extraction runs, so the screen timeout cannot interrupt it.
     KeepScreenOn(active = extraction.running)
 
-    // Starts the background service when an extraction starts, and posts a completion notice when it ends.
     LaunchedEffect(extraction.running) {
         if (extraction.running) {
             wasRunning = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
             runCatching { ExtractionService.start(appContext) }
         } else if (wasRunning) {
-            wasRunning = false
-            runCatching { ExtractionService.stop(appContext) }
-            when {
-                extraction.success -> ExtractionNotifications.finished(appContext, "Extraction complete", extraction.output)
-                extraction.paused -> ExtractionNotifications.finished(appContext, "Extraction paused", "Open the app to resume.")
-                extraction.errorMessage != null ->
-                    ExtractionNotifications.finished(appContext, "Extraction stopped", extraction.errorMessage.orEmpty())
-            }
+            wasRunning = false; runCatching { ExtractionService.stop(appContext) }
+            when { extraction.success -> ExtractionNotifications.finished(appContext, "Extraction complete", extraction.output); extraction.paused -> ExtractionNotifications.finished(appContext, "Extraction paused", "Open the app to resume."); extraction.errorMessage != null -> ExtractionNotifications.finished(appContext, "Extraction stopped", extraction.errorMessage.orEmpty()) }
         }
     }
-
-    // Updates the progress bar and time left in the notification while the extraction runs.
     LaunchedEffect(percentNow, extraction.running) {
-        if (extraction.running) {
-            ExtractionNotifications.update(
-                appContext,
-                percent = percentNow,
-                text = "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}",
-            )
-        }
+        if (extraction.running) ExtractionNotifications.update(appContext, percentNow, "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}")
     }
-
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                is UiEffect.OpenSetup -> if (!onArchiveScreen()) {
-                    nav.navigate(Routes.Setup) { launchSingleTop = true }
-                }
-                is UiEffect.NoSpace -> {
-                    noSpaceCheck = effect.check
-                }
-                is UiEffect.PasswordNeeded -> {
-                    wrongPassword = effect.wrong
-                    password = ""
-                    passwordDialog = true
-                }
-                is UiEffect.Message -> {
-                    scope.launch { snackbar.showSnackbar(effect.text) }
-                }
-                is UiEffect.ExtractionStarted -> if (!onArchiveScreen()) {
-                    nav.navigate(Routes.Extract) { launchSingleTop = true }
-                }
-                is UiEffect.RestoreCompleted -> {
-                    viewModel.resetExtraction()
-                    scope.launch { snackbar.showSnackbar(effect.message) }
-                    nav.navigate(Routes.Files) {
-                        popUpTo(Routes.Files) { inclusive = false }
-                        launchSingleTop = true
-                    }
-                }
+                is UiEffect.OpenSetup -> if (!onArchiveScreen()) nav.navigate(Routes.Setup) { launchSingleTop = true }
+                is UiEffect.NoSpace -> noSpaceCheck = effect.check
+                is UiEffect.PasswordNeeded -> { wrongPassword = effect.wrong; password = ""; passwordDialog = true }
+                is UiEffect.Message -> scope.launch { snackbar.showSnackbar(effect.text) }
+                is UiEffect.ExtractionStarted -> if (!onArchiveScreen()) nav.navigate(Routes.Extract) { launchSingleTop = true }
+                is UiEffect.RestoreCompleted -> { viewModel.resetExtraction(); scope.launch { snackbar.showSnackbar(effect.message) }; nav.navigate(Routes.Files) { popUpTo(Routes.Files) { inclusive = false }; launchSingleTop = true } }
             }
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // AMOLED mode swaps the blue animated background for solid black. Everything else keeps its look.
-        if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
-            Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-        } else if (AppPrefs.amoled) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black))
-        } else {
-            LiquidBackground(animate = viewModel.settings.animations)
+    Box(Modifier.fillMaxSize()) {
+        if (AppPrefs.themeMode == ThemeMode.PureMaterial) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        else if (AppPrefs.amoled) Box(Modifier.fillMaxSize().background(Color.Black))
+        else LiquidBackground(animate = viewModel.settings.animations)
+
+        Column(Modifier.fillMaxSize()) {
+            NavHost(navController = nav, startDestination = Routes.Home, modifier = Modifier.weight(1f)) {
+                composable(Routes.Files) { FileManagerScreen(viewModel, null, { nav.navigate(Routes.archiveView(it)) }, { nav.navigate(Routes.browser(BrowserMode.Archive)) }, { nav.navigate(Routes.Settings) }, { nav.navigate(Routes.ThemePicker) }, { nav.navigate(Routes.Lan) }) }
+                composable(Routes.ArchivePattern, listOf(navArgument("path") { type = NavType.StringType })) { entry -> ArchiveViewerScreen(viewModel, entry.arguments?.getString("path").orEmpty(), { nav.popBackStack() }, { nav.navigate(Routes.browser(BrowserMode.Folder)) }, { nav.navigate(Routes.Files) { popUpTo(Routes.Files) { inclusive = false }; launchSingleTop = true } }) }
+                composable(Routes.Home) { DashboardScreen { category, folder -> BrowseRequests.pending = BrowseRequest(category, folder); nav.navigate(Routes.Files) { popUpTo(Routes.Home) { inclusive = false }; launchSingleTop = true } } }
+                composable(Routes.Tools) { ToolsScreen({ nav.navigate(Routes.browser(BrowserMode.Archive)) }, { showApps = true }, { nav.navigate(Routes.Lan) }, { nav.navigate(Routes.ThemePicker) }, { nav.navigate(Routes.Update) }) }
+                composable(Routes.browser(BrowserMode.Archive)) { FileBrowserScreen(viewModel, BrowserMode.Archive, { nav.popBackStack() }) { } }
+                composable(Routes.browser(BrowserMode.Folder)) { FileBrowserScreen(viewModel, BrowserMode.Folder, { nav.popBackStack() }) { path -> viewModel.applyOutputFolder(path); nav.popBackStack() } }
+                composable(Routes.Setup) { ExtractSetupScreen(viewModel, { nav.popBackStack() }, { nav.navigate(Routes.browser(BrowserMode.Folder)) }, { nav.navigate(Routes.Details) }) }
+                composable(Routes.Extract) { ExtractingScreen(viewModel, { nav.navigate(Routes.Files) { popUpTo(Routes.Files) { inclusive = false }; launchSingleTop = true } }, { nav.popBackStack() }) }
+                composable(Routes.Details) { ArchiveDetailsScreen(viewModel, { nav.popBackStack() }) }
+                composable(Routes.ThemePicker) { ThemeScreen { nav.popBackStack() } }
+                composable(Routes.Settings) { SettingsScreen(viewModel, { nav.popBackStack() }, { nav.navigate(Routes.Files) }, { nav.navigate(Routes.Update) }, { nav.navigate(Routes.Lan) }) }
+                composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
+                composable(Routes.Update) { UpdaterScreen(viewModel, { nav.popBackStack() }) }
+            }
+            if (currentTab != null) BottomNav(selected = currentTab, onSelect = { navigateTab(nav, it) })
         }
 
-        Column(modifier = Modifier.fillMaxSize()) {
-        NavHost(
-            navController = nav,
-            startDestination = Routes.Home,
-            modifier = Modifier.weight(1f),
-        ) {
-            composable(Routes.Files) {
-                FileManagerScreen(
-                    viewModel = viewModel,
-                    onBack = null,
-                    onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
-                    onExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
-                    onSettings = { nav.navigate(Routes.Settings) },
-                    onOpenTheme = { nav.navigate(Routes.ThemePicker) },
-                    onOpenLan = { nav.navigate(Routes.Lan) },
-                )
-            }
-
-            composable(
-                route = Routes.ArchivePattern,
-                arguments = listOf(navArgument("path") { type = NavType.StringType }),
-            ) { entry ->
-                ArchiveViewerScreen(
-                    viewModel = viewModel,
-                    path = entry.arguments?.getString("path").orEmpty(),
-                    onBack = { nav.popBackStack() },
-                    onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                    onDone = {
-                        nav.navigate(Routes.Files) {
-                            popUpTo(Routes.Files) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                )
-            }
-
-            composable(Routes.Home) {
-                DashboardScreen(
-                    onOpenBrowse = { category, folder ->
-                        BrowseRequests.pending = BrowseRequest(category = category, folder = folder)
-                        nav.navigate(Routes.Files) {
-                            popUpTo(Routes.Home) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                )
-            }
-
-            composable(Routes.Tools) {
-                ToolsScreen(
-                    onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
-                    onOpenApps = { showApps = true },
-                    onOpenLan = { nav.navigate(Routes.Lan) },
-                    onOpenTheme = { nav.navigate(Routes.ThemePicker) },
-                    onOpenUpdate = { nav.navigate(Routes.Update) },
-                )
-            }
-
-            composable(Routes.browser(BrowserMode.Archive)) {
-                FileBrowserScreen(
-                    viewModel = viewModel,
-                    mode = BrowserMode.Archive,
-                    onBack = { nav.popBackStack() },
-                    onFolderChosen = { },
-                )
-            }
-
-            composable(Routes.browser(BrowserMode.Folder)) {
-                FileBrowserScreen(
-                    viewModel = viewModel,
-                    mode = BrowserMode.Folder,
-                    onBack = { nav.popBackStack() },
-                    onFolderChosen = { path ->
-                        viewModel.applyOutputFolder(path)
-                        nav.popBackStack()
-                    },
-                )
-            }
-
-            composable(Routes.Setup) {
-                ExtractSetupScreen(
-                    viewModel = viewModel,
-                    onBack = { nav.popBackStack() },
-                    onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                    onViewContents = { nav.navigate(Routes.Details) },
-                )
-            }
-
-            composable(Routes.Extract) {
-                ExtractingScreen(
-                    viewModel = viewModel,
-                    onDone = {
-                        nav.navigate(Routes.Files) {
-                            popUpTo(Routes.Files) { inclusive = false }
-                            launchSingleTop = true
-                        }
-                    },
-                    onBack = { nav.popBackStack() },
-                )
-            }
-
-            composable(Routes.Details) {
-                ArchiveDetailsScreen(
-                    viewModel = viewModel,
-                    onBack = { nav.popBackStack() },
-                )
-            }
-
-            composable(Routes.ThemePicker) {
-                ThemeScreen(onBack = { nav.popBackStack() })
-            }
-
-            composable(Routes.Settings) {
-                SettingsScreen(
-                    viewModel = viewModel,
-                    onBack = { nav.popBackStack() },
-                    onOpenFiles = { nav.navigate(Routes.Files) },
-                    onOpenUpdate = { nav.navigate(Routes.Update) },
-                    onOpenLan = { nav.navigate(Routes.Lan) },
-                )
-            }
-
-            composable(Routes.Lan) {
-                LanTransferScreen(onBack = { nav.popBackStack() })
-            }
-
-            composable(Routes.Update) {
-                UpdaterScreen(
-                    viewModel = viewModel,
-                    onBack = { nav.popBackStack() },
-                )
-            }
-        }
-
-        val tab = currentTab
-        if (tab != null) {
-            BottomNav(
-                selected = tab,
-                onSelect = { picked -> navigateTab(nav, picked) },
-            )
-        }
-        }
-
-        SnackbarHost(
-            hostState = snackbar,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .safeDrawingPadding()
-                .padding(16.dp),
-        )
-
-        if (viewModel.isChecking) {
-            CheckingOverlay()
-        }
+        val snackbarBottom = if (currentTab != null) 104.dp else 16.dp
+        SnackbarHost(hostState = snackbar, modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom))
+        if (viewModel.isChecking) CheckingOverlay()
     }
 
-    if (showApps) {
-        Dialog(
-            onDismissRequest = { showApps = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            InstalledAppsScreen(onClose = { showApps = false })
-        }
-    }
+    if (showApps) Dialog(onDismissRequest = { showApps = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) { InstalledAppsScreen { showApps = false } }
 
-    if (passwordDialog) {
-        Dialog(
-            onDismissRequest = {
-                passwordDialog = false
-                viewModel.cancelPassword()
-            },
-        ) {
-            SolidDialogCard(glow = CronosBlue) {
-                Text(
-                    text = "Archive password",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (wrongPassword) {
-                        "That password did not unlock the archive. Try again."
-                    } else {
-                        "This archive is encrypted. The password stays on this device."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (wrongPassword) Danger else TextSecondary,
-                )
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Password", color = TextSecondary) },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Cancel",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            passwordDialog = false
-                            viewModel.cancelPassword()
-                        },
-                    )
-                    PrimaryButton(
-                        text = "Unlock",
-                        modifier = Modifier.weight(1f),
-                        enabled = password.isNotEmpty(),
-                        onClick = {
-                            val attempt = password
-                            passwordDialog = false
-                            password = ""
-                            viewModel.retryPassword(attempt)
-                        },
-                    )
-                }
+    if (passwordDialog) Dialog(onDismissRequest = { passwordDialog = false; viewModel.cancelPassword() }) {
+        SolidDialogCard(glow = CronosBlue) {
+            Text("Archive password", style = MaterialTheme.typography.headlineSmall, color = TextPrimary); Spacer(Modifier.height(8.dp))
+            Text(if (wrongPassword) "That password did not unlock the archive. Try again." else "This archive is encrypted. The password stays on this device.", style = MaterialTheme.typography.bodyMedium, color = if (wrongPassword) Danger else TextSecondary)
+            Spacer(Modifier.height(14.dp)); OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), placeholder = { Text("Password", color = TextSecondary) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            Spacer(Modifier.height(18.dp)); Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { passwordDialog = false; viewModel.cancelPassword() }
+                PrimaryButton("Unlock", Modifier.weight(1f), enabled = password.isNotEmpty()) { val attempt = password; passwordDialog = false; password = ""; viewModel.retryPassword(attempt) }
             }
         }
     }
 
-    noSpaceCheck?.let { check ->
-        Dialog(onDismissRequest = { noSpaceCheck = null }) {
-            SolidDialogCard(glow = Danger) {
-                Text(
-                    text = "Not enough room",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "The engine proved the plan before changing anything. " +
-                        "Chronos Manager will not start this extraction yet.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(14.dp))
-                PlanBar(
-                    free = check.plan.free,
-                    needed = check.plan.needed,
-                    keepFree = check.plan.keepFree,
-                    fits = false,
-                )
-                Spacer(Modifier.height(14.dp))
-                SpaceRow("Free now", formatBytes(check.plan.free))
-                SpaceRow("Required at peak", formatBytes(check.plan.required))
-                SpaceRow("Kept free", formatBytes(check.plan.keepFree))
-                SpaceRow(
-                    label = "Still needed",
-                    value = formatBytes((check.plan.required - check.plan.free).coerceAtLeast(0L)),
-                    danger = true,
-                )
-                if (check.plan.inPlaceNeeds > check.plan.normalNeeds) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Keeping the archive uses more room. Shrinking in place needs less.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CronosCyan,
-                    )
-                }
-                Spacer(Modifier.height(18.dp))
-                PrimaryButton(
-                    text = "Check again",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        noSpaceCheck = null
-                        viewModel.recheckCurrent()
-                    },
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Open plan",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            noSpaceCheck = null
-                            nav.navigate(Routes.Setup) { launchSingleTop = true }
-                        },
-                    )
-                    SecondaryButton(
-                        text = "Pick another",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            noSpaceCheck = null
-                            nav.navigate(Routes.browser(BrowserMode.Archive))
-                        },
-                    )
-                }
+    noSpaceCheck?.let { check -> Dialog(onDismissRequest = { noSpaceCheck = null }) {
+        SolidDialogCard(glow = Danger) {
+            Text("Not enough room", style = MaterialTheme.typography.headlineSmall, color = TextPrimary); Spacer(Modifier.height(8.dp))
+            Text("The engine proved the plan before changing anything. Cronos Manager will not start this extraction yet.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Spacer(Modifier.height(14.dp)); PlanBar(check.plan.free, check.plan.needed, check.plan.keepFree, false)
+            Spacer(Modifier.height(14.dp)); SpaceRow("Free now", formatBytes(check.plan.free)); SpaceRow("Required at peak", formatBytes(check.plan.required)); SpaceRow("Kept free", formatBytes(check.plan.keepFree)); SpaceRow("Still needed", formatBytes((check.plan.required - check.plan.free).coerceAtLeast(0L)), true)
+            if (check.plan.inPlaceNeeds > check.plan.normalNeeds) { Spacer(Modifier.height(8.dp)); Text("Keeping the archive uses more room. Shrinking in place needs less.", style = MaterialTheme.typography.bodySmall, color = CronosCyan) }
+            Spacer(Modifier.height(18.dp)); PrimaryButton("Check again", Modifier.fillMaxWidth()) { noSpaceCheck = null; viewModel.recheckCurrent() }; Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Open plan", Modifier.weight(1f)) { noSpaceCheck = null; nav.navigate(Routes.Setup) { launchSingleTop = true } }
+                SecondaryButton("Pick another", Modifier.weight(1f)) { noSpaceCheck = null; nav.navigate(Routes.browser(BrowserMode.Archive)) }
             }
         }
-    }
+    } }
 }
 
 @Composable
 private fun SpaceRow(label: String, value: String, danger: Boolean = false) {
-    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (danger) Danger else TextPrimary,
-        )
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f)); Spacer(Modifier.width(10.dp)); Text(value, style = MaterialTheme.typography.bodyMedium, color = if (danger) Danger else TextPrimary)
     }
 }
 
-/** Moves to one of the main tabs, keeping Home at the bottom of the stack. */
 private fun navigateTab(nav: NavHostController, tab: MainTab) {
-    val route = when (tab) {
-        MainTab.Home -> Routes.Home
-        MainTab.Browse -> Routes.Files
-        MainTab.Tools -> Routes.Tools
-        MainTab.Settings -> Routes.Settings
-    }
-    nav.navigate(route) {
-        popUpTo(Routes.Home) { inclusive = false }
-        launchSingleTop = true
-    }
+    val route = when (tab) { MainTab.Home -> Routes.Home; MainTab.Browse -> Routes.Files; MainTab.Tools -> Routes.Tools; MainTab.Settings -> Routes.Settings }
+    nav.navigate(route) { popUpTo(Routes.Home) { inclusive = false }; launchSingleTop = true }
 }
