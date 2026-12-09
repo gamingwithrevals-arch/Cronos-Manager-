@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
@@ -36,8 +37,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -50,6 +53,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.cronoszip.app.ExternalArchiveBridge
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.BatchExtractor
 import com.cronoszip.app.data.BrowserMode
@@ -63,11 +67,11 @@ import com.cronoszip.app.service.etaText
 import com.cronoszip.app.ui.background.LiquidBackground
 import com.cronoszip.app.ui.components.BottomNav
 import com.cronoszip.app.ui.components.CheckingOverlay
+import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.MainTab
 import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
-import com.cronoszip.app.ui.components.SolidDialogCard
 import com.cronoszip.app.ui.screens.ArchiveDetailsScreen
 import com.cronoszip.app.ui.screens.ArchiveViewerScreen
 import com.cronoszip.app.ui.screens.BrowseRequest
@@ -87,6 +91,7 @@ import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
+import com.cronoszip.app.util.XapkInstaller
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.launch
@@ -114,6 +119,9 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val extraction by viewModel.extraction.collectAsState()
     val batchState by BatchExtractor.state.collectAsState()
     val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
+    val xapkState by XapkInstaller.state.collectAsState()
+
     var wasRunning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
@@ -137,6 +145,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
     KeepScreenOn(active = extraction.running)
+
+    // Route incoming "Open With" external archives straight to ArchiveViewerScreen
+    LaunchedEffect(pendingExternalArchive) {
+        val archivePath = pendingExternalArchive ?: return@LaunchedEffect
+        ExternalArchiveBridge.consume()
+        nav.navigate(Routes.archiveView(archivePath)) { launchSingleTop = true }
+    }
 
     LaunchedEffect(extraction.running) {
         if (extraction.running) {
@@ -296,6 +311,44 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         if (viewModel.isChecking) CheckingOverlay()
     }
 
+    // XAPK / APKS split-APK installer modal
+    if (xapkState.active || xapkState.done || xapkState.error != null) {
+        Dialog(onDismissRequest = { if (!xapkState.active) XapkInstaller.dismiss() }) {
+            GlassModalCard(glow = if (xapkState.error != null) Danger else CronosCyan) {
+                Text(
+                    text = xapkState.title.ifBlank { "Installing app bundle" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = xapkState.error ?: xapkState.stage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (xapkState.error != null) Danger else TextSecondary,
+                )
+                if (xapkState.active) {
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        progress = { xapkState.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = CronosCyan,
+                        trackColor = Color.White.copy(alpha = 0.08f),
+                    )
+                } else {
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        text = if (xapkState.done) "Done" else "Close",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { XapkInstaller.dismiss() },
+                    )
+                }
+            }
+        }
+    }
+
     if (showApps) {
         Dialog(
             onDismissRequest = { showApps = false },
@@ -307,7 +360,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
     if (passwordDialog) {
         Dialog(onDismissRequest = { passwordDialog = false; viewModel.cancelPassword() }) {
-            SolidDialogCard(glow = CronosBlue) {
+            GlassModalCard(glow = CronosBlue) {
                 Text("Archive password", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -344,7 +397,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
     noSpaceCheck?.let { check ->
         Dialog(onDismissRequest = { noSpaceCheck = null }) {
-            SolidDialogCard(glow = Danger) {
+            GlassModalCard(glow = Danger) {
                 Text("Not enough room", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
