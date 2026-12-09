@@ -41,7 +41,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -49,9 +48,10 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Upload
@@ -61,7 +61,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -81,8 +80,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,18 +87,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.ArchiveProtection
 import com.cronoszip.app.data.BatchExtractor
-import com.cronoszip.app.ui.components.ArchivePasswordDialog
-import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import com.cronoszip.app.data.BatchItem
 import com.cronoszip.app.data.BatchState
 import com.cronoszip.app.data.BatchStatus
@@ -122,6 +113,7 @@ import com.cronoszip.app.data.SafTree
 import com.cronoszip.app.data.SortMode
 import com.cronoszip.app.data.TransferKind
 import com.cronoszip.app.data.TransferProgress
+import com.cronoszip.app.ui.components.ArchivePasswordDialog
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.PrimaryButton
@@ -143,52 +135,50 @@ import com.cronoszip.app.util.hasStorageAccess
 import com.cronoszip.app.util.isArchive
 import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Remembers which finished extraction the Files screen already jumped to. */
 private object ExtractionHint {
     var applied: String? = null
 }
 
-/** Extensions that open directly inside our built-in Text Viewer & Editor dialog. */
+/** Extensions that open directly inside the built-in Text Viewer & Editor dialog. */
 private val TEXT_EDITOR_EXTENSIONS = setOf(
     "ini", "cfg", "conf", "config", "txt", "log", "json", "xml",
     "properties", "prop", "sh", "bat", "cmd", "md", "yaml", "yml",
-    "toml", "env", "csv", "reg", "desktop", "kt", "java", "py", "js", "html", "css"
+    "toml", "env", "csv", "reg", "desktop", "kt", "java", "py", "js", "html", "css",
 )
 
 private fun isTextEditable(name: String): Boolean {
     val ext = name.substringAfterLast('.', "").lowercase()
-    return ext in TEXT_EDITOR_EXTENSIONS || name.startsWith(".") && !name.substring(1).contains('.')
+    return ext in TEXT_EDITOR_EXTENSIONS || (name.startsWith(".") && !name.substring(1).contains('.'))
 }
 
-/** The file kinds shown by the file type chips. Each one is a flat list of files, with no folders. */
+/** File kinds opened from the Home category tiles. */
 private enum class Category(val label: String, val extensions: Set<String>, val emptyText: String) {
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
     Movies("Movies", setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v"), "No video files found in internal storage."),
     Music("Music", setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus"), "No music files found in internal storage."),
-    Apk("APP", setOf("apk"), "No APK files found in internal storage."),
-    Compress("Compress", setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz"), "No compressed files found in internal storage.")
+    Apk("APKs", setOf("apk"), "No APK files found in internal storage."),
+    Compress("Archives", setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz"), "No compressed files found in internal storage."),
 }
 
-/**
- * What one pane shows: a folder (a phone path or a mounted document URI), or a category.
- * [history] keeps the folders this pane came from, so "Up one folder" works inside a mount.
- */
 private class PaneState(initialPath: String) {
     var path by mutableStateOf(initialPath)
     var category by mutableStateOf<Category?>(null)
     val history = mutableStateListOf<String>()
 }
 
-/** The rows and status of one pane, loaded from storage. */
 private class PaneData {
     var entries by mutableStateOf<List<FileItem>>(emptyList())
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 }
 
-/** Items picked in select mode, the copy or move waiting for Paste, and the running transfer. */
 private class SelectionState {
     var selecting by mutableStateOf(false)
     val selected = mutableStateListOf<String>()
@@ -196,16 +186,11 @@ private class SelectionState {
     var progress by mutableStateOf<TransferProgress?>(null)
 }
 
-/** Items copied (cut = false) or cut (cut = true), waiting for Paste. */
 private data class Clip(val paths: List<String>, val cut: Boolean)
-
-/** A copy or move that is waiting on the conflict dialog. */
 private data class PendingTransfer(val paths: List<String>, val cut: Boolean, val dest: String, val names: List<String>)
-
-/** One chip in a row: its text, whether it is the active one, and what a tap does. */
 private data class FilesChipSpec(val text: String, val selected: Boolean, val onClick: () -> Unit)
 
-/** The storage trees the user added with the system folder picker. They come back after a restart. */
+/** Persists SAF document trees added via the system folder picker. */
 private object MountStore {
     private const val PREFS = "cronoszip.mounts"
     private const val KEY = "trees"
@@ -230,20 +215,17 @@ private object MountStore {
         runCatching { context.contentResolver.releasePersistableUriPermission(uri, GRANT_FLAGS) }
     }
 }
+private fun pluralItems(count: Int): String = if (count == 1) "1 item" else "$count items"
+private fun pluralFiles(count: Int): String = if (count == 1) "1 file" else "$count files"
+private fun pluralMatches(count: Int): String = if (count == 1) "1 match" else "$count matches"
 
-/** Internal storage root. Navigation of phone storage never goes above this folder. */
 private fun internalRoot(): String = Environment.getExternalStorageDirectory().absolutePath
 
-/** True when [path] is the internal root or inside it. */
 private fun insideRoot(path: String): Boolean {
     val root = internalRoot()
     return path == root || path.startsWith("$root/")
 }
 
-/**
- * The tree id of a mounted document or tree URI, such as "primary:Dolphin". Two URIs in the same
- * mount share it. Returns null for phone paths and for anything that is not a content URI.
- */
 private fun treeIdOf(uri: Uri): String? {
     if (uri.scheme != "content") return null
     val segments = uri.pathSegments
@@ -251,14 +233,12 @@ private fun treeIdOf(uri: Uri): String? {
     return if (index >= 0 && index + 1 < segments.size) segments[index + 1] else null
 }
 
-/** The tree URI (the mount itself) for a mounted document or tree URI. */
 private fun treeUriOf(uri: Uri): Uri? {
     val id = treeIdOf(uri) ?: return null
     val authority = uri.authority ?: return null
     return DocumentsContract.buildTreeDocumentUri(authority, id)
 }
 
-/** The folder above the pane's current folder, or null when there is none. */
 private fun upTargetOf(pane: PaneState): String? {
     val path = pane.path
     if (SafStorage.isSaf(path)) {
@@ -270,14 +250,12 @@ private fun upTargetOf(pane: PaneState): String? {
     return File(path).parent?.takeIf { insideRoot(it) }
 }
 
-/** Moves a pane into [target], remembering where it came from. */
 private fun PaneState.openFolder(target: String) {
     if (path.isNotBlank() && path != target) history.add(path)
     category = null
     path = target
 }
 
-/** Moves a pane to the folder above it. Returns false when already at the top. */
 private fun PaneState.goUp(): Boolean {
     val target = upTargetOf(this) ?: return false
     if (SafStorage.isSaf(path) && history.isNotEmpty()) history.removeAt(history.lastIndex)
@@ -286,7 +264,6 @@ private fun PaneState.goUp(): Boolean {
     return true
 }
 
-/** Only phone archives can be extracted or zipped by the engine. */
 private fun isLocalArchive(path: String): Boolean = !SafStorage.isSaf(path) && isArchive(File(path).name)
 
 private fun batchDone(b: BatchState): Int =
@@ -296,16 +273,13 @@ private fun toggleSelect(sel: SelectionState, path: String) {
     if (path in sel.selected) sel.selected.remove(path) else sel.selected.add(path)
 }
 
-/** The message shown when a folder can't be listed. */
 private fun unreadableMessage(path: String): String =
     if (path.contains("/Android/data") || path.contains("/Android/obb")) {
-        "Android does not let Chronos Manager read other apps' private folders " +
-            "(Android/data and Android/obb) on this phone."
+        "Android does not allow reading private app directories (Android/data and Android/obb) directly."
     } else {
-        "This folder can't be read."
+        "This folder cannot be read."
     }
 
-/** The name of the app that provides a mounted storage, such as "Dolphin Emulator". */
 private fun mountLabelOf(context: Context, treeUri: Uri): String {
     val authority = treeUri.authority
     if (authority != null) {
@@ -320,14 +294,12 @@ private fun mountLabelOf(context: Context, treeUri: Uri): String {
     return SafStorage.displayName(context, treeUri) ?: "Storage"
 }
 
-/** The title shown above a pane: the app name for a mount, or the phone path. */
 private fun pathTitle(context: Context, path: String): String {
     if (!SafStorage.isSaf(path)) return path
     val tree = treeUriOf(Uri.parse(path)) ?: return "Storage"
     return mountLabelOf(context, tree)
 }
 
-/** Lists a phone folder and guarantees our FileSort order is applied. */
 private fun localResult(path: String, opts: ListOptions): Result<List<FileItem>> {
     val items = FileListing.listLocal(path, opts)
     return if (items != null) {
@@ -337,19 +309,14 @@ private fun localResult(path: String, opts: ListOptions): Result<List<FileItem>>
     }
 }
 
-/**
- * Lists one folder of a mounted storage.
- * Note: Mounted app storages (emulators) always include dot-files so .wine/.config are visible!
- */
 private fun mountResult(context: Context, docPath: String, opts: ListOptions): Result<List<FileItem>> = runCatching {
     val uri = Uri.parse(docPath)
-    val tree = treeUriOf(uri) ?: throw IllegalStateException("This storage link is damaged. Remove it and add it again.")
+    val tree = treeUriOf(uri) ?: throw IllegalStateException("This storage link is invalid. Remove it and add it again.")
     val docId = DocumentsContract.getDocumentId(uri)
     val items = SafTree.list(context, tree, docId).getOrThrow()
     FileSort.sort(items.filter { opts.showHidden || !it.name.startsWith(".") }, opts.sort, opts.descending)
 }
 
-/** Loads the rows of one pane. A folder lists its contents; a category scans phone storage. */
 private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, opts: ListOptions) {
     data.loading = true
     data.error = null
@@ -369,12 +336,11 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
         .onSuccess { data.entries = it }
         .onFailure { failure ->
             data.entries = emptyList()
-            data.error = failure.message ?: "This folder can't be read."
+            data.error = failure.message ?: "This folder cannot be read."
         }
     data.loading = false
 }
 
-/** Folders that match what the user typed after a slash. Only folders inside phone storage are offered. */
 private fun pathSuggestionsFor(typed: String): List<String> {
     val asFile = File(typed)
     val parent: File
@@ -389,14 +355,13 @@ private fun pathSuggestionsFor(typed: String): List<String> {
     if (!parent.isDirectory || !insideRoot(parent.absolutePath)) return emptyList()
     return parent.listFiles()
         .orEmpty()
-        .filter { it.isDirectory && !it.name.startsWith(".") && it.name.startsWith(prefix, ignoreCase = true) }
+        .filter { it.isDirectory && (AppPrefs.showHidden || !it.name.startsWith(".")) && it.name.startsWith(prefix, ignoreCase = true) }
         .filter { insideRoot(it.absolutePath) }
         .sortedBy { it.name.lowercase() }
         .take(8)
         .map { it.absolutePath }
 }
 
-/** Name and folder flag of a mounted document. Null when the provider no longer has it. */
 private fun docInfo(context: Context, uri: Uri): Pair<String, Boolean>? {
     val cursor = context.contentResolver.query(
         uri,
@@ -406,68 +371,17 @@ private fun docInfo(context: Context, uri: Uri): Pair<String, Boolean>? {
         null,
     ) ?: return null
     return cursor.use { c ->
-        if (!c.moveToFirst()) {
-            null
-        } else {
+        if (!c.moveToFirst()) null
+        else {
             val name = c.getString(0)
             if (name == null) null else name to (c.getString(1) == DocumentsContract.Document.MIME_TYPE_DIR)
         }
     }
 }
 
-/** The name of a phone path or a mounted document. */
 private fun displayNameOf(context: Context, path: String): String =
-    if (SafStorage.isSaf(path)) {
-        (docInfo(context, Uri.parse(path))?.first ?: path)
-    } else {
-        File(path).name
-    }
+    if (SafStorage.isSaf(path)) (docInfo(context, Uri.parse(path))?.first ?: path) else File(path).name
 
-/** Reads text content from either a local phone file or a mounted SAF document URI (up to 512 KB). */
-private fun readTextItem(context: Context, item: FileItem): Result<String> = runCatching {
-    if (SafStorage.isSaf(item.path)) {
-        val uri = Uri.parse(item.path)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            val bytes = input.readBytes()
-            if (bytes.size > 512 * 1024) {
-                String(bytes, 0, 512 * 1024, Charsets.UTF_8)
-            } else {
-                String(bytes, Charsets.UTF_8)
-            }
-        } ?: throw IllegalStateException("Could not open file stream.")
-    } else {
-        val file = File(item.path)
-        val bytes = file.readBytes()
-        if (bytes.size > 512 * 1024) {
-            String(bytes, 0, 512 * 1024, Charsets.UTF_8)
-        } else {
-            String(bytes, Charsets.UTF_8)
-        }
-    }
-}
-
-/** Writes edited text content back to either a local phone file or a mounted SAF document URI. */
-private fun writeTextItem(context: Context, item: FileItem, content: String): Result<Unit> = runCatching {
-    if (SafStorage.isSaf(item.path)) {
-        val uri = Uri.parse(item.path)
-        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-            out.write(content.toByteArray(Charsets.UTF_8))
-            out.flush()
-        } ?: context.contentResolver.openOutputStream(uri)?.use { out ->
-            out.write(content.toByteArray(Charsets.UTF_8))
-            out.flush()
-        } ?: throw IllegalStateException("This storage provider does not allow writing to this file.")
-    } else {
-        File(item.path).writeText(content, Charsets.UTF_8)
-    }
-}
-
-/**
- * What tapping a file does.
- * - Text/Config files (.ini, .cfg, .conf, .txt, .json, .xml, .log, etc.) open in the built-in Text Editor!
- * - Archives go to the extraction screen.
- * - Everything else opens in a matching external app.
- */
 private fun openFile(
     context: Context,
     item: FileItem,
@@ -485,11 +399,8 @@ private fun openFile(
         if (isArchive(item.name)) {
             val local: String? = PinnedStorage.resolveDocumentPath(uri)
                 ?: SafStorage.copyToCache(context, uri, item.name)?.absolutePath
-            if (local != null) {
-                onArchive(local)
-            } else {
-                onMessage("Could not read this archive from the mounted storage.")
-            }
+            if (local != null) onArchive(local)
+            else onMessage("Could not read this archive from mounted storage.")
             return
         }
         runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
@@ -503,10 +414,6 @@ private fun openFile(
     FileOpener.open(context, item.path).onFailure { onEditText(item) }
 }
 
-/**
- * Copies one item from [src] to [dest]. Either side can be phone storage or a mounted tree.
- * Mount to mount goes through the app cache, because the two providers can't reach each other.
- */
 private fun copyOne(context: Context, src: String, dest: String): Result<Unit> = runCatching {
     val destMounted = SafStorage.isSaf(dest)
     if (!SafStorage.isSaf(src)) {
@@ -517,7 +424,7 @@ private fun copyOne(context: Context, src: String, dest: String): Result<Unit> =
         }
     } else {
         val srcUri = Uri.parse(src)
-        val info = docInfo(context, srcUri) ?: throw IllegalStateException("The item is no longer there.")
+        val info = docInfo(context, srcUri) ?: throw IllegalStateException("The item no longer exists.")
         val tree = treeUriOf(srcUri) ?: throw IllegalStateException("Could not reach the mounted storage.")
         val docId = DocumentsContract.getDocumentId(srcUri)
         if (destMounted) {
@@ -535,7 +442,6 @@ private fun copyOne(context: Context, src: String, dest: String): Result<Unit> =
     Unit
 }
 
-/** Deletes phone items with the phone engine and mounted items through the provider. */
 private fun deleteAll(context: Context, paths: List<String>, onProgress: (TransferProgress) -> Unit): Result<Int> =
     runCatching {
         val mounted = paths.filter { SafStorage.isSaf(it) }
@@ -550,7 +456,6 @@ private fun deleteAll(context: Context, paths: List<String>, onProgress: (Transf
         paths.size
     }
 
-/** Copy or move for any mix of phone and mounted items. Phone-to-phone uses the fast local engine. */
 private fun performTransfer(
     context: Context,
     paths: List<String>,
@@ -588,12 +493,7 @@ private fun Modifier.glassSurface(radius: Dp = 22.dp): Modifier = liquidGlass(ra
 @Composable
 fun FileManagerScreen(
     viewModel: CronosViewModel,
-    onBack: (() -> Unit)?,
     onOpenArchive: (String) -> Unit,
-    onExtract: () -> Unit,
-    onSettings: () -> Unit,
-    onOpenTheme: () -> Unit = {},
-    onOpenLan: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -621,8 +521,7 @@ fun FileManagerScreen(
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<PendingTransfer?>(null) }
     var exitArmed by remember { mutableStateOf(false) }
-    var showOptions by remember { mutableStateOf(false) }
-    var showApps by remember { mutableStateOf(false) }
+    var showBrowserMenu by remember { mutableStateOf(false) }
     var showBatch by remember { mutableStateOf(false) }
     var batchArchives by remember { mutableStateOf<List<String>>(emptyList()) }
     var batchPasswords by remember { mutableStateOf(emptyPasswords()) }
@@ -630,17 +529,18 @@ fun FileManagerScreen(
     var batchPasswordWrong by remember { mutableStateOf(false) }
     var batchPasswordBusy by remember { mutableStateOf(false) }
     val passwordScope = rememberCoroutineScope()
+
     fun startBatch(paths: List<String>, passwords: Map<String, String>) {
         val s = viewModel.settings
         BatchExtractor.start(paths, s.keepArchiveByDefault, s.keepFreeBytes, s.verifyFirstByDefault, passwords)
         showBatch = true
     }
+
     var showCompress by remember { mutableStateOf(false) }
     var zipInputs by remember { mutableStateOf<List<String>>(emptyList()) }
     var zipName by remember { mutableStateOf("Archive.zip") }
     var compressing by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var showHidden by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
@@ -656,14 +556,14 @@ fun FileManagerScreen(
     }
     val upTarget: String? = if (activePane.category == null) upTargetOf(activePane) else null
 
-    // Automatically enable hidden files when browsing any mounted Storage App
+    val showHiddenGlobal = AppPrefs.showHidden
     val optsA = ListOptions(
-        showHidden = showHidden || SafStorage.isSaf(paneA.path),
+        showHidden = showHiddenGlobal || SafStorage.isSaf(paneA.path),
         sort = sortMode,
         descending = descending,
     )
     val optsB = ListOptions(
-        showHidden = showHidden || SafStorage.isSaf(paneB.path),
+        showHidden = showHiddenGlobal || SafStorage.isSaf(paneB.path),
         sort = sortMode,
         descending = descending,
     )
@@ -686,7 +586,6 @@ fun FileManagerScreen(
         sel.selected.clear()
     }
 
-    // Opens the folder or category that a dashboard tile asked for.
     val browseRequest = BrowseRequests.pending
     LaunchedEffect(browseRequest) {
         val request = browseRequest ?: return@LaunchedEffect
@@ -704,7 +603,6 @@ fun FileManagerScreen(
         activePane.history.clear()
         activePane.category = null
         activePane.path = SafTree.rootDocumentUri(uri).toString()
-        showHidden = true
         query = ""
         message = null
         sel.selected.clear()
@@ -721,14 +619,14 @@ fun FileManagerScreen(
                 pane.path = root
             }
         }
-        message = "Mount removed."
+        message = "Storage removed."
     }
 
     fun setClipboard(paths: List<String>, cut: Boolean) {
         sel.clipboard = Clip(paths, cut)
         sel.selecting = false
         sel.selected.clear()
-        message = "${if (cut) "Cut" else "Copied"} ${paths.size} item(s). Open a folder and tap Paste here."
+        message = "${if (cut) "Cut" else "Copied"} ${pluralItems(paths.size)}. Open a folder and tap Paste here."
     }
 
     fun takeSelection(cut: Boolean) {
@@ -749,7 +647,7 @@ fun FileManagerScreen(
             sel.progress = null
             result
                 .onSuccess { count ->
-                    message = "${if (cut) "Moved" else "Copied"} $count item(s)."
+                    message = "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}."
                     if (cut && sel.clipboard?.paths == paths) sel.clipboard = null
                 }
                 .onFailure { error ->
@@ -811,7 +709,7 @@ fun FileManagerScreen(
             }
             sel.progress = null
             message = result.fold(
-                onSuccess = { "Deleted $it item(s)." },
+                onSuccess = { "Deleted ${pluralItems(it)}." },
                 onFailure = { error ->
                     if (error is InterruptedException) "Delete cancelled." else (error.message ?: "Delete failed.")
                 },
@@ -842,7 +740,7 @@ fun FileManagerScreen(
                 mounts = MountStore.list(context)
                 openMount(uri)
             } else {
-                message = "This storage could not be granted permission."
+                message = "Could not obtain permission for this storage."
             }
         }
     }
@@ -855,9 +753,7 @@ fun FileManagerScreen(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                granted = hasStorageAccess(context)
-            }
+            if (event == Lifecycle.Event.ON_RESUME) granted = hasStorageAccess(context)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -876,7 +772,7 @@ fun FileManagerScreen(
             ExtractionHint.applied = out
             navigate(paneA, out)
             activeIndex = 0
-            message = "Showing the extracted files."
+            message = "Showing extracted files."
         }
     }
 
@@ -917,18 +813,10 @@ fun FileManagerScreen(
                 sel.clipboard = null
                 message = "Cancelled."
             }
-            query.isNotBlank() -> {
-                query = ""
-            }
-            activePane.category != null -> {
-                activePane.category = null
-            }
-            upTarget != null -> {
-                up(activePane)
-            }
-            exitArmed -> {
-                context.findActivity()?.finish()
-            }
+            query.isNotBlank() -> query = ""
+            activePane.category != null -> activePane.category = null
+            upTarget != null -> up(activePane)
+            exitArmed -> context.findActivity()?.finish()
             else -> {
                 exitArmed = true
                 message = "Press back again to exit."
@@ -937,21 +825,22 @@ fun FileManagerScreen(
     }
 
     val internalSelected = activePane.category == null && activeMount == null && !SafStorage.isSaf(activePane.path)
-    val typeChips = listOf(FilesChipSpec("Internal", internalSelected) { jump(null) }) +
-        Category.entries.map { category ->
-            FilesChipSpec(category.label, activePane.category == category) { jump(category) }
+    val locationChips = buildList {
+        add(FilesChipSpec("Internal", internalSelected) { jump(null) })
+        activePane.category?.let { activeCat ->
+            add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) })
         }
-    // Mounted SD cards and USB drives. Add, remove and installed apps live in Options.
-    val mountChips = mounts.map { uri ->
-        FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }
+        mounts.forEach { uri ->
+            add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) })
+        }
     }
+
     val upA: String? = if (paneA.category == null) upTargetOf(paneA) else null
     val upB: String? = if (paneB.category == null) upTargetOf(paneB) else null
 
     val configuration = LocalConfiguration.current
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
 
-    // Header controls. In landscape they sit in a scrollable left panel.
     val header: @Composable ColumnScope.() -> Unit = {
         TopBar(
             title = "Files",
@@ -960,16 +849,12 @@ fun FileManagerScreen(
                 split = !split
                 activeIndex = 0
             },
-            onMore = { showOptions = true },
+            onMore = { showBrowserMenu = true },
         )
-        Spacer(Modifier.height(14.dp))
-
-        FilesChipStrip(typeChips)
-        if (mountChips.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            FilesChipStrip(mountChips)
-        }
         Spacer(Modifier.height(12.dp))
+
+        FilesChipStrip(locationChips)
+        Spacer(Modifier.height(10.dp))
 
         SearchBar(query = query, onQuery = { query = it }, onClear = { query = "" })
         Spacer(Modifier.height(10.dp))
@@ -999,7 +884,6 @@ fun FileManagerScreen(
         }
     }
 
-    // File panes and the bars under them. In landscape they take the right side.
     val panes: @Composable ColumnScope.() -> Unit = {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
@@ -1116,11 +1000,7 @@ fun FileManagerScreen(
             PasteBar(
                 count = clip.paths.size,
                 cut = clip.cut,
-                destination = if (activePane.category == null) {
-                    pathTitle(context, activePane.path)
-                } else {
-                    "Open a folder to paste into"
-                },
+                destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
                 canPaste = activePane.category == null,
                 onPaste = { pasteClipboard() },
                 onCancel = {
@@ -1141,14 +1021,10 @@ fun FileManagerScreen(
                     activeData.entries.forEach { item ->
                         if (item.path !in sel.selected) sel.selected.add(item.path)
                     }
-                    message = "Selected ${sel.selected.size} item(s)."
+                    message = "Selected ${pluralItems(sel.selected.size)}."
                 },
-                onCopy = {
-                    if (split) transferSelected(false, destPane) else takeSelection(false)
-                },
-                onMove = {
-                    if (split) transferSelected(true, destPane) else takeSelection(true)
-                },
+                onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
+                onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
                 onZip = {
                     if (sel.selected.isEmpty()) {
                         message = "Tap items to select them first."
@@ -1171,9 +1047,7 @@ fun FileManagerScreen(
                         sel.selecting = false
                         sel.selected.clear()
                         passwordScope.launch {
-                            val locked = withContext(Dispatchers.IO) {
-                                ArchiveProtection.protectedArchives(archives)
-                            }
+                            val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
                             if (locked.isEmpty()) {
                                 startBatch(archives, emptyMap())
                             } else {
@@ -1186,11 +1060,8 @@ fun FileManagerScreen(
                     }
                 },
                 onDelete = {
-                    if (sel.selected.isEmpty()) {
-                        message = "Tap items to select them first."
-                    } else {
-                        confirmDelete = true
-                    }
+                    if (sel.selected.isEmpty()) message = "Tap items to select them first."
+                    else confirmDelete = true
                 },
                 onDone = {
                     sel.selecting = false
@@ -1198,40 +1069,23 @@ fun FileManagerScreen(
                 },
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
     }
 
     if (landscape) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(0.42f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-            ) {
+            Column(modifier = Modifier.weight(0.42f).fillMaxHeight().verticalScroll(rememberScrollState())) {
                 header()
             }
-            Column(
-                modifier = Modifier
-                    .weight(0.58f)
-                    .fillMaxHeight(),
-            ) {
+            Column(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
                 panes()
             }
         }
     } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding()
-                .padding(horizontal = 16.dp),
-        ) {
+        Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
             header()
             panes()
         }
@@ -1249,48 +1103,27 @@ fun FileManagerScreen(
         )
     }
 
-    if (showOptions) {
-        OptionsDialog(
-            showHidden = showHidden,
-            onHidden = { showHidden = it },
-            amoled = AppPrefs.amoled,
-            onAmoled = { AppPrefs.setAmoled(context, it) },
-            hasStorage = activeMount != null,
+    if (showBrowserMenu) {
+        BrowserActionsDialog(
+            hasMount = activeMount != null,
+            onSelectMode = {
+                showBrowserMenu = false
+                sel.selecting = true
+            },
             onAddStorage = {
-                showOptions = false
+                showBrowserMenu = false
                 mountLauncher.launch(null)
             },
             onRemoveStorage = {
-                showOptions = false
+                showBrowserMenu = false
                 activeMount?.let { removeMount(it) }
             },
-            onInstalledApps = {
-                showOptions = false
-                showApps = true
+            onRefresh = {
+                showBrowserMenu = false
+                refresh++
             },
-            onTheme = {
-                showOptions = false
-                onOpenTheme()
-            },
-            onSettings = {
-                showOptions = false
-                onSettings()
-            },
-            onLan = {
-                showOptions = false
-                onOpenLan()
-            },
-            onDismiss = { showOptions = false },
+            onDismiss = { showBrowserMenu = false },
         )
-    }
-
-    if (showApps) {
-        Dialog(
-            onDismissRequest = { showApps = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            InstalledAppsScreen(onClose = { showApps = false })
-        }
     }
 
     passwordQueue.firstOrNull()?.let { locked ->
@@ -1299,7 +1132,6 @@ fun FileManagerScreen(
             wrong = batchPasswordWrong,
             busy = batchPasswordBusy,
             onCancel = {
-                // No password for this one: the batch skips it with a reason.
                 passwordQueue = passwordQueue.drop(1)
                 batchPasswordWrong = false
                 if (passwordQueue.isEmpty()) startBatch(batchArchives, batchPasswords)
@@ -1307,9 +1139,7 @@ fun FileManagerScreen(
             onUnlock = { attempt ->
                 batchPasswordBusy = true
                 passwordScope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        ArchiveProtection.unlocks(locked, attempt)
-                    }
+                    val ok = withContext(Dispatchers.IO) { ArchiveProtection.unlocks(locked, attempt) }
                     batchPasswordBusy = false
                     if (ok) {
                         batchPasswords = batchPasswords + (locked to attempt)
@@ -1357,9 +1187,7 @@ fun FileManagerScreen(
                     val inputs = zipInputs
                     compressing = true
                     scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            Compressor.compress(output, inputs, store = store)
-                        }
+                        val result = withContext(Dispatchers.IO) { Compressor.compress(output, inputs, store = store) }
                         compressing = false
                         showCompress = false
                         sel.selecting = false
@@ -1390,7 +1218,7 @@ fun FileManagerScreen(
         Dialog(onDismissRequest = { confirmDelete = false }) {
             SolidDialogCard(glow = Warning) {
                 Text(
-                    text = "Delete ${sel.selected.size} item(s)?",
+                    text = "Delete ${pluralItems(sel.selected.size)}?",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
                 )
@@ -1402,28 +1230,19 @@ fun FileManagerScreen(
                 )
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Cancel",
-                        modifier = Modifier.weight(1f),
-                        onClick = { confirmDelete = false },
-                    )
-                    PrimaryButton(
-                        text = "Delete",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val paths = sel.selected.toList()
-                            confirmDelete = false
-                            sel.selecting = false
-                            sel.selected.clear()
-                            deletePaths(paths)
-                        },
-                    )
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { confirmDelete = false }
+                    PrimaryButton("Delete", Modifier.weight(1f)) {
+                        val paths = sel.selected.toList()
+                        confirmDelete = false
+                        sel.selecting = false
+                        sel.selected.clear()
+                        deletePaths(paths)
+                    }
                 }
             }
         }
     }
 }
-/** One browsing pane: its rows, the item menus, and the folder, file, rename and delete dialogs. */
 @Composable
 private fun PaneView(
     pane: PaneState,
@@ -1459,7 +1278,6 @@ private fun PaneView(
     var showNewFile by remember { mutableStateOf(false) }
     var inputName by remember { mutableStateOf("") }
 
-    // Scroll back to the top whenever the sort mode, direction, or folder changes
     LaunchedEffect(pane.path, pane.category, sortMode, descending) {
         listState.scrollToItem(0)
     }
@@ -1468,11 +1286,8 @@ private fun PaneView(
         modifier = modifier
             .glassSurface(if (compact) 20.dp else 24.dp)
             .then(
-                if (highlighted && compact) {
-                    Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                } else {
-                    Modifier
-                },
+                if (highlighted && compact) Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                else Modifier,
             )
             .clickable(enabled = compact) { onActivate() }
             .padding(if (compact) 8.dp else 12.dp),
@@ -1491,13 +1306,10 @@ private fun PaneView(
                     },
                 )
                 GlassChip(text = "+ File", onClick = { showNewFile = true })
+                Spacer(Modifier.weight(1f))
             } else {
                 Text(
-                    text = if (data.loading) {
-                        "Scanning internal storage…"
-                    } else {
-                        "${category.label}: ${data.entries.size} file(s)"
-                    },
+                    text = if (data.loading) "Scanning internal storage…" else "${category.label}: ${pluralFiles(data.entries.size)}",
                     style = MaterialTheme.typography.labelMedium,
                     color = CronosCyan,
                     maxLines = 1,
@@ -1505,19 +1317,8 @@ private fun PaneView(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (category == null) {
-                Spacer(Modifier.weight(1f))
-            }
-            GlassChip(
-                text = "Sort: ${sortMode.label}",
-                selected = false,
-                onClick = onCycleSort,
-            )
-            GlassChip(
-                text = if (descending) "↓" else "↑",
-                selected = descending,
-                onClick = onToggleDirection,
-            )
+            GlassChip(text = "Sort: ${sortMode.label}", onClick = onCycleSort)
+            GlassChip(text = if (descending) "↓" else "↑", selected = descending, onClick = onToggleDirection)
         }
         Spacer(Modifier.height(8.dp))
 
@@ -1529,35 +1330,17 @@ private fun PaneView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(
-                        text = error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center,
-                    )
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
                 }
-                data.loading && data.entries.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
+                data.loading && data.entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
                 }
-                category != null && data.entries.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize().padding(12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = category.emptyText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center,
-                    )
+                category != null && data.entries.isEmpty() -> Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(category.emptyText, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
                 }
                 else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     if (hasUp && category == null) {
-                        item(key = "..up..") {
-                            UpRow(compact = compact, onClick = onUp)
-                        }
+                        item(key = "..up..") { UpRow(compact = compact, onClick = onUp) }
                     }
                     itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
                         EntryRow(
@@ -1590,89 +1373,53 @@ private fun PaneView(
     actionItem?.let { item ->
         Dialog(onDismissRequest = { actionItem = null }) {
             SolidDialogCard(glow = CronosCyan) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(14.dp))
                 if (!item.directory && isTextEditable(item.name)) {
-                    PrimaryButton(
-                        text = "Edit / View Text",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            onEditText(item)
-                            actionItem = null
-                        },
-                    )
+                    PrimaryButton("Edit / View Text", Modifier.fillMaxWidth()) {
+                        onEditText(item)
+                        actionItem = null
+                    }
                     Spacer(Modifier.height(8.dp))
                 }
-                SecondaryButton(
-                    text = "Info",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        infoItem = item
-                        actionItem = null
-                    },
-                )
+                SecondaryButton("Info", Modifier.fillMaxWidth()) {
+                    infoItem = item
+                    actionItem = null
+                }
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Select",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        sel.selecting = true
-                        if (item.path !in sel.selected) sel.selected.add(item.path)
-                        actionItem = null
-                    },
-                )
+                SecondaryButton("Select", Modifier.fillMaxWidth()) {
+                    sel.selecting = true
+                    if (item.path !in sel.selected) sel.selected.add(item.path)
+                    actionItem = null
+                }
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Copy",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        onClipboard(listOf(item.path), false)
-                        actionItem = null
-                    },
-                )
+                SecondaryButton("Copy", Modifier.fillMaxWidth()) {
+                    onClipboard(listOf(item.path), false)
+                    actionItem = null
+                }
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Move",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        onClipboard(listOf(item.path), true)
-                        actionItem = null
-                    },
-                )
+                SecondaryButton("Move", Modifier.fillMaxWidth()) {
+                    onClipboard(listOf(item.path), true)
+                    actionItem = null
+                }
                 if (category == null) {
                     Spacer(Modifier.height(8.dp))
-                    SecondaryButton(
-                        text = "Rename",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            inputName = item.name
-                            renameItem = item
-                            actionItem = null
-                        },
-                    )
+                    SecondaryButton("Rename", Modifier.fillMaxWidth()) {
+                        inputName = item.name
+                        renameItem = item
+                        actionItem = null
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Delete",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        deleteItem = item
-                        actionItem = null
-                    },
-                )
+                SecondaryButton("Delete", Modifier.fillMaxWidth()) {
+                    deleteItem = item
+                    actionItem = null
+                }
             }
         }
     }
 
-    infoItem?.let { item ->
-        InfoDialog(item = item, onDismiss = { infoItem = null })
-    }
+    infoItem?.let { item -> InfoDialog(item = item, onDismiss = { infoItem = null }) }
 
     if (showNewFile) {
         NewFileDialog(
@@ -1699,34 +1446,22 @@ private fun PaneView(
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Cancel",
-                        modifier = Modifier.weight(1f),
-                        onClick = { showNewFolder = false },
-                    )
-                    PrimaryButton(
-                        text = "Create",
-                        modifier = Modifier.weight(1f),
-                        enabled = inputName.isNotBlank(),
-                        onClick = {
-                            val name = inputName.trim()
-                            val here = pane.path
-                            showNewFolder = false
-                            scope.launch {
-                                val result: Result<String> = withContext(Dispatchers.IO) {
-                                    if (SafStorage.isSaf(here)) {
-                                        SafTree.createFolder(context, Uri.parse(here), name).map { name }
-                                    } else {
-                                        FileOperations.createFolder(File(here), name).map { it.name }
-                                    }
-                                }
-                                result
-                                    .onSuccess { onMessage("Created $it") }
-                                    .onFailure { onMessage(it.message ?: "Could not create the folder.") }
-                                onChanged()
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { showNewFolder = false }
+                    PrimaryButton("Create", Modifier.weight(1f), enabled = inputName.isNotBlank()) {
+                        val name = inputName.trim()
+                        val here = pane.path
+                        showNewFolder = false
+                        scope.launch {
+                            val result: Result<String> = withContext(Dispatchers.IO) {
+                                if (SafStorage.isSaf(here)) SafTree.createFolder(context, Uri.parse(here), name).map { name }
+                                else FileOperations.createFolder(File(here), name).map { it.name }
                             }
-                        },
-                    )
+                            result
+                                .onSuccess { onMessage("Created $it.") }
+                                .onFailure { onMessage(it.message ?: "Could not create folder.") }
+                            onChanged()
+                        }
+                    }
                 }
             }
         }
@@ -1746,34 +1481,22 @@ private fun PaneView(
                 )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Cancel",
-                        modifier = Modifier.weight(1f),
-                        onClick = { renameItem = null },
-                    )
-                    PrimaryButton(
-                        text = "Rename",
-                        modifier = Modifier.weight(1f),
-                        enabled = inputName.isNotBlank(),
-                        onClick = {
-                            val name = inputName.trim()
-                            val targetPath = target.path
-                            renameItem = null
-                            scope.launch {
-                                val result: Result<String> = withContext(Dispatchers.IO) {
-                                    if (SafStorage.isSaf(targetPath)) {
-                                        SafTree.rename(context, Uri.parse(targetPath), name).map { name }
-                                    } else {
-                                        FileOperations.rename(File(targetPath), name).map { it.name }
-                                    }
-                                }
-                                result
-                                    .onSuccess { onMessage("Renamed to $it") }
-                                    .onFailure { onMessage(it.message ?: "Could not rename.") }
-                                onChanged()
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { renameItem = null }
+                    PrimaryButton("Rename", Modifier.weight(1f), enabled = inputName.isNotBlank()) {
+                        val name = inputName.trim()
+                        val targetPath = target.path
+                        renameItem = null
+                        scope.launch {
+                            val result: Result<String> = withContext(Dispatchers.IO) {
+                                if (SafStorage.isSaf(targetPath)) SafTree.rename(context, Uri.parse(targetPath), name).map { name }
+                                else FileOperations.rename(File(targetPath), name).map { it.name }
                             }
-                        },
-                    )
+                            result
+                                .onSuccess { onMessage("Renamed to $it.") }
+                                .onFailure { onMessage(it.message ?: "Could not rename.") }
+                            onChanged()
+                        }
+                    }
                 }
             }
         }
@@ -1785,37 +1508,25 @@ private fun PaneView(
                 Text("Delete?", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = if (target.directory) {
-                        "The folder and everything inside it will be deleted permanently."
-                    } else {
-                        "The file will be deleted permanently."
-                    },
+                    text = if (target.directory) "This folder and everything inside it will be deleted permanently."
+                    else "This file will be deleted permanently.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Cancel",
-                        modifier = Modifier.weight(1f),
-                        onClick = { deleteItem = null },
-                    )
-                    PrimaryButton(
-                        text = "Delete",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            val path = target.path
-                            deleteItem = null
-                            onDelete(listOf(path))
-                        },
-                    )
+                    SecondaryButton("Cancel", Modifier.weight(1f)) { deleteItem = null }
+                    PrimaryButton("Delete", Modifier.weight(1f)) {
+                        val path = target.path
+                        deleteItem = null
+                        onDelete(listOf(path))
+                    }
                 }
             }
         }
     }
 }
 
-/** The search panel: path jumps when the text starts with a slash, otherwise live file matches. */
 @Composable
 private fun SearchPanel(
     query: String,
@@ -1829,43 +1540,25 @@ private fun SearchPanel(
     val typed = query.trim()
     Column(modifier = modifier.glassSurface(20.dp).padding(12.dp)) {
         if (typed.startsWith("/")) {
-            Text(
-                text = "Jump to a folder",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-            )
+            Text("Jump to folder", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
             Spacer(Modifier.height(8.dp))
             val exact = File(typed).takeIf { it.isDirectory && insideRoot(it.absolutePath) }
             if (exact != null) {
-                SearchRow(
-                    icon = Icons.Rounded.FolderOpen,
-                    title = "Go to ${exact.name}",
-                    subtitle = exact.absolutePath,
-                    onClick = { onPickPath(exact.absolutePath) },
-                )
+                SearchRow(Icons.Rounded.FolderOpen, "Go to ${exact.name}", exact.absolutePath) { onPickPath(exact.absolutePath) }
             }
             suggestions.forEach { path ->
-                SearchRow(
-                    icon = Icons.Rounded.Folder,
-                    title = File(path).name,
-                    subtitle = path,
-                    onClick = { onPickPath(path) },
-                )
+                SearchRow(Icons.Rounded.Folder, File(path).name, path) { onPickPath(path) }
             }
             if (exact == null && suggestions.isEmpty()) {
-                Text(
-                    text = "No folder matches this path yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
+                Text("No folder matches this path yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
         } else {
             Text(
                 text = when {
                     searching && results.isEmpty() -> "Searching internal storage…"
-                    searching -> "${results.size} match(es) so far…"
+                    searching -> "${pluralMatches(results.size)} so far…"
                     results.isEmpty() -> "No matches for \"$typed\""
-                    else -> "${results.size} match(es)"
+                    else -> pluralMatches(results.size)
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
@@ -1884,20 +1577,8 @@ private fun SearchPanel(
                         FileThumb(item = item, size = 34.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = File(item.path).parent.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Text(item.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(File(item.path).parent.orEmpty(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1916,39 +1597,15 @@ private fun SearchRow(icon: ImageVector, title: String, subtitle: String, onClic
             .padding(horizontal = 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
-/** A small label above a row of chips. */
-@Composable
-private fun FilesSectionLabel(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = TextSecondary,
-        letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(bottom = 4.dp),
-    )
-}
 
-/** A horizontal row of chips that scrolls when there are too many. */
 @Composable
 private fun FilesChipStrip(chips: List<FilesChipSpec>) {
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1967,15 +1624,10 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onClear: () -> U
             .clip(RoundedCornerShape(50))
             .background(GlassWhite.copy(alpha = 0.05f))
             .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
-            .padding(start = 12.dp, end = 4.dp),
+            .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            Icons.Rounded.Search,
-            contentDescription = null,
-            tint = CronosCyan,
-            modifier = Modifier.size(18.dp),
-        )
+        Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         BasicTextField(
             value = query,
@@ -1983,36 +1635,19 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onClear: () -> U
             modifier = Modifier.weight(1f),
             singleLine = true,
             maxLines = 1,
-            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                fontSize = 14.sp,
-                color = TextPrimary,
-            ),
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, color = TextPrimary),
             decorationBox = { innerTextField ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text(
-                            text = "Search or type / for path...",
-                            color = TextSecondary,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text("Search or type / for path…", color = TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     innerTextField()
                 }
             },
         )
         if (query.isNotEmpty()) {
-            IconButton(
-                onClick = onClear,
-                modifier = Modifier.size(36.dp),
-            ) {
-                Icon(
-                    Icons.Rounded.Close,
-                    contentDescription = "Clear search",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
+            IconButton(onClick = onClear, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Clear search", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -2023,16 +1658,11 @@ private fun PathCard(title: String, itemCount: Int, storagePath: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .glassSurface(14.dp)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .glassSurface(16.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Rounded.FolderOpen,
-                contentDescription = null,
-                tint = CronosCyan,
-                modifier = Modifier.size(16.dp),
-            )
+            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(7.dp))
             Text(
                 text = title,
@@ -2049,15 +1679,10 @@ private fun PathCard(title: String, itemCount: Int, storagePath: String) {
                     .background(CronosCyan.copy(alpha = 0.14f))
                     .padding(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text(
-                    text = "$itemCount items",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CronosCyan,
-                    fontSize = 10.sp,
-                )
+                Text(text = pluralItems(itemCount), style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 10.sp)
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         StorageSpaceBar(path = storagePath)
     }
 }
@@ -2065,42 +1690,24 @@ private fun PathCard(title: String, itemCount: Int, storagePath: String) {
 @Composable
 private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onMore: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "CRONOS MANAGER",
-                style = MaterialTheme.typography.labelSmall,
-                color = CronosCyan,
-                letterSpacing = 1.4.sp,
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-            )
+            Text("CRONOS MANAGER", style = MaterialTheme.typography.labelSmall, color = CronosCyan, letterSpacing = 1.4.sp)
+            Text(title, style = MaterialTheme.typography.headlineMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
         }
         Box(
             modifier = Modifier
                 .height(40.dp)
                 .clip(RoundedCornerShape(50))
                 .background(if (split) CronosBlue.copy(alpha = 0.45f) else GlassWhite.copy(alpha = 0.06f))
-                .border(
-                    1.dp,
-                    if (split) CronosCyan.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.12f),
-                    RoundedCornerShape(50),
-                )
+                .border(1.dp, if (split) CronosCyan.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.12f), RoundedCornerShape(50))
                 .clickable(onClick = onToggleSplit)
                 .padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = if (split) "Single pane" else "Dual pane",
-                style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary,
-            )
+            Text(if (split) "Single pane" else "Dual pane", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
         }
         Spacer(Modifier.width(8.dp))
         Box(
@@ -2112,12 +1719,7 @@ private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onM
                 .clickable(onClick = onMore),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreHoriz,
-                contentDescription = "Options",
-                tint = TextPrimary,
-                modifier = Modifier.size(20.dp),
-            )
+            Icon(Icons.Rounded.MoreHoriz, contentDescription = "Browser actions", tint = TextPrimary, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -2138,11 +1740,7 @@ private fun BatchPill(batch: BatchState, onClick: () -> Unit) {
             color = TextPrimary,
             modifier = Modifier.weight(1f),
         )
-        Text(
-            text = "View",
-            style = MaterialTheme.typography.labelLarge,
-            color = CronosCyan,
-        )
+        Text("View", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
     }
 }
 
@@ -2151,39 +1749,21 @@ private fun PermissionCard(onAllow: () -> Unit) {
     Box(modifier = Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
         GlassCard(glow = CronosCyan) {
             Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CronosCyan.copy(alpha = 0.14f)),
+                modifier = Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(CronosCyan.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shield,
-                    contentDescription = null,
-                    tint = CronosCyan,
-                    modifier = Modifier.size(26.dp),
-                )
+                Icon(Icons.Rounded.Shield, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(26.dp))
             }
             Spacer(Modifier.height(16.dp))
             Text("Storage access is needed", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Chronos Manager needs access to read files and open archives.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-            )
+            Text("Cronos Manager needs access to read files and open archives.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             Spacer(Modifier.height(18.dp))
-            PrimaryButton(
-                text = "Allow access",
-                icon = Icons.Rounded.Storage,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onAllow,
-            )
+            PrimaryButton("Allow access", Modifier.fillMaxWidth(), icon = Icons.Rounded.Storage, onClick = onAllow)
         }
     }
 }
 
-/** The progress box shown while files are copied, moved or deleted. It can be cancelled. */
 @Composable
 private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
     val fraction = when {
@@ -2191,50 +1771,26 @@ private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
         p.totalItems > 0 -> (p.doneItems.toFloat() / p.totalItems.toFloat()).coerceIn(0f, 1f)
         else -> 0f
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glassSurface(20.dp)
-            .padding(14.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().glassSurface(20.dp).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "${p.title}… ${p.doneItems} of ${p.totalItems}",
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "${(fraction * 100).toInt()}%",
-                style = MaterialTheme.typography.labelLarge,
-                color = CronosCyan,
-            )
+            Text("${p.title}… ${p.doneItems} of ${p.totalItems}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+            Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
         }
         Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { fraction },
-            modifier = Modifier.fillMaxWidth(),
-            color = CronosCyan,
-            trackColor = Color.White.copy(alpha = 0.08f),
-        )
+        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (p.totalBytes > 0L) {
-                "${formatBytes(p.doneBytes)} of ${formatBytes(p.totalBytes)} · ${p.current}"
-            } else {
-                p.current
-            },
+            text = if (p.totalBytes > 0L) "${formatBytes(p.doneBytes)} of ${formatBytes(p.totalBytes)} · ${p.current}" else p.current,
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(8.dp))
-        SecondaryButton(text = "Cancel", modifier = Modifier.fillMaxWidth(), onClick = onCancel)
+        SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = onCancel)
     }
 }
 
-/** The bar that appears when items are waiting for a Paste. Paste and Cancel are always visible. */
 @Composable
 private fun PasteBar(
     count: Int,
@@ -2244,39 +1800,18 @@ private fun PasteBar(
     onPaste: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glassSurface(20.dp)
-            .padding(14.dp),
-    ) {
-        Text(
-            text = "${if (cut) "Move" else "Copy"} $count item(s) here?",
-            style = MaterialTheme.typography.titleSmall,
-            color = TextPrimary,
-        )
+    Column(modifier = Modifier.fillMaxWidth().glassSurface(20.dp).padding(14.dp)) {
+        Text("${if (cut) "Move" else "Copy"} ${pluralItems(count)} here?", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = destination,
-            style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Text(destination, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SecondaryButton(text = "Cancel", modifier = Modifier.weight(1f), onClick = onCancel)
-            PrimaryButton(
-                text = if (cut) "Move here" else "Paste here",
-                modifier = Modifier.weight(1f),
-                enabled = canPaste,
-                onClick = onPaste,
-            )
+            SecondaryButton("Cancel", Modifier.weight(1f), onClick = onCancel)
+            PrimaryButton(if (cut) "Move here" else "Paste here", Modifier.weight(1f), enabled = canPaste, onClick = onPaste)
         }
     }
 }
 
-/** The bar shown in select mode. In split view, Copy and Move send the picks to the other pane. */
 @Composable
 private fun SelectionDock(
     count: Int,
@@ -2291,154 +1826,58 @@ private fun SelectionDock(
     onDelete: () -> Unit,
     onDone: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glassSurface(26.dp)
-            .padding(14.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().glassSurface(26.dp).padding(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "$count selected",
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "Done",
-                style = MaterialTheme.typography.labelLarge,
-                color = CronosCyan,
-                modifier = Modifier.clickable(onClick = onDone).padding(4.dp),
-            )
+            Text("$count selected", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+            Text("Done", style = MaterialTheme.typography.labelLarge, color = CronosCyan, modifier = Modifier.clickable(onClick = onDone).padding(4.dp))
         }
         Spacer(Modifier.height(10.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { GlassChip(text = "Select all", onClick = onSelectAll) }
+            item { GlassChip("Select all", onClick = onSelectAll) }
             if (split) {
-                item { GlassChip(text = "Copy to $sideLabel", selected = count > 0, onClick = onCopy) }
-                item { GlassChip(text = "Move to $sideLabel", onClick = onMove) }
+                item { GlassChip("Copy to $sideLabel", selected = count > 0, onClick = onCopy) }
+                item { GlassChip("Move to $sideLabel", onClick = onMove) }
             } else {
-                item { GlassChip(text = "Copy", selected = count > 0, onClick = onCopy) }
-                item { GlassChip(text = "Move", onClick = onMove) }
+                item { GlassChip("Copy", selected = count > 0, onClick = onCopy) }
+                item { GlassChip("Move", onClick = onMove) }
             }
-            item { GlassChip(text = "Zip", selected = count > 0, onClick = onZip) }
-            item { GlassChip(text = "Extract", selected = archiveCount > 0, onClick = onExtract) }
-            item { GlassChip(text = "Delete", onClick = onDelete) }
+            item { GlassChip("Zip", selected = count > 0, onClick = onZip) }
+            item { GlassChip("Extract", selected = archiveCount > 0, onClick = onExtract) }
+            item { GlassChip("Delete", onClick = onDelete) }
         }
     }
 }
+
 @Composable
-private fun OptionsDialog(
-    showHidden: Boolean,
-    onHidden: (Boolean) -> Unit,
-    amoled: Boolean,
-    onAmoled: (Boolean) -> Unit,
-    hasStorage: Boolean,
+private fun BrowserActionsDialog(
+    hasMount: Boolean,
+    onSelectMode: () -> Unit,
     onAddStorage: () -> Unit,
     onRemoveStorage: () -> Unit,
-    onInstalledApps: () -> Unit,
-    onTheme: () -> Unit,
-    onSettings: () -> Unit,
-    onLan: () -> Unit,
+    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
-
     Dialog(onDismissRequest = onDismiss) {
         SolidDialogCard(glow = CronosCyan) {
-            Text(
-                text = "Options",
-                style = MaterialTheme.typography.headlineSmall,
-                color = TextPrimary,
-            )
-            Text(
-                text = "Preferences, storage and tools",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-            Spacer(Modifier.height(6.dp))
+            Text("Browser actions", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Text("Manage selection and external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(12.dp))
 
-            SectionTitle("Browsing")
-            SwitchRow(label = "Show hidden files", checked = showHidden, onChange = onHidden)
-
-            SectionTitle("Appearance")
-            SwitchRow(label = "AMOLED black", checked = amoled, onChange = onAmoled)
-            OptionRow(
-                icon = Icons.Rounded.Palette,
-                title = "Theme & colours",
-                subtitle = "Cronos blue, phone colours or your own",
-                onClick = onTheme,
-            )
-
-            SectionTitle("Storage")
-            OptionRow(
-                icon = Icons.Rounded.Storage,
-                title = "Add storage",
-                subtitle = "Open an SD card or USB drive",
-                onClick = onAddStorage,
-            )
-            if (hasStorage) {
-                OptionRow(
-                    icon = Icons.Rounded.Close,
-                    title = "Remove current storage",
-                    subtitle = "Stop showing this drive in Files",
-                    onClick = onRemoveStorage,
-                )
+            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, zip, extract or delete", onSelectMode)
+            BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
+            if (hasMount) {
+                BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
             }
-            OptionRow(
-                icon = Icons.Rounded.Shield,
-                title = "Installed apps",
-                subtitle = "Browse and back up apps on this phone",
-                onClick = onInstalledApps,
-            )
-
-            SectionTitle("Tools")
-            OptionRow(
-                icon = Icons.Rounded.Upload,
-                title = "LAN transfer (FTP)",
-                subtitle = "Share files between two phones on Wi-Fi or hotspot",
-                onClick = onLan,
-            )
-            OptionRow(
-                icon = Icons.Rounded.Folder,
-                title = "Settings & updates",
-                subtitle = "App behaviour, data and version",
-                onClick = onSettings,
-            )
+            BrowserActionRow(Icons.Rounded.Refresh, "Refresh folder", "Reload directory contents", onRefresh)
 
             Spacer(Modifier.height(14.dp))
-            Text(
-                text = "Chronos Manager brings HatchZip functionality to Android. It is a fork of Chronos Zip, " +
-                    "which is a fork of HatchZip, expanded into a full-fledged file manager.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-            Text(
-                text = "By AizenEMU",
-                style = MaterialTheme.typography.labelMedium,
-                color = TextPrimary,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton(
-                    text = "YouTube",
-                    modifier = Modifier.weight(1f),
-                    onClick = { uriHandler.openUri("https://youtube.com/@aizenemu") },
-                )
-                PrimaryButton(
-                    text = "Done",
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-            }
+            SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
         }
     }
 }
 
 @Composable
-private fun OptionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun BrowserActionRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2449,60 +1888,13 @@ private fun OptionRow(icon: ImageVector, title: String, subtitle: String, onClic
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = CronosCyan,
-            modifier = Modifier.size(20.dp),
-        )
+        Icon(icon, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
+            Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = TextSecondary,
-        letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(bottom = 6.dp),
-    )
-}
-
-@Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = TextPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        Switch(checked = checked, onCheckedChange = onChange)
+        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -2515,18 +1907,9 @@ private fun UpRow(compact: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 4.dp, vertical = if (compact) 8.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Upload,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(if (compact) 16.dp else 18.dp),
-        )
+        Icon(Icons.Rounded.Upload, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
         Spacer(Modifier.width(12.dp))
-        Text(
-            text = "Up one folder",
-            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
-            color = TextSecondary,
-        )
+        Text("Up one folder", style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge, color = TextSecondary)
     }
 }
 
@@ -2568,46 +1951,22 @@ private fun EntryRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!selecting) {
                 if (!compact && item.directory) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = TextSecondary.copy(alpha = 0.5f),
-                        modifier = Modifier.size(18.dp),
-                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
                 }
                 if (compact) {
                     Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onMore),
+                        modifier = Modifier.size(24.dp).clip(CircleShape).clickable(onClick = onMore),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "File actions",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "File actions", tint = TextSecondary, modifier = Modifier.size(16.dp))
                     }
                 } else {
                     IconButton(onClick = onMore, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "File actions",
-                            tint = TextSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "File actions", tint = TextSecondary, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -2625,11 +1984,7 @@ private fun EntryRow(
 }
 
 @Composable
-private fun NewFileDialog(
-    dir: String,
-    onResult: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
+private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("New file.txt") }
@@ -2639,82 +1994,50 @@ private fun NewFileDialog(
         SolidDialogCard(glow = CronosCyan) {
             Text("New file", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = "The file is created in the folder you are viewing.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
+            Text("The file is created in the current folder.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("File name, for example notes.txt", color = TextSecondary) },
+                placeholder = { Text("File name, e.g. notes.txt", color = TextSecondary) },
                 singleLine = true,
             )
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton(
-                    text = "Cancel",
-                    modifier = Modifier.weight(1f),
-                    onClick = { if (!busy) onDismiss() },
-                )
-                PrimaryButton(
-                    text = if (busy) "Creating…" else "Create",
-                    modifier = Modifier.weight(1f),
-                    enabled = !busy && name.isNotBlank(),
-                    onClick = {
-                        busy = true
-                        val typed = name.trim()
-                        scope.launch {
-                            val created: Result<String> = withContext(Dispatchers.IO) {
-                                if (SafStorage.isSaf(dir)) {
-                                    SafTree.createFile(context, Uri.parse(dir), typed).map { typed }
-                                } else {
-                                    FileTools.createFile(File(dir), typed).map { it.name }
-                                }
-                            }
-                            busy = false
-                            val message = created.fold(
-                                onSuccess = { "Created $it." },
-                                onFailure = { it.message ?: "The file could not be created." },
-                            )
-                            onResult(message)
-                            onDismiss()
+                SecondaryButton("Cancel", Modifier.weight(1f)) { if (!busy) onDismiss() }
+                PrimaryButton(if (busy) "Creating…" else "Create", Modifier.weight(1f), enabled = !busy && name.isNotBlank()) {
+                    busy = true
+                    val typed = name.trim()
+                    scope.launch {
+                        val created: Result<String> = withContext(Dispatchers.IO) {
+                            if (SafStorage.isSaf(dir)) SafTree.createFile(context, Uri.parse(dir), typed).map { typed }
+                            else FileTools.createFile(File(dir), typed).map { it.name }
                         }
-                    },
-                )
+                        busy = false
+                        onResult(created.fold(onSuccess = { "Created $it." }, onFailure = { it.message ?: "The file could not be created." }))
+                        onDismiss()
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun BatchDialog(
-    batch: BatchState,
-    onStop: () -> Unit,
-    onHide: () -> Unit,
-    onClose: () -> Unit,
-) {
+private fun BatchDialog(batch: BatchState, onStop: () -> Unit, onHide: () -> Unit, onClose: () -> Unit) {
     Dialog(onDismissRequest = { if (batch.running) onHide() else onClose() }) {
         SolidDialogCard(glow = CronosCyan) {
             Text("Batch extract", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = if (batch.running) {
-                    "${batchDone(batch)} of ${batch.items.size} done. Stop pauses the current archive and skips the rest."
-                } else {
-                    "Finished: ${batchDone(batch)} of ${batch.items.size}."
-                },
+                text = if (batch.running) "${batchDone(batch)} of ${batch.items.size} done. Stop pauses the current archive and skips the rest."
+                else "Finished: ${batchDone(batch)} of ${batch.items.size}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
             )
             Spacer(Modifier.height(12.dp))
-            Column(
-                modifier = Modifier
-                    .heightIn(max = 340.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
+            Column(modifier = Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                 batch.items.forEach { item ->
                     BatchRow(item)
                     Spacer(Modifier.height(6.dp))
@@ -2722,11 +2045,11 @@ private fun BatchDialog(
             }
             Spacer(Modifier.height(14.dp))
             if (batch.running) {
-                SecondaryButton(text = "Stop", modifier = Modifier.fillMaxWidth(), onClick = onStop)
+                SecondaryButton("Stop", Modifier.fillMaxWidth(), onClick = onStop)
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(text = "Hide", modifier = Modifier.fillMaxWidth(), onClick = onHide)
+                SecondaryButton("Hide", Modifier.fillMaxWidth(), onClick = onHide)
             } else {
-                PrimaryButton(text = "Close", modifier = Modifier.fillMaxWidth(), onClick = onClose)
+                PrimaryButton("Close", Modifier.fillMaxWidth(), onClick = onClose)
             }
         }
     }
@@ -2749,31 +2072,14 @@ private fun BatchRow(item: BatchItem) {
         BatchStatus.Failed -> "Failed"
         BatchStatus.Paused -> "Paused"
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(GlassWhite.copy(alpha = 0.035f))
-            .padding(10.dp),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(GlassWhite.copy(alpha = 0.035f)).padding(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Text(item.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            Text(text = label, style = MaterialTheme.typography.labelSmall, color = color)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = color)
         }
         if (item.message.isNotBlank()) {
-            Text(
-                text = item.message,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-            )
+            Text(item.message, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         }
     }
 }
@@ -2798,13 +2104,7 @@ private fun InfoDialog(item: FileItem, onDismiss: () -> Unit) {
         SolidDialogCard(glow = CronosCyan) {
             Text("Info", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(12.dp))
             InfoRow("Type", typeText)
             InfoRow("Size", sizeText)
@@ -2817,29 +2117,21 @@ private fun InfoDialog(item: FileItem, onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(8.dp))
             Text("Location", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-            Text(
-                text = d?.path ?: item.path,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextPrimary,
-            )
+            Text(d?.path ?: item.path, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
             Spacer(Modifier.height(16.dp))
-            SecondaryButton(text = "Close", modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
+            SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
         }
     }
 }
 
 @Composable
 private fun InfoRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(10.dp))
-        Text(text = value, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
     }
 }
 
 private fun yesNo(value: Boolean): String = if (value) "Yes" else "No"
-
 private fun emptyPasswords(): Map<String, String> = emptyMap()
