@@ -61,11 +61,6 @@ private const val ARCHIVE_MAX_SHOWN = 300
 
 private fun archiveNameOf(path: String): String = path.substringAfterLast('/').ifEmpty { path }
 
-/**
- * One screen for an archive. It previews the contents and space plan first. Extract starts the
- * extraction on this same screen, the contents show what has been extracted, and each extracted
- * file leaves the list with an animation. While running, the status line shows the time left.
- */
 @Composable
 fun ArchiveViewerScreen(
     viewModel: CronosViewModel,
@@ -87,35 +82,37 @@ fun ArchiveViewerScreen(
     val entries = listing?.entries.orEmpty()
 
     LaunchedEffect(path) {
-        val result = withContext(Dispatchers.IO) {
-            runCatching { repository.list(ArchiveConfig(archive = path)) }
-        }
-        result
-            .onSuccess { listing = it }
-            .onFailure { failure ->
-                loadError = if (failure is EngineException && failure.code == "PASSWORD_NEEDED") {
-                    "This archive is password protected. Enter the password to continue."
-                } else {
-                    failure.message ?: "The archive could not be read."
-                }
+        if (listing == null) {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { repository.list(ArchiveConfig(archive = path)) }
             }
-        viewModel.checkArchive(path)
+            result
+                .onSuccess { listing = it }
+                .onFailure { failure ->
+                    loadError = if (failure is EngineException && failure.code == "PASSWORD_NEEDED") {
+                        "This archive is password protected. Enter the password to continue."
+                    } else {
+                        failure.message ?: "The archive could not be read."
+                    }
+                }
+        }
+        // Only run initial check if this archive isn't already loaded (preserves chosen destination folder)
+        if (viewModel.currentCheck?.archive != path) {
+            viewModel.checkArchive(path)
+        }
     }
 
-    // Each file the engine reports as extracted leaves the archive list.
     LaunchedEffect(extraction.currentFile) {
         val file = extraction.currentFile
         if (started && file != null && file !in extracted) extracted.add(file)
     }
 
-    // When the whole extraction succeeds, every entry has left the archive.
     LaunchedEffect(extraction.success) {
         if (started && extraction.success) {
             entries.forEach { if (it.path !in extracted) extracted.add(it.path) }
         }
     }
 
-    // Show the contents while extracting so the vanishing rows are visible.
     LaunchedEffect(extraction.running) {
         if (started && extraction.running) expanded = true
     }
@@ -135,7 +132,7 @@ fun ArchiveViewerScreen(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "CHRONOS MANAGER",
+                    text = "CRONOS MANAGER",
                     style = MaterialTheme.typography.labelSmall,
                     color = CronosCyan,
                     letterSpacing = 1.4.sp,
