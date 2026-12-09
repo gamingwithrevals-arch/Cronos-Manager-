@@ -32,8 +32,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
+import com.cronoszip.app.ui.theme.SolidSurface
+import com.cronoszip.app.ui.theme.SolidSurfaceRim
 import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
@@ -53,16 +57,36 @@ fun BottomNav(
     hasActiveTasks: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(32.dp)
+    val shape = RoundedCornerShape(30.dp)
+    val barSurface = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
+            .clip(shape)
+            .background(SolidSurface)
+            .border(1.dp, SolidSurfaceRim, shape)
+
+        AppPrefs.amoled -> Modifier
+            .clip(shape)
+            .background(Color(0xFF0E1016).copy(alpha = 0.94f))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+
+        else -> Modifier
+            .clip(shape)
+            .background(Color(0xFF0A0D14).copy(alpha = 0.56f))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.22f), shape)
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(Color(0xFF0E2340), Color(0xFF071324))))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .then(barSurface)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -86,12 +110,21 @@ private fun BottomNavItem(
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
+    val pillShape = RoundedCornerShape(22.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (selected) CronosBlue.copy(alpha = 0.35f) else Color.Transparent)
+            .clip(pillShape)
+            .then(
+                if (selected) {
+                    Modifier
+                        .background(CronosBlue.copy(alpha = 0.24f))
+                        .border(1.dp, CronosCyan.copy(alpha = 0.35f), pillShape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box {
@@ -99,7 +132,7 @@ private fun BottomNavItem(
                 imageVector = tab.icon,
                 contentDescription = tab.label,
                 tint = if (selected) CronosCyan else TextSecondary,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
             )
             if (showBadge) {
                 Box(
@@ -111,10 +144,10 @@ private fun BottomNavItem(
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = tab.label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = if (selected) TextPrimary else TextSecondary,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
