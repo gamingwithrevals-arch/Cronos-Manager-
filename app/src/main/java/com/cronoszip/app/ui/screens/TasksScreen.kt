@@ -24,16 +24,19 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +49,9 @@ import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.BatchExtractor
 import com.cronoszip.app.data.BatchStatus
 import com.cronoszip.app.data.FileTransfer
+import com.cronoszip.app.data.HalfExtracted
 import com.cronoszip.app.data.HistoryEntry
+import com.cronoszip.app.data.InterruptedArchive
 import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassModalCard
@@ -66,8 +71,9 @@ import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.viewmodel.CronosViewModel
+import kotlinx.coroutines.launch
 
-/** Live task center showing active extractions, batch queues, transfers, and recent archive history. */
+/** Live task center showing active extractions, batch queues, background transfers, half-extracted recovery & history. */
 @Composable
 fun TasksScreen(
     viewModel: CronosViewModel,
@@ -77,7 +83,17 @@ fun TasksScreen(
     val batch by BatchExtractor.state.collectAsState()
     val transfer by LiveTaskStore.transfer.collectAsState()
     val history = viewModel.history
+    val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
+    var interrupted by remember { mutableStateOf<List<InterruptedArchive>>(emptyList()) }
+    var recoveryBusy by remember { mutableStateOf<String?>(null) }
+    var recoveryNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(extraction.running, history.size) {
+        if (!extraction.running) {
+            interrupted = HalfExtracted.scan(history.map { it.path })
+        }
+    }
 
     val hasExtraction = extraction.running || extraction.paused
     val hasBatch = batch.items.isNotEmpty()
@@ -95,8 +111,62 @@ fun TasksScreen(
     ) {
         ScreenHeader(
             title = "Tasks",
-            subtitle = "Live transfers, extractions & recent archive history",
+            subtitle = "Live transfers, extractions, recovery & history",
         )
+
+        recoveryNotice?.let { notice ->
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = CronosCyan,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+
+        // Half-Extracted Recovery cards (shown only if an interrupted extraction journal is detected)
+        if (interrupted.isNotEmpty() && !extraction.running) {
+            SectionLabel("Interrupted extractions", trailing = interrupted.size.toString())
+            interrupted.forEach { broken ->
+                val isBusy = recoveryBusy == broken.archivePath
+                GlassCard(modifier = Modifier.fillMaxWidth(), glow = Warning, contentPadding = PaddingValues(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Warning, modifier = Modifier.size(21.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(broken.archiveName, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Interrupted · ${formatTime(broken.modified)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                        StatusPill("Recovery", Warning)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton(
+                            text = "Resume",
+                            modifier = Modifier.weight(1f),
+                            enabled = !isBusy,
+                            onClick = { viewModel.checkArchive(broken.archivePath) },
+                        )
+                        SecondaryButton(
+                            text = if (isBusy) "Restoring…" else "Restore original",
+                            modifier = Modifier.weight(1f),
+                            enabled = !isBusy,
+                            onClick = {
+                                recoveryBusy = broken.archivePath
+                                scope.launch {
+                                    val res = HalfExtracted.restore(broken.archivePath)
+                                    recoveryBusy = null
+                                    recoveryNotice = res.fold(
+                                        onSuccess = { it },
+                                        onFailure = { it.message ?: "Restore failed." },
+                                    )
+                                    interrupted = HalfExtracted.scan(history.map { it.path })
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
 
         if (!hasAnyActive) {
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
@@ -115,7 +185,7 @@ fun TasksScreen(
                         Text("No active tasks", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Active extractions, batch queues, and copy/move/delete transfers appear here live.",
+                            "Active extractions, batch queues, and background copy/move/delete jobs appear here live.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -258,7 +328,6 @@ fun TasksScreen(
             }
         }
 
-        // Recent Archive Extraction History (moved here from Settings)
         SectionLabel("Recent archives", trailing = history.size.toString())
         if (history.isEmpty()) {
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
