@@ -1,0 +1,248 @@
+package com.cronoszip.app.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.cronoszip.app.data.BatchExtractor
+import com.cronoszip.app.data.BatchStatus
+import com.cronoszip.app.data.FileTransfer
+import com.cronoszip.app.data.LiveTaskStore
+import com.cronoszip.app.ui.components.GlassCard
+import com.cronoszip.app.ui.components.PrimaryButton
+import com.cronoszip.app.ui.components.ScreenHeader
+import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.components.StatusPill
+import com.cronoszip.app.ui.theme.CronosBlue
+import com.cronoszip.app.ui.theme.CronosCyan
+import com.cronoszip.app.ui.theme.Danger
+import com.cronoszip.app.ui.theme.GlassWhite
+import com.cronoszip.app.ui.theme.Success
+import com.cronoszip.app.ui.theme.TextPrimary
+import com.cronoszip.app.ui.theme.TextSecondary
+import com.cronoszip.app.ui.theme.Warning
+import com.cronoszip.app.util.formatBytes
+import com.cronoszip.app.viewmodel.CronosViewModel
+
+/** Live task manager displaying ongoing extractions, batch queues, and file copy/move/delete jobs. */
+@Composable
+fun TasksScreen(
+    viewModel: CronosViewModel,
+    onOpenExtractScreen: () -> Unit,
+) {
+    val extraction by viewModel.extraction.collectAsState()
+    val batch by BatchExtractor.state.collectAsState()
+    val transfer by LiveTaskStore.transfer.collectAsState()
+
+    val hasExtraction = extraction.running || extraction.paused
+    val hasBatch = batch.items.isNotEmpty()
+    val hasTransfer = transfer != null
+    val hasAny = hasExtraction || hasBatch || hasTransfer
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+            .padding(top = 8.dp, bottom = 116.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ScreenHeader(
+            title = "Tasks",
+            subtitle = "Live extractions, batch queues & file transfers",
+        )
+
+        if (!hasAny) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(22.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Success.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Success, modifier = Modifier.size(24.dp))
+                    }
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("No active tasks", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Running archive extractions, batch queues, and copy/move/delete jobs appear here in real time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (hasExtraction) {
+            val fraction = extraction.fraction.coerceIn(0f, 1f)
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (extraction.paused) "Extraction paused" else "Extracting archive",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusPill(
+                        text = "${(fraction * 100).toInt()}%",
+                        color = if (extraction.paused) Warning else CronosCyan,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = CronosCyan,
+                    trackColor = Color.White.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = extraction.currentFile.ifBlank { extraction.message },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton("Open", Modifier.weight(1f), onClick = onOpenExtractScreen)
+                    if (extraction.running) {
+                        SecondaryButton("Pause", Modifier.weight(1f), onClick = { viewModel.cancelExtraction() })
+                    } else if (extraction.paused) {
+                        SecondaryButton("Resume", Modifier.weight(1f), onClick = { viewModel.resumeExtraction() })
+                    }
+                }
+            }
+        }
+
+        if (hasBatch) {
+            val doneCount = batch.items.count { it.status != BatchStatus.Waiting && it.status != BatchStatus.Working }
+            val fraction = if (batch.items.isNotEmpty()) doneCount.toFloat() / batch.items.size.toFloat() else 0f
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Sync, contentDescription = null, tint = CronosBlue, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = if (batch.running) "Batch extraction" else "Batch finished",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusPill(
+                        text = "$doneCount / ${batch.items.size}",
+                        color = if (batch.running) CronosCyan else Success,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = CronosBlue,
+                    trackColor = Color.White.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(10.dp))
+                batch.items.forEach { item ->
+                    val statusColor = when (item.status) {
+                        BatchStatus.Done -> Success
+                        BatchStatus.Failed -> Danger
+                        BatchStatus.Skipped, BatchStatus.Paused -> Warning
+                        BatchStatus.Working -> CronosCyan
+                        BatchStatus.Waiting -> TextSecondary
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(GlassWhite.copy(alpha = 0.04f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(item.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Spacer(Modifier.width(8.dp))
+                        Text(item.status.name, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                if (batch.running) {
+                    SecondaryButton("Stop batch", Modifier.fillMaxWidth(), onClick = { BatchExtractor.stop() })
+                } else {
+                    SecondaryButton("Clear", Modifier.fillMaxWidth(), onClick = { BatchExtractor.clear() })
+                }
+            }
+        }
+
+        transfer?.let { p ->
+            val fraction = when {
+                p.totalBytes > 0L -> (p.doneBytes.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f)
+                p.totalItems > 0 -> (p.doneItems.toFloat() / p.totalItems.toFloat()).coerceIn(0f, 1f)
+                else -> 0f
+            }
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.DriveFileMove, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("${p.title} (${p.doneItems}/${p.totalItems})", style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+                    StatusPill("${(fraction * 100).toInt()}%", CronosCyan)
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = CronosCyan,
+                    trackColor = Color.White.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (p.totalBytes > 0L) "${formatBytes(p.doneBytes)} / ${formatBytes(p.totalBytes)} · ${p.current}" else p.current,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = { FileTransfer.cancel() })
+            }
+        }
+    }
+}
