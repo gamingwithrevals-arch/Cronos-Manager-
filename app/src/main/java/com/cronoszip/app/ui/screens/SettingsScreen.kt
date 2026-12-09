@@ -75,7 +75,6 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     viewModel: CronosViewModel,
     onOpenTheme: () -> Unit,
-    onOpenUpdate: () -> Unit,
 ) {
     val settings = viewModel.settings
     val history = viewModel.history
@@ -100,7 +99,7 @@ fun SettingsScreen(
         item {
             ScreenHeader(
                 title = "Settings",
-                subtitle = "Appearance, browsing, extraction safety & updates",
+                subtitle = "Theme, extraction safety & storage access",
             )
         }
 
@@ -142,30 +141,28 @@ fun SettingsScreen(
             }
         }
 
-        item { SectionTitle("Appearance & browsing") }
+        item { SectionTitle("Appearance") }
         item {
-            GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
-                ThemeEntryRow(onClick = onOpenTheme)
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
-                SettingSwitch(
-                    title = "Show hidden files",
-                    detail = "Display dot-files and hidden folders in Browse.",
-                    checked = AppPrefs.showHidden,
-                    onCheckedChange = { AppPrefs.setShowHidden(context, it) },
-                )
-                SettingSwitch(
-                    title = "AMOLED black",
-                    detail = "Use a pure black background throughout the app.",
-                    checked = AppPrefs.amoled,
-                    onCheckedChange = { AppPrefs.setAmoled(context, it) },
-                )
-                SettingSwitch(
-                    title = "Liquid background motion",
-                    detail = "Animate the background waves and glow.",
-                    checked = settings.animations,
-                    onCheckedChange = { viewModel.updateSettings(settings.copy(animations = it)) },
-                    last = true,
-                )
+            GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenTheme)
+                        .padding(vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Palette, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Theme & colours", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text(
+                            "${AppPrefs.themeMode.label}${if (AppPrefs.amoled) " · AMOLED" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CronosCyan,
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+                }
             }
         }
 
@@ -240,19 +237,17 @@ fun SettingsScreen(
             }
         }
 
-        item { SectionTitle("About & updates") }
+        item { SectionTitle("About") }
         item {
             GlassCard(contentPadding = PaddingValues(18.dp)) {
                 Text("Cronos Manager", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                Text("CronosZip ${BuildConfig.VERSION_NAME} · Local file management and extraction", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Spacer(Modifier.height(10.dp))
+                Text("Version ${BuildConfig.VERSION_NAME} · Local file management & extraction", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    "Archives stay on this device. The extraction engine checks free space and archive integrity before processing.",
+                    "Archives stay on this device. The extraction engine verifies free space and archive integrity before processing.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
-                Spacer(Modifier.height(14.dp))
-                PrimaryButton("Check for updates", modifier = Modifier.fillMaxWidth(), onClick = onOpenUpdate)
             }
         }
     }
@@ -273,25 +268,6 @@ fun SettingsScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ThemeEntryRow(onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.Palette, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("Theme & colours", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-            Text(AppPrefs.themeMode.label, style = MaterialTheme.typography.bodySmall, color = CronosCyan)
-        }
-        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
     }
 }
 
