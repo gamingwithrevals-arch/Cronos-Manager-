@@ -44,6 +44,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -127,7 +128,9 @@ import com.cronoszip.app.data.SafTree
 import com.cronoszip.app.data.SortMode
 import com.cronoszip.app.data.TransferKind
 import com.cronoszip.app.data.TransferProgress
+import com.cronoszip.app.service.BackgroundFileOps
 import com.cronoszip.app.ui.components.ArchivePasswordDialog
+import com.cronoszip.app.ui.components.FastScrollbar
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.GlassModalCard
@@ -142,6 +145,7 @@ import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.FileOpener
+import com.cronoszip.app.util.XapkInstaller
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.util.hasStorageAccess
@@ -159,7 +163,7 @@ private object ExtractionHint {
     var applied: String? = null
 }
 
-/** Extensions that open directly inside the built-in Text Viewer & Editor dialog. */
+/** Extensions that open directly inside the built-in Text & Large Text Viewer. */
 private val TEXT_EDITOR_EXTENSIONS = setOf(
     "ini", "cfg", "conf", "config", "txt", "log", "json", "xml",
     "properties", "prop", "sh", "bat", "cmd", "md", "yaml", "yml",
@@ -176,7 +180,7 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
     Movies("Movies", setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v"), "No video files found in internal storage."),
     Music("Music", setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus"), "No music files found in internal storage."),
-    Apk("APKs", setOf("apk"), "No APK files found in internal storage."),
+    Apk("APKs", setOf("apk", "xapk", "apks", "apkm"), "No APK or XAPK files found in internal storage."),
     Documents(
         "Documents",
         setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub"),
@@ -201,14 +205,12 @@ private class SelectionState {
     var selecting by mutableStateOf(false)
     val selected = mutableStateListOf<String>()
     var clipboard by mutableStateOf<Clip?>(null)
-    var progress by mutableStateOf<TransferProgress?>(null)
 }
 
 private data class Clip(val paths: List<String>, val cut: Boolean)
 private data class PendingTransfer(val paths: List<String>, val cut: Boolean, val dest: String, val names: List<String>)
 private data class FilesChipSpec(val text: String, val selected: Boolean, val onClick: () -> Unit)
 
-/** Persists SAF document trees added via the system folder picker. */
 private object MountStore {
     private const val PREFS = "cronoszip.mounts"
     private const val KEY = "trees"
@@ -400,7 +402,6 @@ private fun docInfo(context: Context, uri: Uri): Pair<String, Boolean>? {
 private fun displayNameOf(context: Context, path: String): String =
     if (SafStorage.isSaf(path)) (docInfo(context, Uri.parse(path))?.first ?: path) else File(path).name
 
-/** Opens either a local or SAF-mounted archive in the extraction viewer. */
 private fun openArchiveItem(
     context: Context,
     item: FileItem,
@@ -430,7 +431,7 @@ private fun openFile(
         onEditText(item)
         return
     }
-    if (isArchive(item.name)) {
+    if (!XapkInstaller.isSplitBundle(item.name) && isArchive(item.name)) {
         openArchiveItem(context, item, onArchive, onMessage)
         return
     }
@@ -542,6 +543,10 @@ fun FileManagerScreen(
     val sel = remember { SelectionState() }
     val batch by BatchExtractor.state.collectAsState()
     val extraction by viewModel.extraction.collectAsState()
+    val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val bgCompletedTick by BackgroundFileOps.completedTick.collectAsState()
+    val bgLastMessage by BackgroundFileOps.lastMessage.collectAsState()
+
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -633,6 +638,16 @@ fun FileManagerScreen(
         }
     }
 
+    LaunchedEffect(bgCompletedTick) {
+        if (bgCompletedTick > 0) refresh++
+    }
+
+    LaunchedEffect(bgLastMessage) {
+        val msg = bgLastMessage ?: return@LaunchedEffect
+        message = msg
+        BackgroundFileOps.clearMessage()
+    }
+
     fun openMount(uri: Uri) {
         activePane.history.clear()
         activePane.category = null
@@ -673,30 +688,17 @@ fun FileManagerScreen(
     }
 
     fun runTransfer(paths: List<String>, cut: Boolean, dest: String, policy: ConflictPolicy) {
-        scope.launch {
-            val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
-            sel.progress = initial
-            LiveTaskStore.updateTransfer(initial)
-            val result = withContext(Dispatchers.IO) {
-                performTransfer(context, paths, cut, dest, policy) { p ->
-                    scope.launch {
-                        sel.progress = p
-                        LiveTaskStore.updateTransfer(p)
-                    }
-                }
-            }
-            sel.progress = null
-            LiveTaskStore.updateTransfer(null)
-            result
-                .onSuccess { count ->
-                    message = "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}."
-                    if (cut && sel.clipboard?.paths == paths) sel.clipboard = null
-                }
-                .onFailure { error ->
-                    message = if (error is InterruptedException) "Cancelled." else (error.message ?: "Transfer failed.")
-                }
-            refresh++
-        }
+        val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
+        BackgroundFileOps.launch(
+            context = context,
+            initial = initial,
+            work = { onProgress -> performTransfer(context, paths, cut, dest, policy, onProgress) },
+            successMessage = { count -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}." },
+            cancelledMessage = "Cancelled.",
+            onFinished = {
+                if (cut && sel.clipboard?.paths == paths) sel.clipboard = null
+            },
+        )
     }
 
     fun startTransfer(paths: List<String>, cut: Boolean, dest: String) {
@@ -741,26 +743,14 @@ fun FileManagerScreen(
 
     fun deletePaths(paths: List<String>) {
         if (paths.isEmpty()) return
-        scope.launch {
-            val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
-            sel.progress = initial
-            LiveTaskStore.updateTransfer(initial)
-            val result = withContext(Dispatchers.IO) {
-                deleteAll(context, paths) { p ->
-                    scope.launch {
-                        sel.progress = p
-                        LiveTaskStore.updateTransfer(p)
-                    }
-                }
-            }
-            sel.progress = null
-            LiveTaskStore.updateTransfer(null)
-            message = result.fold(
-                onSuccess = { "Deleted ${pluralItems(it)}." },
-                onFailure = { error -> if (error is InterruptedException) "Delete cancelled." else (error.message ?: "Delete failed.") },
-            )
-            refresh++
-        }
+        val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
+        BackgroundFileOps.launch(
+            context = context,
+            initial = initial,
+            work = { onProgress -> deleteAll(context, paths, onProgress) },
+            successMessage = { count -> "Deleted ${pluralItems(count)}." },
+            cancelledMessage = "Delete cancelled.",
+        )
     }
 
     val mountLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -935,6 +925,7 @@ fun FileManagerScreen(
                         compact = true, highlighted = activeIndex == 0, hasUp = upA != null,
                         onActivate = { activeIndex = 0 }, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
                         onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
                         onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -944,6 +935,7 @@ fun FileManagerScreen(
                         compact = true, highlighted = activeIndex == 1, hasUp = upB != null,
                         onActivate = { activeIndex = 1 }, onNavigate = { navigate(paneB, it) }, onUp = { up(paneB) },
                         onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
                         onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -954,6 +946,7 @@ fun FileManagerScreen(
                     compact = false, highlighted = false, hasUp = upA != null,
                     onActivate = {}, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
                     onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                    onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
                     onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                     onClipboard = ::setClipboard, onDelete = ::deletePaths,
                     modifier = Modifier.fillMaxSize(),
@@ -961,7 +954,7 @@ fun FileManagerScreen(
             }
         }
 
-        sel.progress?.let { p ->
+        activeTransfer?.let { p ->
             Spacer(Modifier.height(8.dp))
             TransferBar(p = p, onCancel = { FileTransfer.cancel() })
         }
@@ -996,7 +989,7 @@ fun FileManagerScreen(
                 onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
                 onZip = {
                     if (sel.selected.isEmpty()) message = "Tap items to select them first."
-                    else if (activePane.category != null) message = "Open a folder first to save the zip."
+                    else if (activePane.category != null) message = "Open a folder first to save the archive."
                     else {
                         zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
                         zipDestDir = activePane.path
@@ -1138,25 +1131,36 @@ fun FileManagerScreen(
             name = zipName,
             onName = { zipName = it },
             onCancel = { showCompress = false },
-            onCompress = { store ->
-                val typed = zipName.trim()
-                val clean = if (typed.endsWith(".zip", ignoreCase = true)) typed else "$typed.zip"
+            onCompress = { req ->
+                val typed = req.fileName.trim()
                 when {
-                    typed.isBlank() || typed.contains('/') || typed.contains('\\') -> message = "Use a plain name for the zip file."
-                    zipInputs.isEmpty() -> message = "Nothing to zip. Select files on phone storage first."
-                    SafStorage.isSaf(zipDestDir) -> message = "Open a folder on phone storage to save the zip."
+                    typed.isBlank() || typed.contains('/') || typed.contains('\\') -> message = "Use a plain name for the archive."
+                    zipInputs.isEmpty() -> message = "Nothing to compress. Select files on phone storage first."
+                    SafStorage.isSaf(zipDestDir) -> message = "Open a folder on phone storage to save the archive."
                     else -> {
-                        val output = File(zipDestDir, clean).absolutePath
+                        val output = File(zipDestDir, typed).absolutePath
                         val inputs = zipInputs
                         compressing = true
                         scope.launch {
-                            val result = withContext(Dispatchers.IO) { Compressor.compress(output, inputs, store = store) }
+                            val result = withContext(Dispatchers.IO) {
+                                Compressor.compressAdvanced(
+                                    output = output,
+                                    inputs = inputs,
+                                    format = req.format,
+                                    level = req.level,
+                                    password = req.password,
+                                    splitBytes = req.splitBytes,
+                                )
+                            }
                             compressing = false
                             showCompress = false
                             sel.selecting = false
                             sel.selected.clear()
                             message = result.fold(
-                                onSuccess = { "Created $clean (${it.entries} entries, ${formatBytes(it.bytes)})." },
+                                onSuccess = {
+                                    val splitNote = if (req.splitBytes > 0L) " (split volumes)" else ""
+                                    "Created $typed$splitNote (${it.entries} entries, ${formatBytes(it.bytes)})."
+                                },
                                 onFailure = { it.message ?: "Compression failed." },
                             )
                             refresh++
@@ -1216,6 +1220,7 @@ private fun PaneView(
     onUp: () -> Unit,
     onOpenArchive: (String) -> Unit,
     onCompress: (FileItem) -> Unit,
+    onInstallBundle: (FileItem) -> Unit,
     onEditText: (FileItem) -> Unit,
     onMessage: (String) -> Unit,
     onChanged: () -> Unit,
@@ -1288,41 +1293,49 @@ private fun PaneView(
                 category != null && data.entries.isEmpty() -> Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
                     Text(category.emptyText, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
                 }
-                else -> LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                    if (hasUp && category == null) {
-                        item(key = "..up..") { UpRow(compact = compact, onClick = onUp) }
+                else -> {
+                    val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        if (hasUp && category == null) {
+                            item(key = "..up..") { UpRow(compact = compact, onClick = onUp) }
+                        }
+                        itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
+                            EntryRow(
+                                item = item,
+                                selecting = sel.selecting,
+                                checked = item.path in sel.selected,
+                                compact = compact,
+                                subtitle = when {
+                                    category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
+                                    item.directory -> "Folder"
+                                    compact -> formatBytes(item.size)
+                                    else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
+                                },
+                                divider = index < data.entries.lastIndex,
+                                onTap = {
+                                    when {
+                                        sel.selecting -> toggleSelect(sel, item.path)
+                                        item.directory -> onNavigate(item.path)
+                                        else -> openFile(context, item, onOpenArchive, onEditText, onMessage)
+                                    }
+                                },
+                                onMore = { actionItem = item },
+                            )
+                        }
                     }
-                    itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
-                        EntryRow(
-                            item = item,
-                            selecting = sel.selecting,
-                            checked = item.path in sel.selected,
-                            compact = compact,
-                            subtitle = when {
-                                category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
-                                item.directory -> "Folder"
-                                compact -> formatBytes(item.size)
-                                else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
-                            },
-                            divider = index < data.entries.lastIndex,
-                            onTap = {
-                                when {
-                                    sel.selecting -> toggleSelect(sel, item.path)
-                                    item.directory -> onNavigate(item.path)
-                                    else -> openFile(context, item, onOpenArchive, onEditText, onMessage)
-                                }
-                            },
-                            onMore = { actionItem = item },
-                        )
-                    }
+                    FastScrollbar(
+                        listState = listState,
+                        totalItems = totalRows,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
                 }
             }
         }
     }
 
-    // Modern frosted-glass item action menu (opened via 3-dot button OR long-press hold)
     actionItem?.let { item ->
-        val isArch = !item.directory && isArchive(item.name)
+        val isBundle = !item.directory && XapkInstaller.isSplitBundle(item.name)
+        val isArch = !item.directory && !isBundle && isArchive(item.name)
         val canZip = !SafStorage.isSaf(item.path)
         Dialog(onDismissRequest = { actionItem = null }) {
             GlassModalCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
@@ -1341,6 +1354,12 @@ private fun PaneView(
                 )
                 Spacer(Modifier.height(12.dp))
                 Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    if (isBundle && !SafStorage.isSaf(item.path)) {
+                        ActionSheetRow(Icons.Rounded.Apps, "Install app bundle (XAPK / APKS)", Success) {
+                            actionItem = null
+                            onInstallBundle(item)
+                        }
+                    }
                     if (isArch) {
                         ActionSheetRow(Icons.Rounded.Archive, "Extract archive", CronosCyan) {
                             actionItem = null
@@ -1354,7 +1373,7 @@ private fun PaneView(
                         }
                     }
                     if (canZip) {
-                        ActionSheetRow(Icons.Rounded.Archive, "Compress to ZIP", CronosBlue) {
+                        ActionSheetRow(Icons.Rounded.Archive, "Compress / Create archive", CronosBlue) {
                             actionItem = null
                             onCompress(item)
                         }
@@ -1752,7 +1771,7 @@ private fun SelectionDock(
                 item { GlassChip("Copy", selected = count > 0, onClick = onCopy) }
                 item { GlassChip("Move", onClick = onMove) }
             }
-            item { GlassChip("Zip", selected = count > 0, onClick = onZip) }
+            item { GlassChip("Pack", selected = count > 0, onClick = onZip) }
             item { GlassChip("Extract", selected = archiveCount > 0, onClick = onExtract) }
             item { GlassChip("Delete", onClick = onDelete) }
         }
@@ -1795,7 +1814,7 @@ private fun BrowserActionsDialog(
                 Switch(checked = showHidden, onCheckedChange = onToggleHidden)
             }
 
-            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, zip, extract or delete", onSelectMode)
+            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, pack, extract or delete", onSelectMode)
             BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
             if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
             BrowserActionRow(Icons.Rounded.Refresh, "Refresh folder", "Reload directory contents", onRefresh)
