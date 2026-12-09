@@ -7,20 +7,43 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.cronoszip.app.ui.viewer.MediaKinds
 import com.cronoszip.app.ui.viewer.MediaPlayerActivity
+import com.cronoszip.app.ui.viewer.PdfViewerActivity
 import com.cronoszip.app.ui.viewer.ViewerActivity
 import com.cronoszip.app.ui.viewer.ViewerTypes
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
- * Opens a local file. Video and music open in Chronos Manager's built-in player.
- * Text and photos open in Chronos Manager's own viewer. An .apk opens Android's installer.
- * Everything else opens in whichever app handles its type.
+ * Opens local files inside Cronos Manager's built-in viewers (PDF, media player, text/image viewer,
+ * and XAPK/APKS split-APK installer) or hands off to Android's system handler.
  */
 object FileOpener {
+    private val installScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
     fun open(context: Context, path: String): Result<Unit> = runCatching {
         val file = File(path)
         if (!file.isFile) throw IllegalArgumentException("This item is not a file.")
+
+        if (XapkInstaller.isSplitBundle(file.name)) {
+            installScope.launch {
+                XapkInstaller.install(context.applicationContext, file.absolutePath)
+            }
+            return@runCatching
+        }
+
+        if (extension(file.name) == "pdf") {
+            context.startActivity(
+                Intent(context, PdfViewerActivity::class.java).apply {
+                    putExtra(PdfViewerActivity.EXTRA_PATH, file.absolutePath)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+            return@runCatching
+        }
 
         if (MediaKinds.isMedia(file.name)) {
             openMedia(context, file)
@@ -40,7 +63,7 @@ object FileOpener {
         val uri: Uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         } catch (error: IllegalArgumentException) {
-            throw IllegalArgumentException("This file is on storage Chronos Manager cannot share yet.")
+            throw IllegalArgumentException("This file is on storage Cronos Manager cannot share yet.")
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeFor(file.name))
@@ -53,10 +76,6 @@ object FileOpener {
         }
     }
 
-    /**
-     * Opens the built-in player. The queue is every file of the same kind (video or music)
-     * in the same folder, sorted by name, so Previous and Next move through that folder.
-     */
     private fun openMedia(context: Context, file: File) {
         val queue = file.parentFile
             ?.listFiles { f -> f.isFile && MediaKinds.isSameKind(f.name, file.name) }
@@ -79,6 +98,9 @@ object FileOpener {
 
     private val mimeByExtension = mapOf(
         "apk" to "application/vnd.android.package-archive",
+        "xapk" to "application/octet-stream",
+        "apks" to "application/octet-stream",
+        "apkm" to "application/octet-stream",
         "pdf" to "application/pdf",
         "txt" to "text/plain",
         "log" to "text/plain",
