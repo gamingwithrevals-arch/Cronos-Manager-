@@ -137,7 +137,7 @@ fun TasksScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = extraction.currentFile.ifBlank { extraction.message },
+                    text = extraction.currentFile.orEmpty().ifBlank { extraction.message },
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
