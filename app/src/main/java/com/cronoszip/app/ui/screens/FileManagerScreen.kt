@@ -460,13 +460,20 @@ private fun openFile(
     FileOpener.open(context, item.path).onFailure { onEditText(item) }
 }
 
-private fun copyOne(context: Context, src: String, dest: String, policy: ConflictPolicy): Result<Unit> = runCatching {
+private fun copyOne(
+    context: Context,
+    src: String,
+    dest: String,
+    policy: ConflictPolicy,
+    move: Boolean,
+): Result<Unit> = runCatching {
     val destMounted = SafStorage.isSaf(dest)
     if (!SafStorage.isSaf(src)) {
         if (destMounted) {
-            SafTree.copyToTree(context, File(src), Uri.parse(dest), policy).getOrThrow()
+            SafTree.copyToTree(context, File(src), Uri.parse(dest), policy, move = move).getOrThrow()
         } else {
-            FileTransfer.run(TransferKind.Copy, listOf(src), File(dest), policy) { _ -> }.getOrThrow()
+            val kind = if (move) TransferKind.Move else TransferKind.Copy
+            FileTransfer.run(kind, listOf(src), File(dest), policy) { _ -> }.getOrThrow()
         }
     } else {
         val srcUri = Uri.parse(src)
@@ -475,14 +482,18 @@ private fun copyOne(context: Context, src: String, dest: String, policy: Conflic
         val docId = DocumentsContract.getDocumentId(srcUri)
         if (destMounted) {
             val staging = File(context.cacheDir, "mount-transfer").apply { mkdirs() }
-            val staged = SafTree.copyFromTree(context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace).getOrThrow()
+            val staged = SafTree.copyFromTree(
+                context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = move,
+            ).getOrThrow()
             try {
-                SafTree.copyToTree(context, staged, Uri.parse(dest), policy).getOrThrow()
+                SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = true).getOrThrow()
             } finally {
                 staged.deleteRecursively()
             }
         } else {
-            SafTree.copyFromTree(context, tree, docId, info.first, info.second, File(dest), policy).getOrThrow()
+            SafTree.copyFromTree(
+                context, tree, docId, info.first, info.second, File(dest), policy, move = move,
+            ).getOrThrow()
         }
     }
     Unit
@@ -528,8 +539,7 @@ private fun performTransfer(
             val name = displayNameOf(context, src)
             onProgress(TransferProgress(title, name, 0L, 0L, index, paths.size))
             if (policy == ConflictPolicy.Skip && name in existingNames) return@forEachIndexed
-            copyOne(context, src, dest, policy).getOrThrow()
-            if (cut) deleteAll(context, listOf(src), onProgress).getOrThrow()
+            copyOne(context, src, dest, policy, move = cut).getOrThrow()
         }
         paths.size
     }
