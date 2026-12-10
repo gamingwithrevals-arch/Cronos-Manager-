@@ -182,7 +182,7 @@ private fun isTextEditable(name: String): Boolean {
     return ext in TEXT_EDITOR_EXTENSIONS || (name.startsWith(".") && !name.substring(1).contains('.'))
 }
 
-/** File kinds opened from the Home category tiles. */
+/** File kinds opened from the Home category tiles and Extract quick tool. */
 private enum class Category(val label: String, val extensions: Set<String>, val emptyText: String) {
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
     Movies("Movies", setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v"), "No video files found in internal storage."),
@@ -193,7 +193,12 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
         setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub"),
         "No document files found in internal storage.",
     ),
-    Compress("Archives", setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz"), "No compressed files found in internal storage."),
+    Downloads("Downloads", emptySet(), "No recent files found in Downloads."),
+    Compress(
+        "Archives",
+        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "bz2", "tbz2", "zst"),
+        "No supported archives found in internal storage.",
+    ),
 }
 
 private class PaneState(initialPath: String) {
@@ -350,8 +355,12 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
     val category = pane.category
     if (category != null) {
         data.entries = emptyList()
-        FileScan.find(File(internalRoot())) { f -> f.isFile && f.extension.lowercase() in category.extensions }
-            .collect { found -> data.entries = FileSort.sort(found, opts.sort, opts.descending) }
+        val scanRoot = if (category == Category.Downloads) File(internalRoot(), "Download") else File(internalRoot())
+        FileScan.find(scanRoot) { f ->
+            f.isFile && (category == Category.Downloads || f.extension.lowercase() in category.extensions)
+        }.collect { found ->
+            data.entries = FileSort.sort(found, opts.sort, opts.descending)
+        }
         data.loading = false
         return
     }
@@ -626,6 +635,10 @@ fun FileManagerScreen(
         activePane.history.clear()
         activePane.category = category
         activePane.path = root
+        if (category == Category.Downloads) {
+            sortMode = SortMode.Date
+            descending = true
+        }
         query = ""
         message = null
         sel.selected.clear()
