@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,19 +19,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
@@ -39,11 +46,14 @@ import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,21 +61,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.FileItem
+import com.cronoszip.app.data.FileScan
+import com.cronoszip.app.data.FileSort
+import com.cronoszip.app.data.SortMode
+import com.cronoszip.app.ui.components.BackCircle
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SectionLabel
@@ -73,12 +94,16 @@ import com.cronoszip.app.ui.components.VolumeSpace
 import com.cronoszip.app.ui.components.volumeSpace
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
+import com.cronoszip.app.ui.theme.GlassWhite
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
+import com.cronoszip.app.util.FileOpener
 import com.cronoszip.app.util.formatBytes
+import com.cronoszip.app.util.isArchive
 import com.cronoszip.app.util.requestAllFilesAccess
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private data class ExternalDrive(
     val label: String,
@@ -97,7 +122,7 @@ private data class DashTileSpec(
 @Composable
 fun DashboardScreen(
     onOpenBrowse: (category: String?, folder: String?) -> Unit,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     onOpenExtract: () -> Unit,
     onOpenBackupApps: () -> Unit,
     onOpenLan: () -> Unit,
@@ -109,6 +134,7 @@ fun DashboardScreen(
     val rootPath = dashStorageRoot().absolutePath
     var granted by remember { mutableStateOf(dashHasAllFilesAccess()) }
     var externalDrives by remember { mutableStateOf(detectExternalDrives(context)) }
+    var showSearch by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -138,57 +164,244 @@ fun DashboardScreen(
         DashTileSpec("LAN Transfer", Icons.Rounded.Wifi, CronosCyan, onOpenLan),
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (compact) 12.dp else 16.dp)
-            .padding(top = 8.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        DashHeader(onSearch = onOpenSearch)
-        if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
-
-        // Internal Storage Card
-        GlassCard(
-            modifier = Modifier.fillMaxWidth().clickable { onOpenBrowse(null, rootPath) },
-            contentPadding = PaddingValues(if (compact) 14.dp else 18.dp),
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (compact) 12.dp else 16.dp)
+                .padding(top = 8.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            DashStorageSummary(space = space, compact = compact)
-        }
+            DashHeader(onSearch = { showSearch = true })
+            if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
 
-        // Categories — 3-column glass tiles
-        SectionLabel("Categories")
-        categories.chunked(3).forEach { rowTiles ->
+            // Internal Storage Card
+            GlassCard(
+                modifier = Modifier.fillMaxWidth().clickable { onOpenBrowse(null, rootPath) },
+                contentPadding = PaddingValues(if (compact) 14.dp else 18.dp),
+            ) {
+                DashStorageSummary(space = space, compact = compact)
+            }
+
+            // Categories — 3-column glass tiles
+            SectionLabel("Categories")
+            categories.chunked(3).forEach { rowTiles ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    rowTiles.forEach { tile ->
+                        DashActionTile(spec = tile, modifier = Modifier.weight(1f))
+                    }
+                    repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+
+            // Quick Tools
+            SectionLabel("Quick tools")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                rowTiles.forEach { tile ->
-                    DashActionTile(spec = tile, modifier = Modifier.weight(1f))
+                quickTools.forEach { tool ->
+                    DashActionTile(spec = tool, modifier = Modifier.weight(1f))
                 }
-                repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+            }
+
+            // Auto-detected SD Card / External USB Storage
+            if (externalDrives.isNotEmpty()) {
+                SectionLabel("External storage", trailing = externalDrives.size.toString())
+                externalDrives.forEach { drive ->
+                    ExternalDriveCard(drive = drive) {
+                        onOpenBrowse(null, drive.path)
+                    }
+                }
             }
         }
 
-        // Quick Tools
-        SectionLabel("Quick tools")
+        if (showSearch) {
+            DashboardSearchOverlay(
+                rootPath = rootPath,
+                onDismiss = { showSearch = false },
+                onOpenFolder = { folder ->
+                    showSearch = false
+                    onOpenBrowse(null, folder)
+                },
+                onOpenFile = { item ->
+                    if (isArchive(item.name)) {
+                        showSearch = false
+                        onOpenBrowse(null, File(item.path).parent ?: rootPath)
+                    } else {
+                        FileOpener.open(context, item.path).onFailure {
+                            showSearch = false
+                            onOpenBrowse(null, File(item.path).parent ?: rootPath)
+                        }
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DashboardSearchOverlay(
+    rootPath: String,
+    onDismiss: () -> Unit,
+    onOpenFolder: (String) -> Unit,
+    onOpenFile: (FileItem) -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var query by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = true) { onDismiss() }
+
+    LaunchedEffect(Unit) {
+        delay(60)
+        runCatching { focusRequester.requestFocus() }
+        keyboardController?.show()
+    }
+
+    LaunchedEffect(query) {
+        val typed = query.trim()
+        results = emptyList()
+        if (typed.isBlank()) {
+            searching = false
+            return@LaunchedEffect
+        }
+        delay(180)
+        searching = true
+        FileScan.find(File(rootPath)) { f -> f.name.contains(typed, ignoreCase = true) }
+            .collect { found -> results = FileSort.sort(found, SortMode.Name, descending = false) }
+        searching = false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF070B12))
+            .safeDrawingPadding()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            quickTools.forEach { tool ->
-                DashActionTile(spec = tool, modifier = Modifier.weight(1f))
+            BackCircle(onClick = onDismiss)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(GlassWhite.copy(alpha = 0.08f))
+                    .border(1.dp, CronosCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    singleLine = true,
+                    cursorBrush = SolidColor(CronosCyan),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, color = TextPrimary),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
+                                Text("Search files & folders…", color = TextSecondary, fontSize = 14.sp, maxLines = 1)
+                            }
+                            inner()
+                        }
+                    },
+                )
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(17.dp))
+                    }
+                }
             }
         }
 
-        // Auto-detected SD Card / External USB Storage (shown directly under Quick tools when connected)
-        if (externalDrives.isNotEmpty()) {
-            SectionLabel("External storage", trailing = externalDrives.size.toString())
-            externalDrives.forEach { drive ->
-                ExternalDriveCard(drive = drive) {
-                    onOpenBrowse(null, drive.path)
+        Spacer(Modifier.height(10.dp))
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .liquidGlass(20.dp)
+                .padding(10.dp),
+        ) {
+            when {
+                query.isBlank() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan.copy(alpha = 0.6f), modifier = Modifier.size(34.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text("Type a file or folder name", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+                }
+                searching && results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.5.dp)
+                }
+                results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No matches for \"${query.trim()}\"", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                }
+                else -> Column(Modifier.fillMaxSize()) {
+                    Text(
+                        text = if (searching) "${results.size} matches so far…" else "${results.size} matches",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CronosCyan,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    )
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(results, key = { it.path }) { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (item.directory) onOpenFolder(item.path)
+                                        else onOpenFile(item)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FileThumb(item = item, size = 34.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (item.directory) File(item.path).parent.orEmpty() else "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (!item.directory) {
+                                    IconButton(
+                                        onClick = { onOpenFolder(File(item.path).parent ?: rootPath) },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Folder, contentDescription = "Open folder", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -406,7 +619,6 @@ private fun detectExternalDrives(context: Context): List<ExternalDrive> {
             found[key] = ExternalDrive(label = desc, path = dirPath, space = space, isSdCard = isSd)
         }
 
-    // Fallback scan for mounted /storage/<UUID> SD cards on devices where StorageVolume.directory is null
     File("/storage").listFiles()?.forEach { candidate ->
         val name = candidate.name
         if (candidate.isDirectory && candidate.canRead() &&
