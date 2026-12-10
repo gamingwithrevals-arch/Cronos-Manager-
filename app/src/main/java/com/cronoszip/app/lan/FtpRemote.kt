@@ -1,15 +1,19 @@
 package com.cronoszip.app.lan
 
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPReply
 
-/** One entry in a folder on the other phone. */
 data class RemoteEntry(
     val name: String,
     val path: String,
@@ -26,10 +30,6 @@ fun remoteParent(path: String): String {
     return if (parent.isEmpty()) "/" else parent
 }
 
-/**
- * A connection to a CronosZip share on another phone. Only the IP address and port are needed.
- * Every call blocks, so run it on a background thread. Failed operations reconnect and retry.
- */
 class FtpRemote(
     private val host: String,
     private val port: Int,
@@ -43,21 +43,19 @@ class FtpRemote(
         setBufferSize(TRANSFER_BUFFER)
     }
 
-    /** Connects and logs in anonymously. Retries a few times on a flaky Wi-Fi link. */
     fun connect() {
         var lastError = IOException("Could not connect.")
         for (attempt in 1..3) {
             client = newClient()
             try {
                 client.connect(host, port)
-                // Socket options need a live socket, so they are set only after connecting.
                 client.setTcpNoDelay(true)
                 client.setKeepAlive(true)
                 if (!FTPReply.isPositiveCompletion(client.replyCode)) {
-                    throw IOException("The other phone did not answer. Check the address.")
+                    throw IOException("The other device did not answer. Check the IP and port.")
                 }
                 if (!client.login("anonymous", "")) {
-                    throw IOException("The other phone refused the connection.")
+                    throw IOException("The other device refused the connection.")
                 }
                 client.enterLocalPassiveMode()
                 client.setFileType(FTP.BINARY_FILE_TYPE)
@@ -65,7 +63,7 @@ class FtpRemote(
             } catch (e: IOException) {
                 lastError = e
                 runCatching { client.disconnect() }
-                Thread.sleep(800L * attempt)
+                if (attempt < 3) Thread.sleep(600L * attempt)
             }
         }
         throw lastError
@@ -76,16 +74,19 @@ class FtpRemote(
         connect()
     }
 
-    /** Runs [action]. If it fails with a network error, reconnects and tries again. */
-    private fun <T> withRetry(action: () -> T): T {
+    private fun <T> withRetry(cancelled: AtomicBoolean? = null, action: () -> T): T {
         var lastError: IOException? = null
         for (attempt in 1..3) {
+            if (cancelled?.get() == true) throw IOException("Transfer cancelled.")
             try {
                 return action()
             } catch (e: IOException) {
+                if (cancelled?.get() == true) throw IOException("Transfer cancelled.")
                 lastError = e
-                runCatching { reconnect() }
-                Thread.sleep(800L * attempt)
+                if (attempt < 3) {
+                    runCatching { reconnect() }
+                    Thread.sleep(600L * attempt)
+                }
             }
         }
         throw lastError ?: IOException("The transfer failed.")
@@ -96,30 +97,60 @@ class FtpRemote(
     fun list(dir: String): List<RemoteEntry> = withRetry {
         val files = client.listFiles(dir) ?: throw IOException("Could not read $dir")
         files
-            .filter { it.name.isNotEmpty() && it.name != "." && it.name != ".." }
+            .filter { it.name.isNotEmpty() && it.name != "." && it.name != ".." && !it.name.endsWith(".cronos-part") }
             .map { RemoteEntry(it.name, remoteJoin(dir, it.name), it.isDirectory, it.size) }
             .sortedWith(compareBy<RemoteEntry>({ !it.directory }, { it.name.lowercase() }))
     }
 
-    fun download(remotePath: String, target: File, onBytes: (Long) -> Unit) = withRetry {
+    fun download(
+        remotePath: String,
+        target: File,
+        cancelled: AtomicBoolean,
+        onChunk: (Long) -> Unit,
+    ) = withRetry(cancelled) {
+        val part = File(target.parentFile, "${target.name}.cronos-part")
         val input = client.retrieveFileStream(remotePath)
             ?: throw IOException("Could not read $remotePath")
-        input.use { source ->
-            target.outputStream().use { copy(source, it, onBytes) }
-        }
-        if (!client.completePendingCommand()) {
-            throw IOException("Download of $remotePath did not finish.")
+        try {
+            input.use { source ->
+                BufferedOutputStream(FileOutputStream(part), TRANSFER_BUFFER).use { out ->
+                    copy(source, out, cancelled, onChunk)
+                }
+            }
+            if (!client.completePendingCommand()) {
+                throw IOException("Download of $remotePath did not finish.")
+            }
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) {
+                throw IOException("Could not save ${target.name}.")
+            }
+        } catch (e: Exception) {
+            part.delete()
+            runCatching { client.abort() }
+            throw e
         }
     }
 
-    fun upload(source: File, remotePath: String, onBytes: (Long) -> Unit) = withRetry {
+    fun upload(
+        source: File,
+        remotePath: String,
+        cancelled: AtomicBoolean,
+        onChunk: (Long) -> Unit,
+    ) = withRetry(cancelled) {
         val output = client.storeFileStream(remotePath)
             ?: throw IOException("Could not write $remotePath")
-        output.use { target ->
-            source.inputStream().use { copy(it, target, onBytes) }
-        }
-        if (!client.completePendingCommand()) {
-            throw IOException("Upload of ${source.name} did not finish.")
+        try {
+            output.use { target ->
+                BufferedInputStream(FileInputStream(source), TRANSFER_BUFFER).use { input ->
+                    copy(input, target, cancelled, onChunk)
+                }
+            }
+            if (!client.completePendingCommand()) {
+                throw IOException("Upload of ${source.name} did not finish.")
+            }
+        } catch (e: Exception) {
+            runCatching { client.abort() }
+            throw e
         }
     }
 
@@ -135,15 +166,19 @@ class FtpRemote(
         if (!client.removeDirectory(path)) throw IOException("Could not remove folder $path")
     }
 
-    private fun copy(input: InputStream, output: OutputStream, onBytes: (Long) -> Unit) {
+    private fun copy(
+        input: InputStream,
+        output: OutputStream,
+        cancelled: AtomicBoolean,
+        onChunk: (Long) -> Unit,
+    ) {
         val buffer = ByteArray(TRANSFER_BUFFER)
-        var total = 0L
         while (true) {
+            if (cancelled.get()) throw IOException("Transfer cancelled.")
             val read = input.read(buffer)
             if (read < 0) break
             output.write(buffer, 0, read)
-            total += read
-            onBytes(total)
+            onChunk(read.toLong())
         }
         output.flush()
     }
