@@ -1342,15 +1342,38 @@ private fun PaneView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (compact && highlighted) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(CronosCyan.copy(alpha = 0.20f))
+                            .border(1.dp, CronosCyan.copy(alpha = 0.60f), RoundedCornerShape(50))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "Active",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CronosCyan,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             if (category == null) {
                 item {
                     GlassChip("+ Folder") {
+                        if (compact) onActivate()
                         inputName = ""
                         showNewFolder = true
                     }
                 }
                 item {
-                    GlassChip("+ File") { showNewFile = true }
+                    GlassChip("+ File") {
+                        if (compact) onActivate()
+                        showNewFile = true
+                    }
                 }
             } else {
                 item {
@@ -1364,10 +1387,16 @@ private fun PaneView(
                 }
             }
             item {
-                GlassChip("Sort: ${sortMode.label}", onClick = onCycleSort)
+                GlassChip("Sort: ${sortMode.label}") {
+                    if (compact) onActivate()
+                    onCycleSort()
+                }
             }
             item {
-                GlassChip(if (descending) "↓" else "↑", selected = descending, onClick = onToggleDirection)
+                GlassChip(if (descending) "↓" else "↑", selected = descending) {
+                    if (compact) onActivate()
+                    onToggleDirection()
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -1388,7 +1417,12 @@ private fun PaneView(
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         if (hasUp && category == null) {
-                            item(key = "..up..") { UpRow(compact = compact, onClick = onUp) }
+                            item(key = "..up..") {
+                                UpRow(compact = compact) {
+                                    if (compact) onActivate()
+                                    onUp()
+                                }
+                            }
                         }
                         itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
                             EntryRow(
@@ -1404,13 +1438,17 @@ private fun PaneView(
                                 },
                                 divider = index < data.entries.lastIndex,
                                 onTap = {
+                                    if (compact) onActivate()
                                     when {
                                         sel.selecting -> toggleSelect(sel, item.path)
                                         item.directory -> onNavigate(item.path)
                                         else -> openFile(context, item, onOpenArchive, onEditText, onMessage)
                                     }
                                 },
-                                onMore = { actionItem = item },
+                                onMore = {
+                                    if (compact) onActivate()
+                                    actionItem = item
+                                },
                             )
                         }
                     }
