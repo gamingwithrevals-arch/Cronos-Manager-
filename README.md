@@ -97,6 +97,7 @@ Credits
 
 - HatchZip: Original low-storage extraction technology.
 - Chronos Zip: The project this application is based on.
+- HatchZip Android Unofficial: Some features are respectively taken from this project https://github.com/Xnick417x/hatchzip-android
 - AizenEMU: Project support and development. "YouTube" (https://youtube.com/@aizenemu)
 
 If you find Chronos Manager useful, consider supporting the project and the channel!
@@ -105,3 +106,4 @@ License
 
 - "LICENSE-APACHE" and "LICENSE-MIT" cover the project's own code.
 - "LICENSE-UNRAR" covers the UnRAR library used for RAR support. Its licensing terms restrict the use of its code to building a RAR-compatible archiver.
+
