@@ -56,7 +56,7 @@ private val splitPresets = listOf(
     SplitPreset("4 GB", 4L * 1024L * 1024L * 1024L),
 )
 
-/** Frosted-glass Advanced Compression dialog supporting ZIP/TAR/TAR.GZ, levels, AES-256 encryption & split volumes. */
+/** Frosted-glass Advanced Compression dialog supporting ZIP/7Z/TAR/TAR.GZ, levels, AES-256 encryption & split volumes. */
 @Composable
 fun CompressDialog(
     count: Int,
@@ -77,6 +77,7 @@ fun CompressDialog(
             .removeSuffix(".tgz")
             .removeSuffix(".tar")
             .removeSuffix(".zip")
+            .removeSuffix(".7z")
             .ifBlank { "Archive" }
         format = next
         onName(currentBase + next.extension)
@@ -105,13 +106,13 @@ fun CompressDialog(
 
                 Text("FORMAT", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ArchiveFormat.entries.forEach { f ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ArchiveFormat.entries) { f ->
                         GlassChip(text = f.label, selected = format == f) { switchFormat(f) }
                     }
                 }
 
-                if (format != ArchiveFormat.Tar) {
+                if (format == ArchiveFormat.Zip || format == ArchiveFormat.TarGz) {
                     Spacer(Modifier.height(12.dp))
                     Text("COMPRESSION LEVEL", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     Spacer(Modifier.height(6.dp))
