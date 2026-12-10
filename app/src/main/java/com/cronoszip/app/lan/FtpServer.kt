@@ -1,9 +1,11 @@
 package com.cronoszip.app.lan
 
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -20,14 +22,10 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Buffer size for every file read and write, both sending and receiving. */
-const val TRANSFER_BUFFER = 256 * 1024
+/** 1 MB transfer buffer + 2 MB TCP socket window for 60-70+ MB/s LAN speeds. */
+const val TRANSFER_BUFFER = 1024 * 1024
+const val SOCKET_BUFFER = 2 * 1024 * 1024
 
-/**
- * A small FTP server that shares one folder tree on the local network.
- * Login is open: any username and password are accepted, so another phone only needs the
- * IP address and port. Passive mode only.
- */
 class FtpServer(
     private val root: File,
     private val port: Int,
@@ -54,7 +52,7 @@ class FtpServer(
         while (running.get()) {
             val client = try {
                 server.accept()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 break
             }
             pool.execute { FtpSession(client, root).run() }
@@ -80,13 +78,14 @@ private class FtpSession(
     private var cwd = "/"
     private var passive: ServerSocket? = null
     private var renameFrom: File? = null
+    private var restartOffset = 0L
 
     fun run() {
         try {
             control.tcpNoDelay = true
             control.keepAlive = true
             control.soTimeout = 600_000
-            reply(220, "CronosZip LAN share ready")
+            reply(220, "Cronos Manager LAN share ready")
             while (true) {
                 val line = reader.readLine() ?: break
                 val space = line.indexOf(' ')
@@ -94,15 +93,14 @@ private class FtpSession(
                 val argument = if (space < 0) "" else line.substring(space + 1).trim()
                 if (!handle(command, argument)) break
             }
-        } catch (e: Exception) {
-            // The client dropped or went quiet. Nothing else to do for this session.
+        } catch (_: Exception) {
+            // Client disconnected or timed out.
         } finally {
             closePassive()
             runCatching { control.close() }
         }
     }
 
-    /** Returns false when the session should end. */
     private fun handle(command: String, argument: String): Boolean {
         when (command) {
             "USER" -> reply(331, "Any password works")
@@ -115,7 +113,7 @@ private class FtpSession(
                 return false
             }
             "SYST" -> reply(215, "UNIX Type: L8")
-            "FEAT" -> send("211-Features\r\n UTF8\r\n211 End\r\n")
+            "FEAT" -> send("211-Features\r\n UTF8\r\n SIZE\r\n REST STREAM\r\n211 End\r\n")
             "NOOP", "TYPE", "OPTS" -> reply(200, "OK")
             else -> if (!loggedIn) reply(530, "Please log in first") else authorised(command, argument)
         }
@@ -136,6 +134,15 @@ private class FtpSession(
                 }
             }
             "PASV" -> openPassive()
+            "REST" -> {
+                val pos = argument.toLongOrNull()
+                if (pos != null && pos >= 0L) {
+                    restartOffset = pos
+                    reply(350, "Restarting at $pos")
+                } else {
+                    reply(501, "Invalid offset")
+                }
+            }
             "LIST", "NLST" -> listFolder(namesOnly = command == "NLST", argument = argument)
             "RETR" -> retrieve(argument)
             "STOR" -> store(argument)
@@ -187,15 +194,15 @@ private class FtpSession(
             reply(550, "No such folder")
             return
         }
-        // Every file and every hidden file is listed. A null result means Android denied access.
         val children = folder.listFiles()
         if (children == null) {
-            reply(550, "Cannot read this folder. Turn on All files access on the phone that is sharing.")
+            reply(550, "Cannot read this folder. Turn on All files access on the sharing phone.")
             return
         }
         val sorted = children.sortedBy { it.name.lowercase(Locale.ROOT) }
         val text = buildString {
             for (child in sorted) {
+                if (child.name.endsWith(".cronos-part")) continue
                 append(if (namesOnly) child.name else unixLine(child)).append("\r\n")
             }
         }
@@ -207,27 +214,41 @@ private class FtpSession(
     }
 
     private fun retrieve(argument: String) {
+        val offset = restartOffset
+        restartOffset = 0L
         val file = target(argument)
         if (file == null || !file.isFile) {
             reply(550, "No such file")
             return
         }
         data("Opening data connection for ${file.name}", "Download complete") { socket ->
-            file.inputStream().use { input -> pump(input, socket.getOutputStream()) }
+            FileInputStream(file).use { input ->
+                if (offset > 0L) input.channel.position(offset.coerceAtMost(file.length()))
+                pump(input, socket.getOutputStream())
+            }
         }
     }
 
     private fun store(argument: String) {
+        restartOffset = 0L
         val file = target(argument)
         if (file == null || file.isDirectory || file.parentFile?.isDirectory != true) {
             reply(553, "Cannot write there")
             return
         }
+        val part = File(file.parentFile, "${file.name}.cronos-part")
         data("Ready to receive ${file.name}", "Upload complete") { socket ->
             try {
-                FileOutputStream(file).use { output -> pump(socket.getInputStream(), output) }
+                BufferedOutputStream(FileOutputStream(part), TRANSFER_BUFFER).use { output ->
+                    pump(socket.getInputStream(), output)
+                }
+                if (file.exists()) file.delete()
+                if (!part.renameTo(file)) {
+                    part.delete()
+                    throw IllegalStateException("Could not finalize ${file.name}")
+                }
             } catch (e: Exception) {
-                file.delete()
+                part.delete()
                 throw e
             }
         }
@@ -236,6 +257,7 @@ private class FtpSession(
     private fun openPassive() {
         closePassive()
         val server = ServerSocket(0)
+        server.receiveBufferSize = SOCKET_BUFFER
         server.soTimeout = 15_000
         passive = server
         val address = (control.localAddress as? Inet4Address)?.address ?: ByteArray(4)
@@ -249,7 +271,6 @@ private class FtpSession(
         passive = null
     }
 
-    /** Accepts the pending passive connection, runs [transfer] on it, then replies to the client. */
     private fun data(opening: String, done: String, transfer: (Socket) -> Unit) {
         val server = passive
         passive = null
@@ -261,11 +282,11 @@ private class FtpSession(
         try {
             server.use { listener ->
                 listener.accept().use { socket ->
-                    socket.soTimeout = 120_000
+                    socket.soTimeout = 180_000
                     socket.tcpNoDelay = true
                     socket.keepAlive = true
-                    socket.sendBufferSize = TRANSFER_BUFFER
-                    socket.receiveBufferSize = TRANSFER_BUFFER
+                    socket.sendBufferSize = SOCKET_BUFFER
+                    socket.receiveBufferSize = SOCKET_BUFFER
                     transfer(socket)
                 }
             }
@@ -285,7 +306,6 @@ private class FtpSession(
         output.flush()
     }
 
-    /** Turns a client path into a clean path such as "/Music/rock", or null if it leaves the share. */
     private fun normalize(path: String): String? {
         val full = when {
             path.startsWith("/") -> path
@@ -303,7 +323,6 @@ private class FtpSession(
         return "/" + parts.joinToString("/")
     }
 
-    /** The real file for a client path, or null if it resolves outside the share. */
     private fun target(path: String): File? {
         val virtual = normalize(path) ?: return null
         val file = File(root, virtual.trimStart('/'))
@@ -311,7 +330,7 @@ private class FtpSession(
             val base = root.canonicalPath
             val real = file.canonicalPath
             if (real == base || real.startsWith("$base/")) file else null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
