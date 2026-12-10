@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -40,12 +43,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.ArchiveConfig
 import com.cronoszip.app.data.ArchiveRepository
 import com.cronoszip.app.data.EngineException
 import com.cronoszip.app.data.ListData
 import com.cronoszip.app.service.etaText
 import com.cronoszip.app.ui.components.BackCircle
+import com.cronoszip.app.ui.components.GlassChip
+import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -58,6 +64,15 @@ import kotlinx.coroutines.withContext
 
 /** Most entries the expanded list draws. Bigger archives show the first ones with a note. */
 private const val ARCHIVE_MAX_SHOWN = 300
+
+private data class DuplicateOption(val mode: String, val label: String)
+
+private val duplicateOptions = listOf(
+    DuplicateOption("none", "Ask"),
+    DuplicateOption("replace", "Replace"),
+    DuplicateOption("skip", "Skip"),
+    DuplicateOption("both", "Keep both"),
+)
 
 private fun archiveNameOf(path: String): String = path.substringAfterLast('/').ifEmpty { path }
 
@@ -78,6 +93,7 @@ fun ArchiveViewerScreen(
     var expanded by remember(path) { mutableStateOf(false) }
     var query by remember(path) { mutableStateOf("") }
     var started by remember(path) { mutableStateOf(viewModel.extraction.value.running) }
+    var showConflictDialog by remember(path) { mutableStateOf(false) }
     val extracted = remember(path) { mutableStateListOf<String>() }
     val entries = listing?.entries.orEmpty()
 
@@ -117,6 +133,12 @@ fun ArchiveViewerScreen(
         if (started && extraction.running) expanded = true
     }
 
+    LaunchedEffect(extraction.errorCode) {
+        if (started && !extraction.running && extraction.errorCode == "EXISTS") {
+            showConflictDialog = true
+        }
+    }
+
     val running = started && extraction.running
     val paused = started && extraction.paused && !extraction.running
     val finished = started && extraction.success && !extraction.running
@@ -125,6 +147,14 @@ fun ArchiveViewerScreen(
     val shown = entries
         .filter { query.isBlank() || it.path.contains(query, ignoreCase = true) }
         .take(ARCHIVE_MAX_SHOWN)
+
+    fun extractWithMode(mode: String) {
+        showConflictDialog = false
+        viewModel.updateReplaceMode(mode)
+        started = true
+        extracted.clear()
+        viewModel.startExtraction()
+    }
 
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
         Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -195,6 +225,30 @@ fun ArchiveViewerScreen(
                 onKeepArchive = { viewModel.updateOptions(options.copy(keepArchive = it)) },
                 onKeepFree = { viewModel.updateOptions(options.copy(keepFree = it)) },
             )
+            Spacer(Modifier.height(10.dp))
+            Column(modifier = Modifier.fillMaxWidth().archiveSurface(24.dp).padding(14.dp)) {
+                Text(
+                    text = "If files already exist",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Choose how duplicate files in the destination folder are handled.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(duplicateOptions) { opt ->
+                        GlassChip(
+                            text = opt.label,
+                            selected = options.replaceMode == opt.mode,
+                            onClick = { if (!running) viewModel.updateReplaceMode(opt.mode) },
+                        )
+                    }
+                }
+            }
             ArchiveSectionLabel("Contents")
             Column(modifier = Modifier.fillMaxWidth().archiveSurface(24.dp).padding(14.dp)) {
                 Row(
@@ -287,5 +341,52 @@ fun ArchiveViewerScreen(
             )
         }
         Spacer(Modifier.height(12.dp))
+    }
+
+    if (showConflictDialog) {
+        Dialog(onDismissRequest = { showConflictDialog = false }) {
+            GlassModalCard(glow = Warning) {
+                Text(
+                    text = "Files already exist",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = extraction.errorMessage
+                        ?: "Some files already exist in the destination folder. How should Cronos Manager handle them?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(14.dp))
+                PrimaryButton(
+                    text = "Replace existing",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { extractWithMode("replace") },
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "Skip existing",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { extractWithMode("skip") },
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "Keep both",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { extractWithMode("both") },
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "Cancel",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        showConflictDialog = false
+                        viewModel.resetExtraction()
+                        started = false
+                    },
+                )
+            }
+        }
     }
 }
