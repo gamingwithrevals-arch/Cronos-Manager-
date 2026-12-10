@@ -13,6 +13,7 @@ import kotlinx.serialization.json.putJsonArray
 
 enum class ArchiveFormat(val id: String, val label: String, val extension: String) {
     Zip("zip", "ZIP", ".zip"),
+    SevenZ("7z", "7Z", ".7z"),
     Tar("tar", "TAR", ".tar"),
     TarGz("tgz", "TAR.GZ", ".tar.gz"),
 }
@@ -26,7 +27,7 @@ enum class CompressionLevel(val level: Int, val label: String) {
 
 data class CompressSummary(val entries: Int, val bytes: Long)
 
-/** Builds ZIP, TAR, or TAR.GZ archives with compression levels, AES-256 passwords, and volume splitting. */
+/** Builds ZIP, 7Z, TAR, or TAR.GZ archives with compression levels, AES-256 passwords, and volume splitting. */
 object Compressor {
     fun compress(output: String, inputs: List<String>, store: Boolean): Result<CompressSummary> =
         compressAdvanced(
