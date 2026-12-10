@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
@@ -83,6 +84,7 @@ private data class ExternalDrive(
     val label: String,
     val path: String?,
     val space: VolumeSpace?,
+    val isSdCard: Boolean,
 )
 
 private data class DashTileSpec(
@@ -95,6 +97,7 @@ private data class DashTileSpec(
 @Composable
 fun DashboardScreen(
     onOpenBrowse: (category: String?, folder: String?) -> Unit,
+    onOpenSearch: () -> Unit,
     onOpenExtract: () -> Unit,
     onOpenBackupApps: () -> Unit,
     onOpenLan: () -> Unit,
@@ -144,7 +147,7 @@ fun DashboardScreen(
             .padding(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        DashHeader(onSearch = { onOpenBrowse(null, null) })
+        DashHeader(onSearch = onOpenSearch)
         if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
 
         // Internal Storage Card
@@ -155,17 +158,7 @@ fun DashboardScreen(
             DashStorageSummary(space = space, compact = compact)
         }
 
-        // Only shown when a physical SD card or USB drive is actually mounted
-        if (externalDrives.isNotEmpty()) {
-            SectionLabel("External storage")
-            externalDrives.forEach { drive ->
-                ExternalDriveCard(drive = drive) {
-                    onOpenBrowse(null, drive.path)
-                }
-            }
-        }
-
-        // Categories — exact same modern 3-column glass tile design as Quick Tools
+        // Categories — 3-column glass tiles
         SectionLabel("Categories")
         categories.chunked(3).forEach { rowTiles ->
             Row(
@@ -187,6 +180,16 @@ fun DashboardScreen(
         ) {
             quickTools.forEach { tool ->
                 DashActionTile(spec = tool, modifier = Modifier.weight(1f))
+            }
+        }
+
+        // Auto-detected SD Card / External USB Storage (shown directly under Quick tools when connected)
+        if (externalDrives.isNotEmpty()) {
+            SectionLabel("External storage", trailing = externalDrives.size.toString())
+            externalDrives.forEach { drive ->
+                ExternalDriveCard(drive = drive) {
+                    onOpenBrowse(null, drive.path)
+                }
             }
         }
     }
@@ -242,7 +245,12 @@ private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
                     .background(CronosCyan.copy(alpha = 0.18f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Usb, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+                Icon(
+                    imageVector = if (drive.isSdCard) Icons.Rounded.SdStorage else Icons.Rounded.Usb,
+                    contentDescription = null,
+                    tint = CronosCyan,
+                    modifier = Modifier.size(22.dp),
+                )
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -377,20 +385,45 @@ private fun dashStorageRoot(): File = Environment.getExternalStorageDirectory()
 private fun dashHasAllFilesAccess(): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
-/** Detects actually connected removable SD cards and USB drives. Returns empty list when none are attached. */
+/** Auto-detects mounted SD cards and external USB drives (returns empty when none are connected). */
 private fun detectExternalDrives(context: Context): List<ExternalDrive> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return emptyList()
     val sm = context.getSystemService(StorageManager::class.java) ?: return emptyList()
-    return sm.storageVolumes
+    val found = LinkedHashMap<String, ExternalDrive>()
+
+    sm.storageVolumes
         .filter { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }
-        .map { volume ->
-            val label = volume.getDescription(context).takeIf { !it.isNullOrBlank() } ?: "External Storage"
+        .forEach { volume ->
+            val desc = volume.getDescription(context).takeIf { !it.isNullOrBlank() } ?: "External Storage"
             val dirPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 volume.directory?.absolutePath
             } else {
-                null
+                volume.uuid?.let { "/storage/$it" }?.takeIf { File(it).isDirectory }
             }
+            val key = dirPath ?: desc
             val space = dirPath?.let { runCatching { volumeSpace(it) }.getOrNull() }
-            ExternalDrive(label = label, path = dirPath, space = space)
+            val isSd = desc.contains("SD", ignoreCase = true) || desc.contains("Card", ignoreCase = true)
+            found[key] = ExternalDrive(label = desc, path = dirPath, space = space, isSdCard = isSd)
         }
+
+    // Fallback scan for mounted /storage/<UUID> SD cards on devices where StorageVolume.directory is null
+    File("/storage").listFiles()?.forEach { candidate ->
+        val name = candidate.name
+        if (candidate.isDirectory && candidate.canRead() &&
+            name != "emulated" && name != "self" &&
+            !found.containsKey(candidate.absolutePath)
+        ) {
+            val space = runCatching { volumeSpace(candidate.absolutePath) }.getOrNull()
+            if (space != null && space.total > 0L) {
+                found[candidate.absolutePath] = ExternalDrive(
+                    label = "SD Card ($name)",
+                    path = candidate.absolutePath,
+                    space = space,
+                    isSdCard = true,
+                )
+            }
+        }
+    }
+
+    return found.values.toList()
 }
