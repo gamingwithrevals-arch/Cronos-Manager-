@@ -88,12 +88,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -243,7 +246,7 @@ private fun internalRoot(): String = Environment.getExternalStorageDirectory().a
 
 private fun insideRoot(path: String): Boolean {
     val root = internalRoot()
-    return path == root || path.startsWith("$root/")
+    return path == root || path.startsWith("$root/") || path.startsWith("/storage/")
 }
 
 private fun treeIdOf(uri: Uri): String? {
@@ -444,13 +447,13 @@ private fun openFile(
     FileOpener.open(context, item.path).onFailure { onEditText(item) }
 }
 
-private fun copyOne(context: Context, src: String, dest: String): Result<Unit> = runCatching {
+private fun copyOne(context: Context, src: String, dest: String, policy: ConflictPolicy): Result<Unit> = runCatching {
     val destMounted = SafStorage.isSaf(dest)
     if (!SafStorage.isSaf(src)) {
         if (destMounted) {
-            SafTree.copyToTree(context, File(src), Uri.parse(dest)).getOrThrow()
+            SafTree.copyToTree(context, File(src), Uri.parse(dest), policy).getOrThrow()
         } else {
-            FileTransfer.run(TransferKind.Copy, listOf(src), File(dest), ConflictPolicy.KeepBoth) { _ -> }.getOrThrow()
+            FileTransfer.run(TransferKind.Copy, listOf(src), File(dest), policy) { _ -> }.getOrThrow()
         }
     } else {
         val srcUri = Uri.parse(src)
@@ -459,14 +462,14 @@ private fun copyOne(context: Context, src: String, dest: String): Result<Unit> =
         val docId = DocumentsContract.getDocumentId(srcUri)
         if (destMounted) {
             val staging = File(context.cacheDir, "mount-transfer").apply { mkdirs() }
-            val staged = SafTree.copyFromTree(context, tree, docId, info.first, info.second, staging).getOrThrow()
+            val staged = SafTree.copyFromTree(context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace).getOrThrow()
             try {
-                SafTree.copyToTree(context, staged, Uri.parse(dest)).getOrThrow()
+                SafTree.copyToTree(context, staged, Uri.parse(dest), policy).getOrThrow()
             } finally {
                 staged.deleteRecursively()
             }
         } else {
-            SafTree.copyFromTree(context, tree, docId, info.first, info.second, File(dest)).getOrThrow()
+            SafTree.copyFromTree(context, tree, docId, info.first, info.second, File(dest), policy).getOrThrow()
         }
     }
     Unit
@@ -500,10 +503,19 @@ private fun performTransfer(
         return FileTransfer.run(kind, paths, File(dest), policy) { p -> onProgress(p) }
     }
     val title = if (cut) "Moving" else "Copying"
+    val existingNames = if (policy == ConflictPolicy.Skip) {
+        val names = paths.map { displayNameOf(context, it) }
+        if (SafStorage.isSaf(dest)) SafTree.conflicts(context, names, Uri.parse(dest)).toSet()
+        else names.filter { File(dest, it).exists() }.toSet()
+    } else {
+        emptySet()
+    }
     return runCatching {
         paths.forEachIndexed { index, src ->
-            onProgress(TransferProgress(title, displayNameOf(context, src), 0L, 0L, index, paths.size))
-            copyOne(context, src, dest).getOrThrow()
+            val name = displayNameOf(context, src)
+            onProgress(TransferProgress(title, name, 0L, 0L, index, paths.size))
+            if (policy == ConflictPolicy.Skip && name in existingNames) return@forEachIndexed
+            copyOne(context, src, dest, policy).getOrThrow()
             if (cut) deleteAll(context, listOf(src), onProgress).getOrThrow()
         }
         paths.size
@@ -529,6 +541,8 @@ fun FileManagerScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val root = internalRoot()
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     remember(context) { AppPrefs.load(context) }
 
     var granted by remember { mutableStateOf(hasStorageAccess(context)) }
@@ -636,6 +650,11 @@ fun FileManagerScreen(
         request.category?.let { name ->
             Category.entries.firstOrNull { it.name == name }?.let { jump(it) }
         }
+        if (request.focusSearch) {
+            delay(140)
+            runCatching { searchFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
     }
 
     LaunchedEffect(bgCompletedTick) {
@@ -712,9 +731,15 @@ fun FileManagerScreen(
             message = "Those items are already in this folder."
             return
         }
-        val names = if (phoneOnly) FileTransfer.conflicts(paths, File(dest)) else emptyList()
-        if (names.isNotEmpty()) pending = PendingTransfer(paths, cut, dest, names)
-        else runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+        scope.launch {
+            val names = withContext(Dispatchers.IO) {
+                val srcNames = paths.map { displayNameOf(context, it) }
+                if (SafStorage.isSaf(dest)) SafTree.conflicts(context, srcNames, Uri.parse(dest))
+                else srcNames.filter { File(dest, it).exists() }
+            }
+            if (names.isNotEmpty()) pending = PendingTransfer(paths, cut, dest, names)
+            else runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+        }
     }
 
     fun pasteClipboard() {
@@ -869,7 +894,12 @@ fun FileManagerScreen(
         Spacer(Modifier.height(6.dp))
         FilesChipStrip(locationChips)
         Spacer(Modifier.height(6.dp))
-        SearchBar(query = query, onQuery = { query = it }, onClear = { query = "" })
+        SearchBar(
+            query = query,
+            onQuery = { query = it },
+            onClear = { query = "" },
+            focusRequester = searchFocusRequester,
+        )
         Spacer(Modifier.height(6.dp))
         if (granted) {
             PathCard(
@@ -1159,7 +1189,7 @@ fun FileManagerScreen(
                             message = result.fold(
                                 onSuccess = {
                                     val splitNote = if (req.splitBytes > 0L) " (split volumes)" else ""
-                                    "Created $typed$splitNote (${it.entries} entries, ${formatBytes(it.bytes)})."
+                                    "Created $typed$splitNote (${it.entries} entries,${formatBytes(it.bytes)})."
                                 },
                                 onFailure = { it.message ?: "Compression failed." },
                             )
@@ -1591,7 +1621,12 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
 }
 
 @Composable
-private fun SearchBar(query: String, onQuery: (String) -> Unit, onClear: () -> Unit) {
+private fun SearchBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    onClear: () -> Unit,
+    focusRequester: FocusRequester,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1607,7 +1642,7 @@ private fun SearchBar(query: String, onQuery: (String) -> Unit, onClear: () -> U
         BasicTextField(
             value = query,
             onValueChange = onQuery,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).focusRequester(focusRequester),
             singleLine = true,
             maxLines = 1,
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = TextPrimary),
