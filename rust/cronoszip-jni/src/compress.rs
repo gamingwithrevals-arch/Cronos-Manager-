@@ -1,4 +1,4 @@
-//! Builds ZIP, TAR, and TAR.GZ archives from files and folders with compression levels,
+//! Builds ZIP, 7Z, TAR, and TAR.GZ archives from files and folders with compression levels,
 //! optional AES-256 ZIP encryption, and optional multi-volume splitting (.001, .002, ...).
 
 use std::fs::{self, File};
@@ -9,6 +9,7 @@ use anyhow::{bail, Context, Result};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::Deserialize;
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::{AesMode, CompressionMethod};
 
@@ -58,6 +59,7 @@ pub fn compress(cfg: CompressConfig) -> Result<(usize, u64)> {
     let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 9) };
 
     let res = match fmt.as_str() {
+        "7z" => write_7z(&part, &cfg.inputs),
         "tar" => write_tar(&part, &cfg.inputs),
         "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level as u32),
         _ => write_zip(&part, &cfg.inputs, effective_level, cfg.password.as_deref()),
@@ -82,6 +84,55 @@ pub fn compress(cfg: CompressConfig) -> Result<(usize, u64)> {
     }
 
     Ok((count, bytes))
+}
+
+fn write_7z(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
+    let mut writer = ArchiveWriter::create(part)
+        .map_err(|e| anyhow::anyhow!("creating {}: {e}", part.display()))?;
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_7z_path(&mut writer, &path, &name, &mut count, &mut bytes)?;
+    }
+    writer
+        .finish()
+        .map_err(|e| anyhow::anyhow!("finishing 7Z archive: {e}"))?;
+    Ok((count, bytes))
+}
+
+fn add_7z_path(
+    writer: &mut ArchiveWriter<File>,
+    path: &Path,
+    name: &str,
+    count: &mut usize,
+    bytes: &mut u64,
+) -> Result<()> {
+    let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        let entry = ArchiveEntry::from_path(path, name.to_string());
+        writer
+            .push_archive_entry(entry, None::<File>)
+            .map_err(|e| anyhow::anyhow!("adding folder {name}: {e}"))?;
+        *count += 1;
+        for child in sorted_children(path)? {
+            let child_name = file_name_of(&child);
+            add_7z_path(writer, &child, &format!("{name}/{child_name}"), count, bytes)?;
+        }
+    } else if meta.is_file() {
+        let entry = ArchiveEntry::from_path(path, name.to_string());
+        let source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        writer
+            .push_archive_entry(entry, Some(source))
+            .map_err(|e| anyhow::anyhow!("adding {name}: {e}"))?;
+        *bytes += meta.len();
+        *count += 1;
+    }
+    Ok(())
 }
 
 fn write_zip(
