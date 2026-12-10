@@ -3,7 +3,8 @@ resolver = "3"
 members = ["hatchzip-core", "cronoszip-jni"]
 
 [profile.release]
-lto = "thin"
+opt-level = 3
+lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
