@@ -5,7 +5,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
 
-/** What a transfer is doing right now, shown in the progress box. */
 data class TransferProgress(
     val title: String,
     val current: String,
@@ -17,11 +16,10 @@ data class TransferProgress(
 
 enum class TransferKind { Copy, Move, Delete }
 
-/** What to do when the destination already has an item with the same name. */
 enum class ConflictPolicy { Merge, Replace, Skip, KeepBoth }
 
 /**
- * Copy, move and delete for real file paths, with byte progress, cancel and conflict handling.
+ * Copy, move and delete for real file paths, with byte progress, cancel and safe conflict handling.
  * Moves try a fast rename first, so moving inside one storage volume is instant.
  */
 object FileTransfer {
@@ -41,7 +39,6 @@ object FileTransfer {
     fun conflicts(paths: List<String>, destDir: File): List<String> =
         paths.map { File(it).name }.filter { File(destDir, it).exists() }
 
-    /** Same as the full version, keeping both copies when names clash. */
     fun run(
         kind: TransferKind,
         paths: List<String>,
@@ -102,7 +99,6 @@ object FileTransfer {
         tally.items
     }
 
-    /** Puts [src] inside [dest] according to the conflict [policy]. */
     private fun place(
         src: File,
         dest: File,
@@ -122,7 +118,13 @@ object FileTransfer {
                     deleteTree(existing, countBytes = false, tally = tally, step = step)
                     target = existing
                 }
-                ConflictPolicy.Merge -> target = existing
+                ConflictPolicy.Merge -> {
+                    // If one is a folder and the other is a file, replace cleanly so copyTree never crashes
+                    if (src.isDirectory != existing.isDirectory) {
+                        deleteTree(existing, countBytes = false, tally = tally, step = step)
+                    }
+                    target = existing
+                }
                 ConflictPolicy.KeepBoth -> target = uniqueTarget(dest, src.name)
             }
         }
@@ -142,9 +144,11 @@ object FileTransfer {
         checkCancel()
         if (Files.isSymbolicLink(src.toPath())) return
         if (src.isDirectory) {
+            if (dst.isFile) dst.delete()
             dst.mkdirs()
             src.listFiles()?.forEach { copyTree(it, File(dst, it.name), tally, step) }
         } else if (src.isFile) {
+            if (dst.isDirectory) dst.deleteRecursively()
             val buffer = ByteArray(256 * 1024)
             FileInputStream(src).use { input ->
                 FileOutputStream(dst).use { output ->
@@ -172,7 +176,6 @@ object FileTransfer {
         step()
     }
 
-    /** Total bytes under [f], without following symbolic links. */
     fun sizeOf(f: File): Long {
         if (Files.isSymbolicLink(f.toPath())) return 0L
         if (f.isFile) return f.length()
