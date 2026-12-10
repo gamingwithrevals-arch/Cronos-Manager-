@@ -10,9 +10,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.ConflictPolicy
+import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
-import com.cronoszip.app.ui.components.SolidDialogCard
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
@@ -27,7 +27,7 @@ fun ConflictDialog(
     val shown = names.take(3).joinToString(", ") +
         if (names.size > 3) " and ${names.size - 3} more" else ""
     Dialog(onDismissRequest = onCancel) {
-        SolidDialogCard(glow = Warning) {
+        GlassModalCard(glow = Warning) {
             Text("Already exists", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(6.dp))
             Text(
