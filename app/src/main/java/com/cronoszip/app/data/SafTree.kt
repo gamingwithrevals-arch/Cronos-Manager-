@@ -6,6 +6,8 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import com.cronoszip.app.util.FileOpener
 import com.cronoszip.app.util.isArchive
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -15,10 +17,10 @@ import java.nio.file.Files
 
 /**
  * File operations on SAF-mounted storage (App Storage, SD cards, USB drives) with full
- * Merge / Replace / Skip / KeepBoth conflict support.
+ * Merge / Replace / Skip / KeepBoth conflict support and space-saving file-by-file moves.
  */
 object SafTree {
-    private const val BUFFER_SIZE = 256 * 1024
+    private const val BUFFER_SIZE = 1024 * 1024
     private const val READ_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
     private const val WRITE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
@@ -118,53 +120,76 @@ object SafTree {
         }
     }
 
-    /** Copies a local file or folder into [parentDocUri], honoring Merge / Replace / Skip / KeepBoth. */
+    /**
+     * Copies (or moves file-by-file when [move] is true) a local file or folder into [parentDocUri],
+     * freeing internal storage space after each file instead of waiting for the whole folder.
+     */
     fun copyToTree(
         context: Context,
         source: File,
         parentDocUri: Uri,
         policy: ConflictPolicy = ConflictPolicy.KeepBoth,
+        move: Boolean = false,
         onBytes: (Long) -> Unit = {},
     ): Result<Uri> = runCatching {
-        if (Files.isSymbolicLink(source.toPath())) return@runCatching parentDocUri
+        copyToTreeInternal(context, source, parentDocUri, policy, move, checkConflicts = true, onBytes = onBytes)
+    }
 
-        val existing = existingChildrenMap(context, parentDocUri)[source.name]
+    private fun copyToTreeInternal(
+        context: Context,
+        source: File,
+        parentDocUri: Uri,
+        policy: ConflictPolicy,
+        move: Boolean,
+        checkConflicts: Boolean,
+        onBytes: (Long) -> Unit,
+    ): Uri {
+        if (Files.isSymbolicLink(source.toPath())) return parentDocUri
+
+        val existing = if (checkConflicts) existingChildrenMap(context, parentDocUri)[source.name] else null
         if (existing != null) {
             val existingUri = Uri.parse(existing.path)
             when (policy) {
-                ConflictPolicy.Skip -> return@runCatching existingUri
+                ConflictPolicy.Skip -> return existingUri
                 ConflictPolicy.Replace -> delete(context, existingUri).getOrThrow()
                 ConflictPolicy.Merge -> {
                     if (source.isDirectory && existing.directory) {
                         source.listFiles().orEmpty().forEach { child ->
-                            copyToTree(context, child, existingUri, policy, onBytes).getOrThrow()
+                            copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, onBytes = onBytes)
                         }
-                        return@runCatching existingUri
+                        if (move && source.listFiles().isNullOrEmpty()) source.delete()
+                        return existingUri
                     } else if (!source.isDirectory && !existing.directory) {
                         writeLocalToDoc(context, source, existingUri, onBytes)
-                        return@runCatching existingUri
+                        if (move) source.delete()
+                        return existingUri
                     } else {
                         delete(context, existingUri).getOrThrow()
                     }
                 }
-                ConflictPolicy.KeepBoth -> Unit // fall through; SAF provider auto-renames on createDocument
+                ConflictPolicy.KeepBoth -> Unit // SAF provider auto-renames on createDocument
             }
         }
 
-        if (source.isDirectory) {
+        return if (source.isDirectory) {
             val folder = createFolder(context, parentDocUri, source.name).getOrThrow()
             source.listFiles().orEmpty().forEach { child ->
-                copyToTree(context, child, folder, policy, onBytes).getOrThrow()
+                copyToTreeInternal(context, child, folder, policy, move, checkConflicts = false, onBytes = onBytes)
             }
+            if (move && source.listFiles().isNullOrEmpty()) source.delete()
             folder
         } else {
             val target = createFile(context, parentDocUri, source.name).getOrThrow()
             writeLocalToDoc(context, source, target, onBytes)
+            if (move) source.delete()
             target
         }
     }
 
-    /** Copies one item from a mounted SAF tree into [destDir] on internal storage, honoring [policy]. */
+    /**
+     * Copies (or moves file-by-file when [move] is true) one item from a mounted SAF tree into
+     * [destDir] on internal storage using atomic .cronos-part writes.
+     */
     fun copyFromTree(
         context: Context,
         treeUri: Uri,
@@ -173,6 +198,7 @@ object SafTree {
         isDirectory: Boolean,
         destDir: File,
         policy: ConflictPolicy = ConflictPolicy.KeepBoth,
+        move: Boolean = false,
         onBytes: (Long) -> Unit = {},
     ): Result<File> = runCatching {
         requireName(name)
@@ -194,6 +220,7 @@ object SafTree {
             }
         }
 
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         if (isDirectory) {
             if (!target.isDirectory && !target.mkdirs()) {
                 throw IllegalStateException("Could not create ${target.name} on the phone.")
@@ -201,23 +228,42 @@ object SafTree {
             val children = list(context, treeUri, docId).getOrThrow()
             for (child in children) {
                 val childId = child.documentId ?: continue
-                copyFromTree(context, treeUri, childId, child.name, child.directory, target, policy, onBytes).getOrThrow()
+                copyFromTree(context, treeUri, childId, child.name, child.directory, target, policy, move, onBytes).getOrThrow()
+            }
+            if (move && list(context, treeUri, docId).getOrNull().isNullOrEmpty()) {
+                runCatching { delete(context, docUri) }
             }
         } else {
-            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val part = File(target.parentFile, "${target.name}.cronos-part")
             val buffer = ByteArray(BUFFER_SIZE)
-            openInput(context, docUri).getOrThrow().use { input ->
-                FileOutputStream(target).use { output -> pump(input, output, buffer, onBytes) }
+            try {
+                openInput(context, docUri).getOrThrow().use { rawIn ->
+                    BufferedInputStream(rawIn, BUFFER_SIZE).use { input ->
+                        BufferedOutputStream(FileOutputStream(part), BUFFER_SIZE).use { output ->
+                            pump(input, output, buffer, onBytes)
+                        }
+                    }
+                }
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    throw IllegalStateException("Could not finalize ${target.name}.")
+                }
+            } catch (e: Exception) {
+                part.delete()
+                throw e
             }
+            if (move) delete(context, docUri).getOrThrow()
         }
         target
     }
 
     private fun writeLocalToDoc(context: Context, source: File, targetUri: Uri, onBytes: (Long) -> Unit) {
         val buffer = ByteArray(BUFFER_SIZE)
-        FileInputStream(source).use { input ->
-            openOutput(context, targetUri).getOrThrow().use { output ->
-                pump(input, output, buffer, onBytes)
+        BufferedInputStream(FileInputStream(source), BUFFER_SIZE).use { input ->
+            openOutput(context, targetUri).getOrThrow().use { rawOut ->
+                BufferedOutputStream(rawOut, BUFFER_SIZE).use { output ->
+                    pump(input, output, buffer, onBytes)
+                }
             }
         }
     }
@@ -253,6 +299,7 @@ object SafTree {
             output.write(buffer, 0, n)
             onBytes(n.toLong())
         }
+        output.flush()
     }
 
     private fun requireName(name: String) {
