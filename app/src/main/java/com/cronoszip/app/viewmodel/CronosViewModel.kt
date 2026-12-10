@@ -268,6 +268,10 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         performCheck(config, navigate = false, full = false)
     }
 
+    fun updateReplaceMode(mode: String) {
+        options = options.copy(replaceMode = mode)
+    }
+
     fun applyOutputFolder(path: String) {
         val check = currentCheck ?: return
         val config = CheckConfig(
@@ -303,7 +307,6 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         beginExtraction(config)
         _effects.tryEmit(UiEffect.ExtractionStarted)
     }
-
     private fun beginExtraction(config: ExtractConfig) {
         val check = currentCheck
         lastSampleDone = 0L
