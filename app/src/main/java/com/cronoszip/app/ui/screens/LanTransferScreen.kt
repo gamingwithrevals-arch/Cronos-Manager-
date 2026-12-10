@@ -1,10 +1,24 @@
 package com.cronoszip.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,12 +29,27 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -35,26 +64,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.data.FileClipboard
 import com.cronoszip.app.lan.FtpRemote
+import com.cronoszip.app.lan.LanProgress
 import com.cronoszip.app.lan.LanServerService
 import com.cronoszip.app.lan.LanShare
 import com.cronoszip.app.lan.LanTransfer
 import com.cronoszip.app.lan.RemoteEntry
 import com.cronoszip.app.lan.remoteParent
 import com.cronoszip.app.ui.components.GlassCard
+import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.components.bounceClick
+import com.cronoszip.app.ui.components.cronosDockEnter
+import com.cronoszip.app.ui.components.cronosDockExit
 import com.cronoszip.app.ui.theme.CronosBlue
+import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
+import com.cronoszip.app.ui.theme.GlassWhite
+import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.util.formatBytes
@@ -68,14 +110,18 @@ import kotlinx.coroutines.withContext
 
 private enum class LanTab { Share, Connect }
 
+private const val LAN_PREFS = "cronoszip.lan"
+private const val KEY_LAST_HOST = "last_host"
+private const val KEY_LAST_PORT = "last_port"
+
 @Composable
 fun LanTransferScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val status by LanShare.status.collectAsState()
+    val prefs = remember(context) { context.getSharedPreferences(LAN_PREFS, Context.MODE_PRIVATE) }
 
-    // All files access is re-checked each time the screen comes back to the foreground.
     val lifecycleOwner = LocalLifecycleOwner.current
     var storageOk by remember { mutableStateOf(hasStorageAccess(context)) }
     DisposableEffect(lifecycleOwner) {
@@ -89,42 +135,56 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var tab by remember { mutableStateOf(LanTab.Share) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    var noteIsError by remember { mutableStateOf(false) }
+    var copiedAddress by remember { mutableStateOf<String?>(null) }
+    var liveProgress by remember { mutableStateOf<LanProgress?>(null) }
 
-    var host by remember { mutableStateOf("") }
-    var portText by remember { mutableStateOf(LanShare.DEFAULT_PORT.toString()) }
+    var host by remember { mutableStateOf(prefs.getString(KEY_LAST_HOST, "").orEmpty()) }
+    var portText by remember {
+        mutableStateOf(prefs.getString(KEY_LAST_PORT, LanShare.DEFAULT_PORT.toString()).orEmpty())
+    }
 
     var remote by remember { mutableStateOf<FtpRemote?>(null) }
     var remotePath by remember { mutableStateOf("/") }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Keep the screen on only while a transfer runs, then let it sleep again.
     DisposableEffect(busy) {
         view.keepScreenOn = busy
         onDispose { view.keepScreenOn = false }
     }
 
-    // Closing the screen disconnects, but sharing keeps running in the service.
     DisposableEffect(Unit) {
         onDispose {
             remote?.let { open -> Thread { open.close() }.start() }
         }
     }
 
-    // Progress comes from background threads, so it is posted back to the main thread.
-    fun post(message: String) {
-        Handler(Looper.getMainLooper()).post { note = message }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    fun postNote(message: String, error: Boolean = false) {
+        mainHandler.post {
+            note = message
+            noteIsError = error
+        }
+    }
+
+    fun postProgress(progress: LanProgress?) {
+        mainHandler.post { liveProgress = progress }
     }
 
     fun runTask(work: suspend () -> Unit) {
         busy = true
         note = null
+        noteIsError = false
         scope.launch {
             try {
                 work()
             } catch (e: Exception) {
                 note = e.message ?: "Something went wrong."
+                noteIsError = true
             } finally {
+                liveProgress = null
                 busy = false
             }
         }
@@ -139,10 +199,13 @@ fun LanTransferScreen(onBack: () -> Unit) {
     }
 
     fun connectNow() = runTask {
-        val port = portText.trim().toIntOrNull() ?: throw IOException("The port must be a number.")
+        val cleanHost = host.trim().removePrefix("ftp://").substringBefore(":")
+        val port = portText.trim().toIntOrNull() ?: throw IOException("Port must be a number.")
         val connected = withContext(Dispatchers.IO) {
-            FtpRemote(host.trim(), port).also { it.connect() }
+            FtpRemote(cleanHost, port).also { it.connect() }
         }
+        prefs.edit().putString(KEY_LAST_HOST, cleanHost).putString(KEY_LAST_PORT, port.toString()).apply()
+        host = cleanHost
         remote?.let { old -> Thread { old.close() }.start() }
         remote = connected
         val start = withContext(Dispatchers.IO) { connected.currentDirectory() }
@@ -150,10 +213,12 @@ fun LanTransferScreen(onBack: () -> Unit) {
     }
 
     fun disconnect() {
+        LanTransfer.cancel()
         remote?.let { old -> Thread { old.close() }.start() }
         remote = null
         entries = emptyList()
         selected = emptySet()
+        liveProgress = null
         note = null
     }
 
@@ -169,13 +234,14 @@ fun LanTransferScreen(onBack: () -> Unit) {
         val open = remote ?: return@runTask
         val chosen = entries.filter { it.path in selected }
         if (chosen.isEmpty()) {
-            note = "Select one or more items first."
+            postNote("Select one or more items first.", error = true)
             return@runTask
         }
         val count = withContext(Dispatchers.IO) {
-            LanTransfer.receive(open, chosen, move) { message -> post(message) }
+            LanTransfer.receive(open, chosen, move) { p -> postProgress(p) }
         }
-        post("${if (move) "Moved" else "Copied"} $count item(s) to ${LanTransfer.inbox().path}")
+        postProgress(null)
+        postNote("${if (move) "Moved" else "Saved"} $count item(s) to Download/CronosManager")
         loadFolder(remotePath)
     }
 
@@ -183,17 +249,18 @@ fun LanTransferScreen(onBack: () -> Unit) {
         val open = remote ?: return@runTask
         val source = FileClipboard.path
         if (source == null) {
-            note = "Nothing is copied on this phone yet."
+            postNote("Copy or cut a file in Files first, then tap Send clipboard here.", error = true)
             return@runTask
         }
         val cut = FileClipboard.cut
         val localFile = File(source)
         val folder = remotePath
         withContext(Dispatchers.IO) {
-            LanTransfer.send(open, localFile, folder, cut) { message -> post(message) }
+            LanTransfer.send(open, localFile, folder, cut) { p -> postProgress(p) }
         }
         if (cut) FileClipboard.clear()
-        post("Sent ${localFile.name} to $folder on the other phone")
+        postProgress(null)
+        postNote("Sent ${localFile.name} to $folder")
         loadFolder(folder)
     }
 
@@ -202,109 +269,207 @@ fun LanTransferScreen(onBack: () -> Unit) {
             .fillMaxSize()
             .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         ScreenHeader(
-            title = "LAN transfer",
-            subtitle = "Copy or move files between two phones on the same Wi-Fi or hotspot",
+            title = "Quick Share (LAN)",
+            subtitle = "High-speed Wi-Fi & hotspot file transfer",
             onBack = onBack,
         )
 
         if (!storageOk) {
-            GlassCard(modifier = Modifier.fillMaxWidth(), glow = Danger) {
-                Text(
-                    text = "All files access is off. Without it, other phones only see folders, not files.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                )
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = Danger, contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Shield, null, tint = Danger, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = "All files access is off. Turn it on so other devices can see your files.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton(
-                    text = "Turn on All files access",
+                    text = "Allow all files access",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { requestAllFilesAccess(context) },
                 )
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            if (tab == LanTab.Share) {
-                PrimaryButton(text = "Share this phone", modifier = Modifier.weight(1f), onClick = { tab = LanTab.Share })
-                SecondaryButton(text = "Connect to phone", modifier = Modifier.weight(1f), onClick = { tab = LanTab.Connect })
-            } else {
-                SecondaryButton(text = "Share this phone", modifier = Modifier.weight(1f), onClick = { tab = LanTab.Share })
-                PrimaryButton(text = "Connect to phone", modifier = Modifier.weight(1f), onClick = { tab = LanTab.Connect })
+        // Segmented Frosted-Glass Mode Switcher
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(GlassWhite.copy(alpha = 0.06f))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ModePill(
+                label = "Share this device",
+                selected = tab == LanTab.Share,
+                modifier = Modifier.weight(1f),
+                onClick = { tab = LanTab.Share },
+            )
+            ModePill(
+                label = "Connect to device",
+                selected = tab == LanTab.Connect,
+                modifier = Modifier.weight(1f),
+                onClick = { tab = LanTab.Connect },
+            )
+        }
+
+        // Live Transfer Progress HUD
+        var lastProgress by remember { mutableStateOf<LanProgress?>(null) }
+        if (liveProgress != null) lastProgress = liveProgress
+        AnimatedVisibility(
+            visible = liveProgress != null,
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            lastProgress?.let { p ->
+                LanProgressCard(progress = p, onCancel = { LanTransfer.cancel() })
+            }
+        }
+
+        note?.let { msg ->
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                glow = if (noteIsError) Danger else Success,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (noteIsError) Danger else CronosCyan,
+                )
             }
         }
 
         if (tab == LanTab.Share) {
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = if (status.running) "Sharing is on" else "Sharing is off",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(8.dp))
-                if (status.running) {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                glow = if (status.running) CronosCyan else CronosBlue,
+                contentPadding = PaddingValues(20.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    ShareRadarOrb(active = status.running)
+                    Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "On the other phone, enter one of these addresses. No password is needed.",
+                        text = if (status.running) "Visible on local network" else "Ready to share",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if (status.running) {
+                            "Connect from another Cronos phone, MiXplorer, or PC — no password needed."
+                        } else {
+                            "Join the same 5GHz Wi-Fi or hotspot, then tap Start to share at full speed."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                     )
-                    status.addresses.forEach { address ->
-                        Text(
-                            text = "$address  port ${status.port}",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = TextPrimary,
-                        )
-                    }
+                }
+
+                if (status.running) {
+                    Spacer(Modifier.height(16.dp))
                     if (status.addresses.isEmpty()) {
                         Text(
-                            text = "No network address found. Turn on Wi-Fi or your hotspot.",
+                            text = "No Wi-Fi or hotspot IP found. Turn on Wi-Fi or Mobile Hotspot.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Danger,
                         )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            status.addresses.forEach { ip ->
+                                val url = "ftp://$ip:${status.port}"
+                                val isCopied = copiedAddress == url
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(GlassWhite.copy(alpha = 0.08f))
+                                        .border(1.dp, CronosCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                        .bounceClick(pressedScale = 0.97f) {
+                                            copyToClipboard(context, url)
+                                            copiedAddress = url
+                                            postNote("Copied $url")
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "$ip:${status.port}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = url,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CronosCyan,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy address",
+                                        tint = if (isCopied) Success else TextPrimary,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     SecondaryButton(
                         text = "Stop sharing",
                         modifier = Modifier.fillMaxWidth(),
                         onClick = { LanServerService.stop(context) },
                     )
                 } else {
-                    Text(
-                        text = "On Phone A, turn on the hotspot (or join the same Wi-Fi) and tap Start sharing. " +
-                            "On Phone B, open Connect to phone and enter the address shown here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(18.dp))
                     PrimaryButton(
-                        text = "Start sharing",
+                        text = "Start Quick Share",
                         modifier = Modifier.fillMaxWidth(),
                         enabled = storageOk,
                         onClick = { LanServerService.start(context) },
                     )
                 }
-                status.error?.let { message ->
+
+                status.error?.let { err ->
                     Spacer(Modifier.height(10.dp))
-                    Text(text = message, style = MaterialTheme.typography.bodySmall, color = Danger)
+                    Text(text = err, style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
             }
-            Text(
-                text = "Anyone on this network who knows the address can read and change files on this phone. " +
-                    "Only share on networks you trust.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
         }
 
         if (tab == LanTab.Connect) {
             val open = remote
             if (open == null) {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("Connect to another phone", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    Spacer(Modifier.height(10.dp))
+                GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
+                    Text(
+                        text = "Pair with another device",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Enter the IP shown on the sharing device (works with Cronos or MiXplorer FTP).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    Spacer(Modifier.height(14.dp))
                     OutlinedTextField(
                         value = host,
                         onValueChange = { host = it },
@@ -315,7 +480,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = portText,
                         onValueChange = { portText = it },
@@ -325,96 +490,269 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
                     PrimaryButton(
-                        text = if (busy) "Connecting…" else "Connect",
+                        text = if (busy) "Pairing…" else "Connect",
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy && host.isNotBlank(),
                         onClick = { connectNow() },
                     )
                 }
             } else {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(Success),
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Connected", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                            Text(remotePath, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text(
+                                text = host,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = remotePath,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CronosCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        SecondaryButton(text = "Disconnect", onClick = { disconnect() })
+                        GlassChip("Disconnect", onClick = { disconnect() })
                     }
+
                     Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        SecondaryButton(
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassChip(
                             text = "Up",
-                            modifier = Modifier.weight(1f),
-                            enabled = !busy && remotePath != "/",
-                            onClick = { runTask { loadFolder(remoteParent(remotePath)) } },
+                            selected = remotePath != "/",
+                            onClick = { if (!busy && remotePath != "/") runTask { loadFolder(remoteParent(remotePath)) } },
                         )
-                        SecondaryButton(
+                        GlassChip(
                             text = "Refresh",
-                            modifier = Modifier.weight(1f),
-                            enabled = !busy,
-                            onClick = { runTask { loadFolder(remotePath) } },
+                            onClick = { if (!busy) runTask { loadFolder(remotePath) } },
                         )
+                        if (entries.isNotEmpty()) {
+                            GlassChip(
+                                text = if (selected.size == entries.size) "Clear" else "Select all",
+                                selected = selected.isNotEmpty(),
+                                onClick = {
+                                    selected = if (selected.size == entries.size) emptySet()
+                                    else entries.map { it.path }.toSet()
+                                },
+                            )
+                        }
                     }
+
                     Spacer(Modifier.height(10.dp))
                     if (entries.isEmpty()) {
-                        Text("This folder is empty.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    }
-                    entries.forEach { entry ->
-                        EntryRow(
-                            entry = entry,
-                            selected = entry.path in selected,
-                            onToggle = { toggle(entry) },
-                            onOpen = { openEntry(entry) },
+                        Text(
+                            text = "This folder is empty.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(vertical = 12.dp),
                         )
+                    } else {
+                        entries.forEach { entry ->
+                            RemoteEntryRow(
+                                entry = entry,
+                                selected = entry.path in selected,
+                                onToggle = { toggle(entry) },
+                                onOpen = { openEntry(entry) },
+                            )
+                        }
                     }
+
                     Spacer(Modifier.height(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         PrimaryButton(
-                            text = "Copy to phone",
+                            text = if (selected.isEmpty()) "Receive" else "Receive (${selected.size})",
                             modifier = Modifier.weight(1f),
                             enabled = !busy && selected.isNotEmpty(),
+                            icon = Icons.Rounded.Download,
                             onClick = { copyToPhone(move = false) },
                         )
                         SecondaryButton(
-                            text = "Move to phone",
+                            text = "Move here",
                             modifier = Modifier.weight(1f),
                             enabled = !busy && selected.isNotEmpty(),
                             onClick = { copyToPhone(move = true) },
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    PrimaryButton(
-                        text = "Paste here",
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && FileClipboard.path != null,
-                        onClick = { pasteHere() },
-                    )
-                    Text(
-                        text = "Paste here sends what you copied or cut in the file manager to this folder.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
+                    if (FileClipboard.path != null) {
+                        Spacer(Modifier.height(10.dp))
+                        PrimaryButton(
+                            text = "Send copied item here",
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            icon = Icons.Rounded.Upload,
+                            onClick = { pasteHere() },
+                        )
+                    }
                 }
             }
-        }
-
-        if (busy) {
-            Text(
-                text = "Working… the screen stays on until this finishes.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-        }
-        note?.let { message ->
-            Text(message, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
     }
 }
 
 @Composable
-private fun EntryRow(
+private fun ModePill(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+                else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
+            )
+            .bounceClick(pressedScale = 0.96f, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) Color.White else TextSecondary,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ShareRadarOrb(active: Boolean) {
+    val transition = rememberInfiniteTransition(label = "radar")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "radarPulse",
+    )
+
+    Box(modifier = Modifier.size(112.dp), contentAlignment = Alignment.Center) {
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .size(104.dp)
+                    .graphicsLayer {
+                        val s = 0.65f + (pulse * 0.45f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - pulse) * 0.55f
+                    }
+                    .clip(CircleShape)
+                    .border(2.dp, CronosCyan, CircleShape),
+            )
+            val second = (pulse + 0.5f) % 1f
+            Box(
+                modifier = Modifier
+                    .size(104.dp)
+                    .graphicsLayer {
+                        val s = 0.65f + (second * 0.45f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - second) * 0.55f
+                    }
+                    .clip(CircleShape)
+                    .border(2.dp, CronosBlue, CircleShape),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(68.dp)
+                .clip(CircleShape)
+                .background(
+                    if (active) Brush.linearGradient(listOf(CronosBlue, CronosCyan))
+                    else Brush.linearGradient(listOf(GlassWhite.copy(alpha = 0.12f), GlassWhite.copy(alpha = 0.06f))),
+                )
+                .border(1.dp, if (active) CronosCyan else Color.White.copy(alpha = 0.16f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Wifi,
+                contentDescription = null,
+                tint = if (active) Color.White else TextSecondary,
+                modifier = Modifier.size(30.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
+    val percent = (progress.fraction * 100f).toInt()
+    val speedText = if (progress.speedBytesPerSec > 1024.0) "${formatBytes(progress.speedBytesPerSec.toLong())}/s" else "…"
+    val etaText = if (progress.etaSeconds > 0L) " · ${formatEta(progress.etaSeconds)} left" else ""
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        glow = CronosCyan,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "${progress.title} · $speedText",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = progress.currentFile,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "$percent%",
+                style = MaterialTheme.typography.titleSmall,
+                color = CronosCyan,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(
+            progress = { progress.fraction },
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
+            color = CronosCyan,
+            trackColor = Color.White.copy(alpha = 0.08f),
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "${formatBytes(progress.doneBytes)} / ${formatBytes(progress.totalBytes)}$etaText",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "Cancel",
+                style = MaterialTheme.typography.labelMedium,
+                color = Danger,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clickable(onClick = onCancel).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemoteEntryRow(
     entry: RemoteEntry,
     selected: Boolean,
     onToggle: () -> Unit,
@@ -423,35 +761,69 @@ private fun EntryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (selected) CronosBlue.copy(alpha = 0.16f) else Color.Transparent)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = if (selected) "✓" else "○",
-            style = MaterialTheme.typography.titleMedium,
-            color = if (selected) CronosBlue else TextSecondary,
-            modifier = Modifier
-                .clickable(onClick = onToggle)
-                .padding(end = 10.dp),
-        )
-        if (entry.directory) {
+        IconButton(onClick = onToggle, modifier = Modifier.size(30.dp)) {
             Icon(
-                imageVector = Icons.Rounded.Folder,
-                contentDescription = null,
-                tint = CronosBlue,
+                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = "Select",
+                tint = if (selected) CronosCyan else TextSecondary,
                 modifier = Modifier.size(20.dp),
             )
-            Spacer(Modifier.width(10.dp))
         }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background((if (entry.directory) CronosBlue else CronosCyan).copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (entry.directory) Icons.Rounded.Folder else Icons.Rounded.Description,
+                contentDescription = null,
+                tint = if (entry.directory) CronosBlue else CronosCyan,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(entry.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(
+                text = entry.name,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 text = if (entry.directory) "Folder" else formatBytes(entry.size),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
             )
         }
+        if (entry.directory) {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = TextSecondary.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("Cronos LAN Share", text))
+}
+
+private fun formatEta(seconds: Long): String {
+    val m = seconds / 60
+    val s = seconds % 60
+    return if (m > 0) "${m}m ${s}s" else "${s}s"
 }
