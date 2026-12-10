@@ -5,6 +5,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -91,6 +95,9 @@ import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SectionLabel
 import com.cronoszip.app.ui.components.VolumeSpace
+import com.cronoszip.app.ui.components.bounceClick
+import com.cronoszip.app.ui.components.cronosOverlayEnter
+import com.cronoszip.app.ui.components.cronosOverlayExit
 import com.cronoszip.app.ui.components.volumeSpace
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -177,15 +184,13 @@ fun DashboardScreen(
             DashHeader(onSearch = { showSearch = true })
             if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
 
-            // Internal Storage Card
             GlassCard(
-                modifier = Modifier.fillMaxWidth().clickable { onOpenBrowse(null, rootPath) },
+                modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { onOpenBrowse(null, rootPath) },
                 contentPadding = PaddingValues(if (compact) 14.dp else 18.dp),
             ) {
                 DashStorageSummary(space = space, compact = compact)
             }
 
-            // Categories — 3-column glass tiles
             SectionLabel("Categories")
             categories.chunked(3).forEach { rowTiles ->
                 Row(
@@ -199,7 +204,6 @@ fun DashboardScreen(
                 }
             }
 
-            // Quick Tools
             SectionLabel("Quick tools")
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -210,7 +214,6 @@ fun DashboardScreen(
                 }
             }
 
-            // Auto-detected SD Card / External USB Storage
             if (externalDrives.isNotEmpty()) {
                 SectionLabel("External storage", trailing = externalDrives.size.toString())
                 externalDrives.forEach { drive ->
@@ -221,7 +224,11 @@ fun DashboardScreen(
             }
         }
 
-        if (showSearch) {
+        AnimatedVisibility(
+            visible = showSearch,
+            enter = cronosOverlayEnter(),
+            exit = cronosOverlayExit(),
+        ) {
             DashboardSearchOverlay(
                 rootPath = rootPath,
                 onDismiss = { showSearch = false },
@@ -261,7 +268,7 @@ private fun DashboardSearchOverlay(
     BackHandler(enabled = true) { onDismiss() }
 
     LaunchedEffect(Unit) {
-        delay(60)
+        delay(80)
         runCatching { focusRequester.requestFocus() }
         keyboardController?.show()
     }
@@ -414,7 +421,7 @@ private fun DashActionTile(
     modifier: Modifier,
 ) {
     GlassCard(
-        modifier = modifier.clickable(onClick = spec.onClick),
+        modifier = modifier.bounceClick(pressedScale = 0.94f, onClick = spec.onClick),
         shape = RoundedCornerShape(20.dp),
         glow = spec.color,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
@@ -445,7 +452,7 @@ private fun DashActionTile(
 @Composable
 private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
     GlassCard(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.97f, onClick = onClick),
         shape = RoundedCornerShape(20.dp),
         glow = CronosCyan,
         contentPadding = PaddingValues(14.dp),
@@ -503,7 +510,7 @@ private fun DashHeader(onSearch: () -> Unit) {
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.08f))
                 .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                .clickable(onClick = onSearch),
+                .bounceClick(pressedScale = 0.90f, onClick = onSearch),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Rounded.Search, "Search files", tint = TextPrimary, modifier = Modifier.size(21.dp))
@@ -533,18 +540,25 @@ private fun DashStorageSummary(space: VolumeSpace?, compact: Boolean) {
 
 @Composable
 private fun DashUsageRing(fraction: Float) {
-    val percent = (fraction * 100).roundToInt()
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "storageRing",
+    )
+    val percent = (animatedFraction * 100).roundToInt()
     Box(Modifier.size(104.dp), Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val strokePx = 11.dp.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(size.width - strokePx, size.height - strokePx)
             drawArc(Color.White.copy(alpha = 0.10f), -90f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(strokePx, cap = StrokeCap.Round))
-            if (fraction > 0f) {
+            if (animatedFraction > 0f) {
                 drawArc(
                     Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)),
                     -90f,
-                    360f * fraction,
+                    360f * animatedFraction,
                     false,
                     Offset(inset, inset),
                     arcSize,
@@ -561,10 +575,17 @@ private fun DashUsageRing(fraction: Float) {
 
 @Composable
 private fun DashUsageBar(fraction: Float) {
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "storageBar",
+    )
     Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f))) {
         Box(
             Modifier
-                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .fillMaxWidth(animatedFraction)
                 .height(8.dp)
                 .clip(RoundedCornerShape(50))
                 .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
