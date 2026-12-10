@@ -6,6 +6,13 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -121,6 +128,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val activeTransfer by LiveTaskStore.transfer.collectAsState()
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
+    val animateNav = viewModel.settings.animations
 
     var wasRunning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -146,7 +154,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
     KeepScreenOn(active = extraction.running)
 
-    // Route incoming "Open With" external archives straight to ArchiveViewerScreen
     LaunchedEffect(pendingExternalArchive) {
         val archivePath = pendingExternalArchive ?: return@LaunchedEffect
         ExternalArchiveBridge.consume()
@@ -207,11 +214,31 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         when {
             AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
             AppPrefs.amoled -> Box(Modifier.fillMaxSize().background(Color.Black))
-            else -> LiquidBackground(animate = viewModel.settings.animations)
+            else -> LiquidBackground(animate = animateNav)
         }
 
         Column(Modifier.fillMaxSize()) {
-            NavHost(navController = nav, startDestination = Routes.Home, modifier = Modifier.weight(1f)) {
+            NavHost(
+                navController = nav,
+                startDestination = Routes.Home,
+                modifier = Modifier.weight(1f),
+                enterTransition = {
+                    if (animateNav) fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 14 }
+                    else EnterTransition.None
+                },
+                exitTransition = {
+                    if (animateNav) fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -it / 20 }
+                    else ExitTransition.None
+                },
+                popEnterTransition = {
+                    if (animateNav) fadeIn(tween(180)) + slideInHorizontally(tween(220)) { -it / 14 }
+                    else EnterTransition.None
+                },
+                popExitTransition = {
+                    if (animateNav) fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { it / 14 }
+                    else ExitTransition.None
+                },
+            ) {
                 composable(Routes.Home) {
                     DashboardScreen(
                         onOpenBrowse = { category, folder ->
@@ -221,13 +248,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                                 launchSingleTop = true
                             }
                         },
-                        onOpenSearch = {
-                            BrowseRequests.pending = BrowseRequest(focusSearch = true)
-                            nav.navigate(Routes.Files) {
-                                popUpTo(Routes.Home) { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
+                        onOpenSearch = {},
                         onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
                         onOpenBackupApps = { showApps = true },
                         onOpenLan = { nav.navigate(Routes.Lan) },
@@ -318,7 +339,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         if (viewModel.isChecking) CheckingOverlay()
     }
 
-    // XAPK / APKS split-APK installer modal
     if (xapkState.active || xapkState.done || xapkState.error != null) {
         Dialog(onDismissRequest = { if (!xapkState.active) XapkInstaller.dismiss() }) {
             GlassModalCard(glow = if (xapkState.error != null) Danger else CronosCyan) {
