@@ -9,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
@@ -49,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,10 +58,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.data.BrowserMode
 import com.cronoszip.app.data.FileItem
 import com.cronoszip.app.ui.components.BackCircle
+import com.cronoszip.app.ui.components.FastScrollbar
+import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
-import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
@@ -72,11 +73,11 @@ import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
 
 private const val ARCHIVE_FOOTER =
-    "Showing folders and archives: ZIP, 7Z, TAR, TAR.GZ, TGZ, RAR, split .001+ sets and self-extracting ZIPs."
+    "Showing folders & archives: ZIP, 7Z, TAR, TAR.GZ, TGZ, RAR, split .001+ sets."
 private const val FOLDER_FOOTER =
-    "The archive shrinks in place; its output can live anywhere on the same volume."
+    "The archive shrinks in place; output can live anywhere on the same volume."
 
-/** Picks the folder for an extraction, or the archive to open. Uses the same liquid-glass look as the file manager. */
+/** Compact frosted-glass picker matching the Browse screen. */
 @Composable
 fun FileBrowserScreen(
     viewModel: CronosViewModel,
@@ -116,14 +117,14 @@ fun FileBrowserScreen(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
     ) {
         BrowserHeader(mode = mode, onBack = onBack)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
 
         if (!granted) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                PermissionCard(
+                BrowserPermissionCard(
                     onAllow = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             requestAllFilesAccess(context)
@@ -144,25 +145,27 @@ fun FileBrowserScreen(
             return@Column
         }
 
-        PathPanel(path = browser.current)
-        Spacer(Modifier.height(10.dp))
-
         RootChips(
             roots = browser.roots,
             current = browser.current,
             onPick = { viewModel.navigateBrowser(it) },
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+        CompactPathBar(path = browser.current, itemCount = browser.items.size)
+        Spacer(Modifier.height(6.dp))
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .liquidGlass(20.dp)
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+        ) {
             when {
-                browser.loading -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
+                browser.loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(
                         color = CronosCyan,
-                        strokeWidth = 3.dp,
+                        strokeWidth = 2.5.dp,
                         trackColor = Color.White.copy(alpha = 0.08f),
                     )
                 }
@@ -170,7 +173,7 @@ fun FileBrowserScreen(
                     message = browser.error.orEmpty(),
                     onRetry = { viewModel.navigateBrowser(browser.current) },
                 )
-                else -> FolderList(
+                else -> CompactFolderList(
                     mode = mode,
                     parent = browser.parent,
                     entries = browser.items,
@@ -196,35 +199,30 @@ fun FileBrowserScreen(
                 onClick = { onFolderChosen(browser.current) },
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
     }
 }
 
 @Composable
 private fun BrowserHeader(mode: BrowserMode, onBack: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BackCircle(onClick = onBack)
         Spacer(Modifier.width(12.dp))
         Column {
             Text(
-                text = "CRONOS MANAGER",
-                style = MaterialTheme.typography.labelSmall,
-                color = CronosCyan,
-                letterSpacing = 1.4.sp,
-            )
-            Text(
                 text = if (mode == BrowserMode.Folder) "Choose destination" else "Choose archive",
                 style = MaterialTheme.typography.headlineSmall,
                 color = TextPrimary,
+                fontWeight = FontWeight.Bold,
             )
             Text(
                 text = if (mode == BrowserMode.Folder) {
                     "Files are extracted into this folder"
                 } else {
-                    "Any part of a split archive works"
+                    "Tap any archive or split .001 part"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
@@ -234,29 +232,28 @@ private fun BrowserHeader(mode: BrowserMode, onBack: () -> Unit) {
 }
 
 @Composable
-private fun PathPanel(path: String) {
+private fun CompactPathBar(path: String, itemCount: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .liquidGlass(20.dp)
-            .padding(14.dp),
+            .liquidGlass(12.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
-            imageVector = Icons.Rounded.FolderOpen,
-            contentDescription = null,
-            tint = CronosCyan,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(10.dp))
+        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             text = path.ifBlank { "Storage" },
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.labelMedium,
             color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.clip(RoundedCornerShape(50)).background(CronosCyan.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+            Text(if (itemCount == 1) "1 item" else "$itemCount items", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 10.sp)
+        }
     }
 }
 
@@ -278,38 +275,116 @@ private fun RootChips(
 }
 
 @Composable
-private fun FolderList(
+private fun CompactFolderList(
     mode: BrowserMode,
     parent: String?,
     entries: List<FileItem>,
     onNavigate: (String) -> Unit,
     onOpen: (FileItem) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (parent != null) {
-            item(key = "up") {
-                UpRow(onClick = { onNavigate(parent) })
+    val listState = rememberLazyListState()
+    val totalRows = entries.size + (if (parent != null) 1 else 0)
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+            if (parent != null) {
+                item(key = "up") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onNavigate(parent) }
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Upload, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("Up one folder", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                }
+            }
+            itemsIndexed(entries, key = { _, item -> item.path }) { index, item ->
+                CompactBrowserRow(
+                    item = item,
+                    divider = index < entries.lastIndex,
+                    onClick = { onOpen(item) },
+                )
+            }
+            if (entries.isEmpty()) {
+                item(key = "empty") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("No archives or folders here.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                    }
+                }
+            }
+            item(key = "footer") {
+                Text(
+                    text = if (mode == BrowserMode.Archive) ARCHIVE_FOOTER else FOLDER_FOOTER,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary.copy(alpha = 0.65f),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                )
             }
         }
-        items(entries, key = { it.path }) { item ->
-            FileRow(item = item, onClick = { onOpen(item) })
-        }
-        if (entries.isEmpty()) {
-            item(key = "empty") {
-                EmptyFolder()
+        FastScrollbar(
+            listState = listState,
+            totalItems = totalRows,
+            modifier = Modifier.align(Alignment.CenterEnd),
+        )
+    }
+}
+
+@Composable
+private fun CompactBrowserRow(item: FileItem, divider: Boolean, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FileThumb(item = item, size = 36.dp)
+            Spacer(Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (item.directory) {
+                        "Folder"
+                    } else {
+                        listOf(
+                            formatBytes(item.size),
+                            formatTime(item.modified).takeIf { it.isNotBlank() },
+                        ).filterNotNull().joinToString(" · ")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-        }
-        item(key = "footer") {
-            Text(
-                text = if (mode == BrowserMode.Archive) ARCHIVE_FOOTER else FOLDER_FOOTER,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary.copy(alpha = 0.65f),
-                modifier = Modifier.padding(top = 8.dp),
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = TextSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(18.dp),
             )
+        }
+        if (divider) {
+            Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(Color.White.copy(alpha = 0.06f)))
         }
     }
 }
@@ -317,180 +392,35 @@ private fun FolderList(
 @Composable
 private fun ErrorPanel(message: String, onRetry: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(22.dp)
-            .padding(18.dp),
+        modifier = Modifier.fillMaxSize().padding(18.dp),
+        verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = "Cannot read this folder",
-            style = MaterialTheme.typography.titleMedium,
-            color = TextPrimary,
-        )
+        Text("Cannot read this folder", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Spacer(Modifier.height(6.dp))
+        Text(message, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Spacer(Modifier.height(14.dp))
+        SecondaryButton("Try again", Modifier.fillMaxWidth(), onClick = onRetry)
+    }
+}
+
+@Composable
+private fun BrowserPermissionCard(onAllow: () -> Unit) {
+    GlassCard(glow = CronosCyan) {
+        Box(
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(CronosCyan.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.Shield, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(24.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Text("Storage access is needed", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
         Spacer(Modifier.height(6.dp))
         Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
+            text = "Cronos Manager needs access to read files and open archives.",
+            style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
         )
-        Spacer(Modifier.height(14.dp))
-        SecondaryButton(
-            text = "Try again",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onRetry,
-        )
-    }
-}
-
-@Composable
-private fun PermissionCard(onAllow: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(28.dp)
-            .padding(20.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(CronosCyan.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Shield,
-                contentDescription = null,
-                tint = CronosCyan,
-                modifier = Modifier.size(26.dp),
-            )
-        }
         Spacer(Modifier.height(16.dp))
-        Text(
-            text = "Storage access is needed",
-            style = MaterialTheme.typography.headlineSmall,
-            color = TextPrimary,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "Chronos Manager needs access to read files and open archives. " +
-                "Nothing is read or changed until you pick an archive and confirm its plan.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-        )
-        Spacer(Modifier.height(18.dp))
-        PrimaryButton(
-            text = "Allow access",
-            icon = Icons.Rounded.Storage,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onAllow,
-        )
-    }
-}
-
-@Composable
-private fun UpRow(onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(18.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Upload,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(18.dp),
-        )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = "Up one folder",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-        )
-    }
-}
-
-@Composable
-private fun FileRow(item: FileItem, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(20.dp)
-            .clickable(onClick = onClick)
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(
-                    if (item.directory) CronosCyan.copy(alpha = 0.16f) else CronosBlue.copy(alpha = 0.16f),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (item.directory) Icons.Rounded.Folder else Icons.Rounded.Archive,
-                contentDescription = null,
-                tint = if (item.directory) CronosCyan else Color(0xFF9CC7FF),
-                modifier = Modifier.size(21.dp),
-            )
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (item.directory) {
-                    "Folder"
-                } else {
-                    listOf(
-                        formatBytes(item.size),
-                        formatTime(item.modified).takeIf { it.isNotBlank() },
-                    ).filterNotNull().joinToString(" · ")
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = TextSecondary.copy(alpha = 0.55f),
-            modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun EmptyFolder() {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(20.dp)
-            .padding(20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = Icons.Rounded.Download,
-            contentDescription = null,
-            tint = TextSecondary,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = "No archives or folders here.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-        )
+        PrimaryButton("Allow access", Modifier.fillMaxWidth(), icon = Icons.Rounded.Storage, onClick = onAllow)
     }
 }
