@@ -17,6 +17,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.cronoszip.app.util.hasStorageAccess
+import java.net.BindException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
@@ -24,7 +25,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** What the LAN share screen shows. The service keeps this up to date. */
 object LanShare {
     const val DEFAULT_PORT = 2121
 
@@ -43,11 +43,6 @@ object LanShare {
     }
 }
 
-/**
- * Runs the share as a foreground service so it keeps working with the screen off or the app in
- * the background. A partial wake lock and a Wi-Fi lock keep the connection alive while sharing.
- * Both locks are released when sharing stops.
- */
 class LanServerService : Service() {
     private var server: FtpServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -62,7 +57,6 @@ class LanServerService : Service() {
             return START_NOT_STICKY
         }
         if (server == null) startSharing()
-        // Restart automatically if the system kills the service.
         return START_STICKY
     }
 
@@ -73,33 +67,52 @@ class LanServerService : Service() {
 
     private fun startSharing() {
         ensureChannel()
-        // startForeground must be called right away, or Android stops the service with an error.
         promoteToForeground(notification("Starting…"))
 
         if (!hasStorageAccess(this)) {
             release()
             LanShare.publish(
                 LanShare.Status(
-                    error = "Turn on All files access first. Without it, other phones only see folders.",
+                    error = "Turn on All files access first so other devices can see your files.",
                 ),
             )
             stopSelf()
             return
         }
 
-        val port = LanShare.DEFAULT_PORT
         val addresses = localAddresses()
-        try {
-            val root = Environment.getExternalStorageDirectory()
-            server = FtpServer(root, port).also { it.start() }
-            acquireLocks()
-            promoteToForeground(notification(addresses.firstOrNull()?.let { "$it:$port" } ?: "no network address"))
-            LanShare.publish(LanShare.Status(running = true, addresses = addresses, port = port))
-        } catch (e: Exception) {
-            release()
-            LanShare.publish(LanShare.Status(error = "Could not start sharing: ${e.message ?: "unknown error"}"))
-            stopSelf()
+        val root = Environment.getExternalStorageDirectory()
+        var boundPort = -1
+        var lastError: Exception? = null
+
+        for (candidate in LanShare.DEFAULT_PORT..(LanShare.DEFAULT_PORT + 8)) {
+            try {
+                val ftp = FtpServer(root, candidate)
+                ftp.start()
+                server = ftp
+                boundPort = candidate
+                break
+            } catch (e: BindException) {
+                lastError = e
+            } catch (e: Exception) {
+                lastError = e
+                break
+            }
         }
+
+        if (boundPort < 0) {
+            release()
+            LanShare.publish(
+                LanShare.Status(error = "Could not start sharing: ${lastError?.message ?: "port unavailable"}"),
+            )
+            stopSelf()
+            return
+        }
+
+        acquireLocks()
+        val label = addresses.firstOrNull()?.let { "ftp://$it:$boundPort" } ?: "Port $boundPort (no Wi-Fi)"
+        promoteToForeground(notification(label))
+        LanShare.publish(LanShare.Status(running = true, addresses = addresses, port = boundPort))
     }
 
     private fun stopSharing() {
@@ -107,7 +120,6 @@ class LanServerService : Service() {
         LanShare.publish(LanShare.Status())
     }
 
-    /** Closes the server, releases the locks and removes the notification. Does not touch the status. */
     private fun release() {
         runCatching { server?.close() }
         server = null
@@ -121,7 +133,7 @@ class LanServerService : Service() {
     @SuppressLint("WakelockTimeout")
     private fun acquireLocks() {
         val power = getSystemService(PowerManager::class.java)
-        wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CronosZip:lan")?.apply {
+        wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CronosManager:lan")?.apply {
             setReferenceCounted(false)
             acquire()
         }
@@ -131,7 +143,7 @@ class LanServerService : Service() {
         } else {
             WifiManager.WIFI_MODE_FULL_HIGH_PERF
         }
-        wifiLock = wifi?.createWifiLock(mode, "CronosZip:lan")?.apply {
+        wifiLock = wifi?.createWifiLock(mode, "CronosManager:lan")?.apply {
             setReferenceCounted(false)
             acquire()
         }
@@ -157,7 +169,7 @@ class LanServerService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Sharing files on the local network")
+            .setContentTitle("Cronos Quick Share active")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)
@@ -176,7 +188,6 @@ class LanServerService : Service() {
         )
     }
 
-    /** IPv4 addresses this phone can be reached on: Wi-Fi, hotspot, or both. */
     private fun localAddresses(): List<String> {
         val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
         return Collections.list(interfaces)
