@@ -11,6 +11,7 @@ import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -139,6 +140,9 @@ import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.components.bounceClick
+import com.cronoszip.app.ui.components.cronosDockEnter
+import com.cronoszip.app.ui.components.cronosDockExit
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
@@ -984,80 +988,106 @@ fun FileManagerScreen(
             }
         }
 
-        activeTransfer?.let { p ->
-            Spacer(Modifier.height(8.dp))
-            TransferBar(p = p, onCancel = { FileTransfer.cancel() })
+        var lastTransfer by remember { mutableStateOf<TransferProgress?>(null) }
+        if (activeTransfer != null) lastTransfer = activeTransfer
+        AnimatedVisibility(
+            visible = activeTransfer != null,
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            lastTransfer?.let { p ->
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    TransferBar(p = p, onCancel = { FileTransfer.cancel() })
+                }
+            }
         }
 
-        sel.clipboard?.let { clip ->
-            Spacer(Modifier.height(8.dp))
-            PasteBar(
-                count = clip.paths.size,
-                cut = clip.cut,
-                destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
-                canPaste = activePane.category == null,
-                onPaste = ::pasteClipboard,
-                onCancel = {
-                    sel.clipboard = null
-                    message = "Cancelled."
-                },
-            )
+        var lastClip by remember { mutableStateOf<Clip?>(null) }
+        if (sel.clipboard != null) lastClip = sel.clipboard
+        AnimatedVisibility(
+            visible = sel.clipboard != null,
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            lastClip?.let { clip ->
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    PasteBar(
+                        count = clip.paths.size,
+                        cut = clip.cut,
+                        destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
+                        canPaste = activePane.category == null,
+                        onPaste = ::pasteClipboard,
+                        onCancel = {
+                            sel.clipboard = null
+                            message = "Cancelled."
+                        },
+                    )
+                }
+            }
         }
 
-        if (sel.selecting) {
-            Spacer(Modifier.height(8.dp))
-            SelectionDock(
-                count = sel.selected.size,
-                archiveCount = sel.selected.count { isLocalArchive(it) },
-                split = split,
-                sideLabel = if (activeIndex == 0) "right" else "left",
-                onSelectAll = {
-                    activeData.entries.forEach { if (it.path !in sel.selected) sel.selected.add(it.path) }
-                    message = "Selected ${pluralItems(sel.selected.size)}."
-                },
-                onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
-                onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
-                onZip = {
-                    if (sel.selected.isEmpty()) message = "Tap items to select them first."
-                    else if (activePane.category != null) message = "Open a folder first to save the archive."
-                    else {
-                        zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
-                        zipDestDir = activePane.path
-                        zipName = "Archive.zip"
-                        showCompress = true
-                    }
-                },
-                onExtract = {
-                    val archives = sel.selected.filter { isLocalArchive(it) }
-                    when {
-                        sel.selected.isEmpty() -> message = "Tap items to select them first."
-                        archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar) on phone storage to extract."
-                        batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
-                        else -> {
-                            sel.selecting = false
-                            sel.selected.clear()
-                            passwordScope.launch {
-                                val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
-                                if (locked.isEmpty()) startBatch(archives, emptyMap())
-                                else {
-                                    batchArchives = archives
-                                    batchPasswords = emptyPasswords()
-                                    batchPasswordWrong = false
-                                    passwordQueue = locked
+        AnimatedVisibility(
+            visible = sel.selecting,
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            Column {
+                Spacer(Modifier.height(8.dp))
+                SelectionDock(
+                    count = sel.selected.size,
+                    archiveCount = sel.selected.count { isLocalArchive(it) },
+                    split = split,
+                    sideLabel = if (activeIndex == 0) "right" else "left",
+                    onSelectAll = {
+                        activeData.entries.forEach { if (it.path !in sel.selected) sel.selected.add(it.path) }
+                        message = "Selected ${pluralItems(sel.selected.size)}."
+                    },
+                    onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
+                    onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
+                    onZip = {
+                        if (sel.selected.isEmpty()) message = "Tap items to select them first."
+                        else if (activePane.category != null) message = "Open a folder first to save the archive."
+                        else {
+                            zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
+                            zipDestDir = activePane.path
+                            zipName = "Archive.zip"
+                            showCompress = true
+                        }
+                    },
+                    onExtract = {
+                        val archives = sel.selected.filter { isLocalArchive(it) }
+                        when {
+                            sel.selected.isEmpty() -> message = "Tap items to select them first."
+                            archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar) on phone storage to extract."
+                            batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
+                            else -> {
+                                sel.selecting = false
+                                sel.selected.clear()
+                                passwordScope.launch {
+                                    val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
+                                    if (locked.isEmpty()) startBatch(archives, emptyMap())
+                                    else {
+                                        batchArchives = archives
+                                        batchPasswords = emptyPasswords()
+                                        batchPasswordWrong = false
+                                        passwordQueue = locked
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-                onDelete = {
-                    if (sel.selected.isEmpty()) message = "Tap items to select them first."
-                    else confirmDelete = true
-                },
-                onDone = {
-                    sel.selecting = false
-                    sel.selected.clear()
-                },
-            )
+                    },
+                    onDelete = {
+                        if (sel.selected.isEmpty()) message = "Tap items to select them first."
+                        else confirmDelete = true
+                    },
+                    onDone = {
+                        sel.selecting = false
+                        sel.selected.clear()
+                    },
+                )
+            }
         }
         Spacer(Modifier.height(6.dp))
     }
@@ -1189,7 +1219,7 @@ fun FileManagerScreen(
                             message = result.fold(
                                 onSuccess = {
                                     val splitNote = if (req.splitBytes > 0L) " (split volumes)" else ""
-                                    "Created $typed$splitNote (${it.entries} entries,${formatBytes(it.bytes)})."
+                                    "Created $typed$splitNote (${it.entries} entries, ${formatBytes(it.bytes)})."
                                 },
                                 onFailure = { it.message ?: "Compression failed." },
                             )
@@ -1687,7 +1717,7 @@ private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onM
                 .clip(RoundedCornerShape(50))
                 .background(if (split) CronosBlue.copy(alpha = 0.35f) else GlassWhite.copy(alpha = 0.08f))
                 .border(1.dp, if (split) CronosCyan.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
-                .clickable(onClick = onToggleSplit)
+                .bounceClick(pressedScale = 0.94f, onClick = onToggleSplit)
                 .padding(horizontal = 13.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1700,7 +1730,7 @@ private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onM
                 .clip(CircleShape)
                 .background(GlassWhite.copy(alpha = 0.08f))
                 .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                .clickable(onClick = onMore),
+                .bounceClick(pressedScale = 0.90f, onClick = onMore),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Rounded.MoreHoriz, "Browser actions", tint = TextPrimary, modifier = Modifier.size(19.dp))
@@ -1711,7 +1741,11 @@ private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onM
 @Composable
 private fun BatchPill(batch: BatchState, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().glassSurface(50.dp).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(50.dp)
+            .bounceClick(pressedScale = 0.97f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(if (batch.running) "Extracting ${batchDone(batch)} of ${batch.items.size}" else "Batch finished", style = MaterialTheme.typography.labelMedium, color = TextPrimary, modifier = Modifier.weight(1f))
