@@ -912,6 +912,8 @@ fun FileManagerScreen(
         TopBar(
             title = "Files",
             split = split,
+            activeIndex = activeIndex,
+            onSelectPane = { activeIndex = it },
             onToggleSplit = {
                 split = !split
                 activeIndex = 0
@@ -1342,25 +1344,6 @@ private fun PaneView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (compact && highlighted) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(CronosCyan.copy(alpha = 0.20f))
-                            .border(1.dp, CronosCyan.copy(alpha = 0.60f), RoundedCornerShape(50))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "Active",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CronosCyan,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
             if (category == null) {
                 item {
                     GlassChip("+ Folder") {
@@ -1777,9 +1760,30 @@ private fun PathCard(title: String, itemCount: Int) {
 }
 
 @Composable
-private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onMore: () -> Unit) {
+private fun TopBar(
+    title: String,
+    split: Boolean,
+    activeIndex: Int,
+    onSelectPane: (Int) -> Unit,
+    onToggleSplit: () -> Unit,
+    onMore: () -> Unit,
+) {
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.headlineSmall, color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (split) {
+            GlassChip(text = "Left", selected = activeIndex == 0) { onSelectPane(0) }
+            Spacer(Modifier.width(6.dp))
+            GlassChip(text = "Right", selected = activeIndex == 1) { onSelectPane(1) }
+            Spacer(Modifier.width(6.dp))
+        }
         Box(
             modifier = Modifier
                 .height(36.dp)
@@ -1787,12 +1791,12 @@ private fun TopBar(title: String, split: Boolean, onToggleSplit: () -> Unit, onM
                 .background(if (split) CronosBlue.copy(alpha = 0.35f) else GlassWhite.copy(alpha = 0.08f))
                 .border(1.dp, if (split) CronosCyan.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
                 .bounceClick(pressedScale = 0.94f, onClick = onToggleSplit)
-                .padding(horizontal = 13.dp),
+                .padding(horizontal = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(if (split) "Single pane" else "Dual pane", style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+            Text(if (split) "Single" else "Dual pane", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1)
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Box(
             modifier = Modifier
                 .size(36.dp)
