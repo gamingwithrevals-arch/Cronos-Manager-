@@ -162,11 +162,11 @@ fun DashboardScreen(
         DashTileSpec("Audio", Icons.Rounded.MusicNote, Color(0xFFFF9F43)) { onOpenBrowse("Music", null) },
         DashTileSpec("APKs", Icons.Rounded.Apps, Color(0xFF4ADE80)) { onOpenBrowse("Apk", null) },
         DashTileSpec("Documents", Icons.Rounded.Description, Color(0xFFFFC857)) { onOpenBrowse("Documents", null) },
-        DashTileSpec("Downloads", Icons.Rounded.Download, CronosCyan) { onOpenBrowse(null, File(rootPath, "Download").absolutePath) },
+        DashTileSpec("Downloads", Icons.Rounded.Download, CronosCyan) { onOpenBrowse("Downloads", null) },
     )
 
     val quickTools = listOf(
-        DashTileSpec("Extract", Icons.Rounded.Archive, CronosBlue, onOpenExtract),
+        DashTileSpec("Extract", Icons.Rounded.Archive, CronosBlue) { onOpenBrowse("Compress", null) },
         DashTileSpec("Backup App", Icons.Rounded.Apps, Color(0xFF4ADE80), onOpenBackupApps),
         DashTileSpec("LAN Transfer", Icons.Rounded.Wifi, CronosCyan, onOpenLan),
     )
