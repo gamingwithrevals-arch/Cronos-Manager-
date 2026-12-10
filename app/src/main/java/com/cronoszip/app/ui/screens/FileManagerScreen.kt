@@ -1337,30 +1337,38 @@ private fun PaneView(
             .clickable(enabled = compact) { onActivate() }
             .padding(if (compact) 6.dp else 9.dp),
     ) {
-        Row(
+        LazyRow(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (category == null) {
-                GlassChip("+ Folder") {
-                    inputName = ""
-                    showNewFolder = true
+                item {
+                    GlassChip("+ Folder") {
+                        inputName = ""
+                        showNewFolder = true
+                    }
                 }
-                GlassChip("+ File") { showNewFile = true }
-                Spacer(Modifier.weight(1f))
+                item {
+                    GlassChip("+ File") { showNewFile = true }
+                }
             } else {
-                Text(
-                    text = if (data.loading) "Scanning…" else "${category.label}: ${pluralFiles(data.entries.size)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CronosCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                item {
+                    Text(
+                        text = if (data.loading) "Scanning…" else "${category.label}: ${pluralFiles(data.entries.size)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CronosCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            GlassChip("Sort: ${sortMode.label}", onClick = onCycleSort)
-            GlassChip(if (descending) "↓" else "↑", selected = descending, onClick = onToggleDirection)
+            item {
+                GlassChip("Sort: ${sortMode.label}", onClick = onCycleSort)
+            }
+            item {
+                GlassChip(if (descending) "↓" else "↑", selected = descending, onClick = onToggleDirection)
+            }
         }
         Spacer(Modifier.height(6.dp))
 
