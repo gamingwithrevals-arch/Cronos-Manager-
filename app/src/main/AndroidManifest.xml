@@ -156,6 +156,3 @@
             android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
-```[span_1](start_span)[span_1](end_span)
-
-Say **Next** whenever you want `rust/hatchzip-core/src/archive/mod.rs`!
