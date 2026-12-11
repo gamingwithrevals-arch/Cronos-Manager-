@@ -2,7 +2,6 @@ package com.cronoszip.app.ui.viewer
 
 import android.net.Uri
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -53,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,8 +101,6 @@ class MediaPlayerActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        // Keeps the screen on while a video plays.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val path = intent.getStringExtra(EXTRA_PATH).orEmpty()
         val playlist: List<String> = intent.getStringArrayListExtra(EXTRA_PLAYLIST)
@@ -127,6 +125,7 @@ class MediaPlayerActivity : ComponentActivity() {
 @Composable
 private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Unit) {
     val context = LocalContext.current
+    val view = LocalView.current
     val exo = remember {
         ExoPlayer.Builder(context).build().apply {
             setMediaItems(
@@ -147,10 +146,20 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
     var controlsVisible by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val name = File(playlist.getOrElse(index) { playlist.first() }).name
+    val isVideo = MediaKinds.isVideo(name)
+
+    DisposableEffect(isVideo, isPlaying) {
+        view.keepScreenOn = isVideo && isPlaying
+        onDispose { view.keepScreenOn = false }
+    }
+
     DisposableEffect(exo) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                position = exo.currentPosition.coerceAtLeast(0L)
+                duration = exo.duration.coerceAtLeast(0L)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -169,12 +178,14 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
         }
     }
 
-    // Keeps the progress bar and time labels moving.
-    LaunchedEffect(exo) {
-        while (true) {
+    // Only polls while actively playing to avoid idle recompositions.
+    LaunchedEffect(exo, isPlaying) {
+        position = exo.currentPosition.coerceAtLeast(0L)
+        duration = exo.duration.coerceAtLeast(0L)
+        while (isPlaying) {
+            delay(250)
             position = exo.currentPosition.coerceAtLeast(0L)
             duration = exo.duration.coerceAtLeast(0L)
-            delay(250)
         }
     }
 
@@ -185,9 +196,6 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
             controlsVisible = false
         }
     }
-
-    val name = File(playlist.getOrElse(index) { playlist.first() }).name
-    val isVideo = MediaKinds.isVideo(name)
 
     Box(modifier = Modifier.fillMaxSize().background(if (isVideo) Color.Black else Color.Transparent)) {
         if (!isVideo) LiquidBackground(animate = false)
@@ -202,7 +210,7 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
                         this.player = exo
                     }
                 },
-                update = { view -> view.player = exo },
+                update = { playerView -> playerView.player = exo },
             )
         } else {
             AudioCover(name = name, index = index, total = playlist.size)
@@ -240,6 +248,10 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
                 speedLabel = "${speeds[speedIndex]}x",
                 canPrevious = index > 0,
                 canNext = index < playlist.lastIndex,
+                onSeek = { target ->
+                    exo.seekTo(target)
+                    position = target
+                },
                 onSpeed = {
                     speedIndex = (speedIndex + 1) % speeds.size
                     exo.setPlaybackSpeed(speeds[speedIndex])
@@ -287,6 +299,7 @@ private fun BottomControls(
     speedLabel: String,
     canPrevious: Boolean,
     canNext: Boolean,
+    onSeek: (Long) -> Unit,
     onSpeed: () -> Unit,
     modifier: Modifier,
 ) {
@@ -301,7 +314,7 @@ private fun BottomControls(
     ) {
         Slider(
             value = fraction,
-            onValueChange = { if (duration > 0) exo.seekTo((it * duration).toLong()) },
+            onValueChange = { if (duration > 0) onSeek((it * duration).toLong()) },
             colors = SliderDefaults.colors(
                 thumbColor = CronosCyan,
                 activeTrackColor = CronosBlue,
@@ -350,7 +363,7 @@ private fun BottomControls(
                 icon = Icons.Rounded.Replay10,
                 description = "Back 10 seconds",
                 size = 46.dp,
-                onClick = { exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                onClick = { onSeek((exo.currentPosition - 10_000L).coerceAtLeast(0L)) },
             )
             RoundControl(
                 icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -363,7 +376,7 @@ private fun BottomControls(
                 icon = Icons.Rounded.Forward10,
                 description = "Forward 10 seconds",
                 size = 46.dp,
-                onClick = { exo.seekTo(exo.currentPosition + 10_000L) },
+                onClick = { onSeek(exo.currentPosition + 10_000L) },
             )
             RoundControl(
                 icon = Icons.Rounded.SkipNext,
