@@ -796,6 +796,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
     private fun isNewerVersion(latest: String, current: String): Boolean {
         val a = versionParts(latest)
         val b = versionParts(current)
+        // Ignore legacy 1.x GitHub releases when running on the 0.3.x+ reset line.
+        if (b.firstOrNull() == 0 && (a.firstOrNull() ?: 0) >= 1) return false
         for (i in 0 until maxOf(a.size, b.size)) {
             val x = a.getOrElse(i) { 0 }
             val y = b.getOrElse(i) { 0 }
