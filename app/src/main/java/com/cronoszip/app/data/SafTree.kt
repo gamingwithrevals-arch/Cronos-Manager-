@@ -132,7 +132,8 @@ object SafTree {
         move: Boolean = false,
         onBytes: (Long) -> Unit = {},
     ): Result<Uri> = runCatching {
-        copyToTreeInternal(context, source, parentDocUri, policy, move, checkConflicts = true, onBytes = onBytes)
+        val buffer = ByteArray(BUFFER_SIZE)
+        copyToTreeInternal(context, source, parentDocUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes)
     }
 
     private fun copyToTreeInternal(
@@ -142,6 +143,7 @@ object SafTree {
         policy: ConflictPolicy,
         move: Boolean,
         checkConflicts: Boolean,
+        buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): Uri {
         if (Files.isSymbolicLink(source.toPath())) return parentDocUri
@@ -155,12 +157,12 @@ object SafTree {
                 ConflictPolicy.Merge -> {
                     if (source.isDirectory && existing.directory) {
                         source.listFiles().orEmpty().forEach { child ->
-                            copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, onBytes = onBytes)
+                            copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes)
                         }
                         if (move && source.listFiles().isNullOrEmpty()) source.delete()
                         return existingUri
                     } else if (!source.isDirectory && !existing.directory) {
-                        writeLocalToDoc(context, source, existingUri, onBytes)
+                        writeLocalToDoc(context, source, existingUri, buffer, onBytes)
                         if (move) source.delete()
                         return existingUri
                     } else {
@@ -174,13 +176,13 @@ object SafTree {
         return if (source.isDirectory) {
             val folder = createFolder(context, parentDocUri, source.name).getOrThrow()
             source.listFiles().orEmpty().forEach { child ->
-                copyToTreeInternal(context, child, folder, policy, move, checkConflicts = false, onBytes = onBytes)
+                copyToTreeInternal(context, child, folder, policy, move, checkConflicts = false, buffer = buffer, onBytes = onBytes)
             }
             if (move && source.listFiles().isNullOrEmpty()) source.delete()
             folder
         } else {
             val target = createFile(context, parentDocUri, source.name).getOrThrow()
-            writeLocalToDoc(context, source, target, onBytes)
+            writeLocalToDoc(context, source, target, buffer, onBytes)
             if (move) source.delete()
             target
         }
@@ -201,13 +203,29 @@ object SafTree {
         move: Boolean = false,
         onBytes: (Long) -> Unit = {},
     ): Result<File> = runCatching {
+        val buffer = ByteArray(BUFFER_SIZE)
+        copyFromTreeInternal(context, treeUri, docId, name, isDirectory, destDir, policy, move, buffer, onBytes)
+    }
+
+    private fun copyFromTreeInternal(
+        context: Context,
+        treeUri: Uri,
+        docId: String,
+        name: String,
+        isDirectory: Boolean,
+        destDir: File,
+        policy: ConflictPolicy,
+        move: Boolean,
+        buffer: ByteArray,
+        onBytes: (Long) -> Unit,
+    ): File {
         requireName(name)
         val existing = File(destDir, name)
         val target: File = if (!existing.exists()) {
             existing
         } else {
             when (policy) {
-                ConflictPolicy.Skip -> return@runCatching existing
+                ConflictPolicy.Skip -> return existing
                 ConflictPolicy.Replace -> {
                     existing.deleteRecursively()
                     existing
@@ -228,14 +246,13 @@ object SafTree {
             val children = list(context, treeUri, docId).getOrThrow()
             for (child in children) {
                 val childId = child.documentId ?: continue
-                copyFromTree(context, treeUri, childId, child.name, child.directory, target, policy, move, onBytes).getOrThrow()
+                copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, target, policy, move, buffer, onBytes)
             }
             if (move && list(context, treeUri, docId).getOrNull().isNullOrEmpty()) {
                 runCatching { delete(context, docUri) }
             }
         } else {
             val part = File(target.parentFile, "${target.name}.cronos-part")
-            val buffer = ByteArray(BUFFER_SIZE)
             try {
                 openInput(context, docUri).getOrThrow().use { rawIn ->
                     BufferedInputStream(rawIn, BUFFER_SIZE).use { input ->
@@ -248,17 +265,16 @@ object SafTree {
                 if (!part.renameTo(target)) {
                     throw IllegalStateException("Could not finalize ${target.name}.")
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 part.delete()
                 throw e
             }
             if (move) delete(context, docUri).getOrThrow()
         }
-        target
+        return target
     }
 
-    private fun writeLocalToDoc(context: Context, source: File, targetUri: Uri, onBytes: (Long) -> Unit) {
-        val buffer = ByteArray(BUFFER_SIZE)
+    private fun writeLocalToDoc(context: Context, source: File, targetUri: Uri, buffer: ByteArray, onBytes: (Long) -> Unit) {
         BufferedInputStream(FileInputStream(source), BUFFER_SIZE).use { input ->
             openOutput(context, targetUri).getOrThrow().use { rawOut ->
                 BufferedOutputStream(rawOut, BUFFER_SIZE).use { output ->
