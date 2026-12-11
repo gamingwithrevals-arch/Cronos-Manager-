@@ -14,12 +14,16 @@ import androidx.core.app.NotificationCompat
 import com.cronoszip.app.MainActivity
 import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.data.TransferProgress
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Foreground service keeping large Copy, Move, and Delete operations alive across tab switches
@@ -30,11 +34,15 @@ class FileOperationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel(this)
-        val notification = buildNotification(this, "File operation", "Preparing…", 0)
+        val notification = buildNotification(this, "File operation", "Working…", 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notification)
+        }
+        // If the operation already finished while the service was starting, stop cleanly AFTER startForeground().
+        if (!BackgroundFileOps.isBusy) {
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -111,7 +119,12 @@ class FileOperationService : Service() {
 
 /** Coordinates background Copy/Move/Delete execution independent of screen lifecycle. */
 object BackgroundFileOps {
+    private const val SERVICE_DELAY_MS = 350L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = AtomicInteger(0)
+
+    val isBusy: Boolean
+        get() = activeJobs.get() > 0
 
     private val _completedTick = MutableStateFlow(0)
     val completedTick = _completedTick.asStateFlow()
@@ -132,32 +145,53 @@ object BackgroundFileOps {
         onFinished: (() -> Unit)? = null,
     ) {
         val appContext = context.applicationContext
-        FileOperationService.start(appContext)
+        val serviceStarted = AtomicBoolean(false)
+        activeJobs.incrementAndGet()
         LiveTaskStore.updateTransfer(initial)
-        FileOperationService.updateProgress(appContext, initial, force = true)
+
+        // Only promote to a foreground service if the operation takes longer than 350ms.
+        val serviceTimer = scope.launch {
+            delay(SERVICE_DELAY_MS)
+            if (isBusy && serviceStarted.compareAndSet(false, true)) {
+                FileOperationService.start(appContext)
+                FileOperationService.updateProgress(appContext, initial, force = true)
+            }
+        }
 
         scope.launch {
             val result = try {
                 work { progress ->
                     LiveTaskStore.updateTransfer(progress)
-                    FileOperationService.updateProgress(appContext, progress)
+                    if (serviceStarted.get()) {
+                        FileOperationService.updateProgress(appContext, progress)
+                    }
                 }
             } catch (err: Throwable) {
                 Result.failure(err)
             } finally {
-                LiveTaskStore.updateTransfer(null)
-                FileOperationService.stop(appContext)
+                serviceTimer.cancel()
+                val remaining = activeJobs.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    LiveTaskStore.updateTransfer(null)
+                    if (serviceStarted.get()) {
+                        FileOperationService.stop(appContext)
+                    }
+                }
             }
-            _lastMessage.value = result.fold(
-                onSuccess = {
-                    onFinished?.invoke()
-                    successMessage(it)
+
+            val message = result.fold(
+                onSuccess = { count ->
+                    if (onFinished != null) {
+                        withContext(Dispatchers.Main) { onFinished.invoke() }
+                    }
+                    successMessage(count)
                 },
                 onFailure = { err ->
                     if (err is InterruptedException) cancelledMessage
                     else (err.message ?: "Operation failed.")
                 },
             )
+            _lastMessage.value = message
             _completedTick.value += 1
         }
     }
