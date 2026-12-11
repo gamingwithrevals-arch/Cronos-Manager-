@@ -77,10 +77,16 @@ object FileTools {
     fun createFile(dir: File, name: String): Result<File> = runCatching {
         val problem = nameProblem(name)
         if (problem != null) throw IllegalArgumentException(problem)
-        if (!dir.isDirectory) throw IllegalStateException("This folder does not exist.")
+        if (!dir.isDirectory && !PrivilegedFileAccess.supports(dir.absolutePath)) {
+            throw IllegalStateException("This folder does not exist.")
+        }
         val target = File(dir, name)
         if (target.exists()) throw IllegalStateException("A file or folder with that name already exists.")
-        if (!target.createNewFile()) throw IllegalStateException("The file could not be created here.")
+        if (PrivilegedFileAccess.supports(target.absolutePath)) {
+            PrivilegedFileAccess.createFile(target.absolutePath).getOrThrow()
+        } else if (!target.createNewFile()) {
+            throw IllegalStateException("The file could not be created here.")
+        }
         target
     }
 

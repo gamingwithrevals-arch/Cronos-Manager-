@@ -44,6 +44,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.FileOperations
+import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.PrivilegedFileAccess
 import com.cronoszip.app.data.ShizukuHelper
 import com.cronoszip.app.data.StorageBreakdown
 import com.cronoszip.app.data.analyzeStorage
@@ -400,9 +402,10 @@ fun ShizukuErrorPanel(
     error: String,
     onRefresh: () -> Unit,
 ) {
-    val isProtected = remember(path) { ShizukuHelper.isProtectedAndroidSubdir(path) }
+    val isProtected = remember(path) { PrivilegedFileAccess.requiresElevatedListing(path) }
     val running = remember(path) { runCatching { ShizukuHelper.isRunning() }.getOrDefault(false) }
     val granted = remember(path) { runCatching { ShizukuHelper.hasPermission() }.getOrDefault(false) }
+    val rootActive = AppPrefs.rootAccessEnabled && PrivilegedFileAccess.rootAvailableFromCache()
 
     Column(
         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -413,7 +416,7 @@ fun ShizukuErrorPanel(
             Icon(
                 imageVector = Icons.Rounded.Shield,
                 contentDescription = null,
-                tint = if (granted) Success else CronosCyan,
+                tint = if (granted || rootActive) Success else CronosCyan,
                 modifier = Modifier.size(28.dp),
             )
             Spacer(Modifier.height(8.dp))
@@ -427,9 +430,9 @@ fun ShizukuErrorPanel(
         if (isProtected) {
             Spacer(Modifier.height(12.dp))
             when {
-                !running -> {
+                !rootActive && !granted && !running -> {
                     Text(
-                        text = "Start Shizuku to unlock Android/data and Android/obb.",
+                        text = "Enable detected Root access in Settings or start Shizuku to browse protected paths.",
                         style = MaterialTheme.typography.labelSmall,
                         color = CronosCyan,
                         textAlign = TextAlign.Center,
@@ -437,22 +440,14 @@ fun ShizukuErrorPanel(
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton("Refresh", onClick = onRefresh)
                 }
-                !granted -> {
+                !rootActive && !granted -> {
                     PrimaryButton("Grant Shizuku") {
                         runCatching { ShizukuHelper.requestPermission() }
                     }
                     Spacer(Modifier.height(8.dp))
                     SecondaryButton("Refresh", onClick = onRefresh)
                 }
-                else -> {
-                    Text(
-                        text = "Shizuku permission granted.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Success,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    SecondaryButton("Refresh", onClick = onRefresh)
-                }
+                else -> SecondaryButton("Refresh", onClick = onRefresh)
             }
         }
     }

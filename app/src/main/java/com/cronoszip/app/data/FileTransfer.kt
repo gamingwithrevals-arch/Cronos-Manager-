@@ -56,6 +56,34 @@ object FileTransfer {
         onProgress: (TransferProgress) -> Unit,
     ): Result<Int> = runCatching {
         cancelled = false
+        val requestedSources = paths.map(::File)
+        val requestedDestination = destDir
+        if (
+            requestedSources.any { PrivilegedFileAccess.supports(it.absolutePath) } ||
+            (requestedDestination != null && PrivilegedFileAccess.supports(requestedDestination.absolutePath))
+        ) {
+            val title = when (kind) {
+                TransferKind.Copy -> "Copying"
+                TransferKind.Move -> "Moving"
+                TransferKind.Delete -> "Deleting"
+            }
+            requestedSources.forEachIndexed { index, source ->
+                checkCancel()
+                onProgress(TransferProgress(title, source.name, 0L, 0L, index, requestedSources.size))
+                if (kind == TransferKind.Delete) {
+                    PrivilegedFileAccess.delete(source.absolutePath).getOrThrow()
+                } else {
+                    PrivilegedFileAccess.transfer(
+                        kind = kind,
+                        source = source.absolutePath,
+                        destinationDirectory = requestedDestination?.absolutePath,
+                        policy = policy,
+                    ).getOrThrow()
+                }
+                onProgress(TransferProgress(title, source.name, 0L, 0L, index + 1, requestedSources.size))
+            }
+            return@runCatching requestedSources.size
+        }
         val sources = paths.map { File(it) }.filter { it.exists() || Files.isSymbolicLink(it.toPath()) }
         val dest: File? = when (kind) {
             TransferKind.Delete -> null

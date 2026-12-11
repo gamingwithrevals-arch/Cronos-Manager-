@@ -20,6 +20,7 @@ object AppPrefs {
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_CUSTOM_THEME_COLOR = "custom_theme_color"
     private const val KEY_SHOW_HIDDEN = "show_hidden"
+    private const val KEY_ROOT_ACCESS_ENABLED = "root_access_enabled"
     private var loaded = false
 
     var amoled by mutableStateOf(false)
@@ -34,6 +35,9 @@ object AppPrefs {
     var showHidden by mutableStateOf(false)
         private set
 
+    var rootAccessEnabled by mutableStateOf(false)
+        private set
+
     fun load(context: Context) {
         if (loaded) return
         loaded = true
@@ -44,6 +48,7 @@ object AppPrefs {
             ?: ThemeMode.Cronos
         customThemeColor = prefs.getInt(KEY_CUSTOM_THEME_COLOR, 0xFF2F7CFF.toInt())
         showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false)
+        rootAccessEnabled = prefs.getBoolean(KEY_ROOT_ACCESS_ENABLED, false)
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -56,6 +61,12 @@ object AppPrefs {
         load(context)
         showHidden = value
         preferences(context).edit().putBoolean(KEY_SHOW_HIDDEN, value).apply()
+    }
+
+    fun setRootAccessEnabled(context: Context, value: Boolean) {
+        load(context)
+        rootAccessEnabled = value
+        preferences(context).edit().putBoolean(KEY_ROOT_ACCESS_ENABLED, value).apply()
     }
 
     fun setTheme(context: Context, mode: ThemeMode, customColor: Int = customThemeColor) {

@@ -33,6 +33,10 @@ object FileListing {
     var lastError: String? = null
         private set
 
+    internal fun recordError(error: String?) {
+        lastError = error
+    }
+
     suspend fun list(context: Context, location: String, options: ListOptions = ListOptions()): List<FileItem>? =
         withContext(Dispatchers.IO) {
             if (!SafStorage.isSaf(location)) {
@@ -55,9 +59,17 @@ object FileListing {
 
     /** Synchronous local listing. UI code should use [list] so the work stays off the main thread. */
     fun listLocal(path: String, options: ListOptions = ListOptions()): List<FileItem>? {
+        lastError = null
+        try {
+            PrivilegedFileAccess.list(path, options)?.let { return it }
+        } catch (error: Exception) {
+            lastError = error.message ?: "Elevated directory listing failed."
+            return null
+        }
         val children = try {
             File(path).listFiles()
         } catch (error: SecurityException) {
+            lastError = error.message
             null
         } ?: return null
         val items = ArrayList<FileItem>(children.size)

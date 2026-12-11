@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.FileItem
+import com.cronoszip.app.data.PrivilegedFileAccess
 import com.cronoszip.app.data.SafStorage
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
@@ -97,17 +98,26 @@ private fun readTextSlice(context: Context, item: FileItem, chunkIndex: Int): Re
     val offset = safeIndex.toLong() * LARGE_CHUNK_BYTES.toLong()
 
     val bytes: ByteArray = if (!SafStorage.isSaf(item.path)) {
-        val file = File(item.path)
-        if (!isLarge) {
-            file.readBytes()
+        if (PrivilegedFileAccess.supports(item.path)) {
+            if (!isLarge) {
+                PrivilegedFileAccess.read(item.path).getOrThrow()
+            } else {
+                val length = (totalSize - offset).coerceAtLeast(0L).coerceAtMost(LARGE_CHUNK_BYTES.toLong()).toInt()
+                PrivilegedFileAccess.readRange(item.path, offset, length).getOrThrow()
+            }
         } else {
-            RandomAccessFile(file, "r").use { raf ->
-                val remaining = (raf.length() - offset).coerceAtLeast(0L)
-                val toRead = remaining.coerceAtMost(LARGE_CHUNK_BYTES.toLong()).toInt()
-                val buf = ByteArray(toRead)
-                raf.seek(offset)
-                raf.readFully(buf)
-                buf
+            val file = File(item.path)
+            if (!isLarge) {
+                file.readBytes()
+            } else {
+                RandomAccessFile(file, "r").use { raf ->
+                    val remaining = (raf.length() - offset).coerceAtLeast(0L)
+                    val toRead = remaining.coerceAtMost(LARGE_CHUNK_BYTES.toLong()).toInt()
+                    val buf = ByteArray(toRead)
+                    raf.seek(offset)
+                    raf.readFully(buf)
+                    buf
+                }
             }
         }
     } else {
@@ -158,6 +168,8 @@ private fun writeEditableText(context: Context, item: FileItem, content: String)
             it.write(bytes)
             it.flush()
         }
+    } else if (PrivilegedFileAccess.supports(item.path)) {
+        PrivilegedFileAccess.write(item.path, bytes).getOrThrow()
     } else {
         File(item.path).writeBytes(bytes)
     }

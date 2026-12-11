@@ -137,6 +137,8 @@ import com.cronoszip.app.data.FileTransfer
 import com.cronoszip.app.data.ListOptions
 import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.data.PinnedStorage
+import com.cronoszip.app.data.PrivilegedAccessStatus
+import com.cronoszip.app.data.PrivilegedFileAccess
 import com.cronoszip.app.data.SafStorage
 import com.cronoszip.app.data.SafTree
 import com.cronoszip.app.data.ShizukuHelper
@@ -289,8 +291,9 @@ private fun upTargetOf(pane: PaneState): String? {
         if (!SafStorage.isSaf(previous)) return null
         return if (treeIdOf(Uri.parse(previous)) == treeIdOf(Uri.parse(path))) previous else null
     }
-    if (path == internalRoot() || !insideRoot(path)) return null
-    return File(path).parent?.takeIf { insideRoot(it) }
+    if (path == internalRoot()) return null
+    if (!insideRoot(path) && !PrivilegedFileAccess.canUseElevatedAccess()) return null
+    return File(path).parent?.takeIf { insideRoot(it) || PrivilegedFileAccess.canUseElevatedAccess() }
 }
 
 private fun PaneState.openFolder(target: String) {
@@ -348,7 +351,7 @@ private fun localResult(path: String, opts: ListOptions): Result<List<FileItem>>
     return if (items != null) {
         Result.success(FileSort.sort(items, opts.sort, opts.descending))
     } else {
-        Result.failure(IllegalStateException(unreadableMessage(path)))
+        Result.failure(IllegalStateException(FileListing.lastError ?: unreadableMessage(path)))
     }
 }
 
@@ -580,6 +583,7 @@ fun FileManagerScreen(
     remember(context) { AppPrefs.load(context) }
 
     var granted by remember { mutableStateOf(hasStorageAccess(context)) }
+    var accessStatus by remember { mutableStateOf(PrivilegedAccessStatus()) }
     var mounts by remember { mutableStateOf(MountStore.list(context)) }
     val mountLabels = remember(mounts) { mounts.associateWith { mountLabelOf(context, it) } }
     var split by remember { mutableStateOf(false) }
@@ -629,6 +633,12 @@ fun FileManagerScreen(
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
+
+    fun refreshAccess(force: Boolean = false) {
+        scope.launch { accessStatus = PrivilegedFileAccess.detect(force) }
+    }
+
+    LaunchedEffect(Unit) { refreshAccess() }
 
     val activePane = if (split && activeIndex == 1) paneB else paneA
     val activeData = if (split && activeIndex == 1) dataB else dataA
@@ -857,6 +867,7 @@ fun FileManagerScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) granted = hasStorageAccess(context)
+            if (event == Lifecycle.Event.ON_RESUME) refreshAccess()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -864,6 +875,7 @@ fun FileManagerScreen(
 
     LaunchedEffect(paneA.path, paneA.category, refresh, optsA) { loadPane(context, paneA, dataA, optsA) }
     LaunchedEffect(paneB.path, paneB.category, refresh, optsB) { loadPane(context, paneB, dataB, optsB) }
+    LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) { refresh++ }
     LaunchedEffect(paneA.path, paneA.category, paneB.path, paneB.category) { sel.selected.clear() }
     LaunchedEffect(batch.finished) { if (batch.finished) refresh++ }
 
@@ -934,6 +946,7 @@ fun FileManagerScreen(
         activePane.category?.let { activeCat -> add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) }) }
         mounts.forEach { uri -> add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }) }
     }
+    val showRootChip = accessStatus.rootActive || accessStatus.shizukuPermission
 
     val upA = if (paneA.category == null) upTargetOf(paneA) else null
     val upB = if (paneB.category == null) upTargetOf(paneB) else null
@@ -967,6 +980,22 @@ fun FileManagerScreen(
         )
         Spacer(Modifier.height(6.dp))
         FilesChipStrip(locationChips)
+        if (showRootChip) {
+            Spacer(Modifier.height(6.dp))
+            FilesChipStrip(
+                listOf(
+                    FilesChipSpec("Root", activePane.path == "/") {
+                        activePane.history.clear()
+                        activePane.category = null
+                        activePane.path = "/"
+                        query = ""
+                        searchOpen = false
+                        message = null
+                        sel.selected.clear()
+                    },
+                ),
+            )
+        }
         Spacer(Modifier.height(6.dp))
         AnimatedVisibility(
             visible = searchOpen,

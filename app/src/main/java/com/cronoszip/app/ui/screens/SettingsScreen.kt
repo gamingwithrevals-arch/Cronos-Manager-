@@ -39,9 +39,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.BuildConfig
 import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.PrivilegedAccessStatus
+import com.cronoszip.app.data.PrivilegedFileAccess
+import com.cronoszip.app.data.ShizukuHelper
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
@@ -74,6 +79,7 @@ import com.cronoszip.app.util.hasStorageAccess
 import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -86,6 +92,20 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var storageGranted by remember { mutableStateOf(hasStorageAccess(context)) }
     var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+    var accessStatus by remember { mutableStateOf(PrivilegedAccessStatus()) }
+    var checkingAccess by remember { mutableStateOf(false) }
+    var accessMessage by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    fun refreshAccess(force: Boolean = false) {
+        scope.launch {
+            checkingAccess = true
+            accessStatus = PrivilegedFileAccess.detect(force)
+            checkingAccess = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refreshAccess() }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -99,6 +119,7 @@ fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 storageGranted = hasStorageAccess(context)
                 notificationsGranted = hasNotificationPermission(context)
+                refreshAccess()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -184,6 +205,83 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        item { SectionLabel("Root & Shizuku") }
+        item {
+            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Root access", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text(
+                            if (accessStatus.rootAvailable) "Root access is available on this device."
+                            else "No granted su access detected.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    StatusPill(
+                        text = if (checkingAccess) "Checking" else if (accessStatus.rootAvailable) "Available" else "Unavailable",
+                        color = if (accessStatus.rootAvailable) Success else TextSecondary,
+                    )
+                }
+                SettingSwitch(
+                    title = "Use root access",
+                    detail = "Use su for protected paths and device-root browsing.",
+                    checked = AppPrefs.rootAccessEnabled,
+                    enabled = accessStatus.rootAvailable,
+                    onCheckedChange = { AppPrefs.setRootAccessEnabled(context, it) },
+                )
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Shizuku service", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text(
+                            when {
+                                !accessStatus.shizukuRunning -> "Start Shizuku to connect this app."
+                                accessStatus.shizukuPermission -> "Connected and permission granted."
+                                else -> "Service is running; app permission is needed."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    StatusPill(
+                        text = when {
+                            !accessStatus.shizukuRunning -> "Stopped"
+                            accessStatus.shizukuPermission -> "Connected"
+                            else -> "Permission needed"
+                        },
+                        color = if (accessStatus.shizukuPermission) Success else TextSecondary,
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (accessStatus.shizukuRunning && !accessStatus.shizukuPermission) {
+                        PrimaryButton("Connect Shizuku", Modifier.weight(1f)) {
+                            accessMessage = try {
+                                ShizukuHelper.requestPermission()
+                                null
+                            } catch (error: Exception) {
+                                error.message ?: "Could not request Shizuku permission."
+                            }
+                        }
+                    }
+                    SecondaryButton(
+                        text = if (checkingAccess) "Checking…" else "Refresh detection",
+                        modifier = Modifier.weight(1f),
+                        enabled = !checkingAccess,
+                        onClick = { refreshAccess(force = true) },
+                    )
+                }
+                accessMessage?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
             }
         }
@@ -294,9 +392,10 @@ private fun SettingSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     last: Boolean = false,
+    enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 13.dp),
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) { onCheckedChange(!checked) }.padding(vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -304,7 +403,7 @@ private fun SettingSwitch(
             Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
     if (!last) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
 }

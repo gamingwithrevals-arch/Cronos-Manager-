@@ -21,7 +21,11 @@ object FileOperations {
         problemWith(name)?.let { throw IllegalArgumentException(it) }
         val target = File(parent, name)
         if (target.exists()) throw IllegalStateException("A file with that name already exists.")
-        if (!target.mkdirs()) throw IllegalStateException("The folder could not be created.")
+        if (PrivilegedFileAccess.supports(target.absolutePath)) {
+            PrivilegedFileAccess.createFolder(target.absolutePath).getOrThrow()
+        } else if (!target.mkdirs()) {
+            throw IllegalStateException("The folder could not be created.")
+        }
         target
     }
 
@@ -29,12 +33,20 @@ object FileOperations {
         problemWith(name)?.let { throw IllegalArgumentException(it) }
         val target = File(file.parentFile, name)
         if (target.exists()) throw IllegalStateException("A file with that name already exists.")
-        if (!file.renameTo(target)) throw IllegalStateException("The item could not be renamed.")
+        if (PrivilegedFileAccess.supports(file.absolutePath) || PrivilegedFileAccess.supports(target.absolutePath)) {
+            PrivilegedFileAccess.rename(file.absolutePath, target.absolutePath).getOrThrow()
+        } else if (!file.renameTo(target)) {
+            throw IllegalStateException("The item could not be renamed.")
+        }
         target
     }
 
     fun delete(file: File): Result<Unit> = runCatching {
-        if (!file.deleteRecursively()) throw IllegalStateException("The item could not be deleted.")
+        if (PrivilegedFileAccess.supports(file.absolutePath)) {
+            PrivilegedFileAccess.delete(file.absolutePath).getOrThrow()
+        } else if (!file.deleteRecursively()) {
+            throw IllegalStateException("The item could not be deleted.")
+        }
     }
 
     fun copy(src: File, destDir: File): Result<File> = runCatching {
