@@ -1,7 +1,3 @@
-//! The Android bridge. A thin JSON-in, JSON-out layer over `hatchzip-core`,
-//! plus one callback for live progress. All decisions (space, safety,
-//! resuming) are the engine's; this file only reports them.
-
 mod compress;
 
 use std::io::ErrorKind;
@@ -84,7 +80,6 @@ fn default_replace() -> String {
     "none".into()
 }
 
-/// A failure a front end can act on, not just print.
 struct EngineError {
     code: &'static str,
     message: String,
@@ -351,8 +346,6 @@ fn entry_json(item: &Item) -> Value {
     })
 }
 
-/// Proves the password before anything is read or changed. An encrypted archive
-/// with no password is PASSWORD_NEEDED, and a wrong one is WRONG_PASSWORD.
 fn require_password(job: &engine::Job, password: Option<&str>) -> anyhow::Result<()> {
     if !job.encrypted() {
         return Ok(());
@@ -896,39 +889,4 @@ pub extern "system" fn Java_com_cronoszip_app_engine_NativeBridge_nativeCancel<'
     _this: JObject<'local>,
 ) {
     STOP.store(true, Ordering::SeqCst);
-}
-```[span_0](start_span)[span_0](end_span)
-
----
-
-### 2. NEW FILE: `app/src/main/java/com/cronoszip/app/data/ShizukuHelper.kt`
-```kotlin
-package com.cronoszip.app.data
-
-import android.content.pm.PackageManager
-import rikka.shizuku.Shizuku
-
-object ShizukuHelper {
-    fun isRunning(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
-
-    fun hasPermission(): Boolean {
-        if (!isRunning()) return false
-        return runCatching {
-            if (Shizuku.isPreV11()) true
-            else Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
-    }
-
-    fun requestPermission(requestCode: Int = 4409) {
-        runCatching {
-            if (!Shizuku.isPreV11() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                Shizuku.requestPermission(requestCode)
-            }
-        }
-    }
-
-    fun isProtectedAndroidSubdir(path: String): Boolean {
-        val lower = path.lowercase()
-        return lower.contains("/android/data") || lower.contains("/android/obb")
-    }
 }
