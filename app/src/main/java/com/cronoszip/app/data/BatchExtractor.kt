@@ -55,17 +55,20 @@ object BatchExtractor {
             items = paths.map { BatchItem(path = it, name = File(it).name) },
         )
         scope.launch {
-            paths.forEachIndexed { index, path ->
-                if (stopRequested) {
-                    mark(index, BatchStatus.Skipped, "Stopped before this archive started.")
-                } else {
-                    mark(index, BatchStatus.Working, "Extracting…")
-                    val (status, message) =
-                        runOne(path, keepArchive, keepFree, verifyFirst, passwords[path])
-                    mark(index, status, message)
+            try {
+                paths.forEachIndexed { index, path ->
+                    if (stopRequested) {
+                        mark(index, BatchStatus.Skipped, "Stopped before this archive started.")
+                    } else {
+                        mark(index, BatchStatus.Working, "Extracting…")
+                        val (status, message) =
+                            runOne(path, keepArchive, keepFree, verifyFirst, passwords[path])
+                        mark(index, status, message)
+                    }
                 }
+            } finally {
+                _state.update { it.copy(running = false, finished = true) }
             }
-            _state.update { it.copy(running = false, finished = true) }
         }
     }
 
