@@ -55,13 +55,13 @@ object PrivilegedFileAccess {
 
     fun rootAvailableFromCache(): Boolean = synchronized(cacheLock) { cachedRoot == true }
 
-    fun canUseElevatedAccess(): Boolean =
-        (AppPrefs.rootAccessEnabled && rootAvailableFromCache()) ||
-            runCatching { ShizukuHelper.hasPermission() }.getOrDefault(false)
+    fun isRootActive(): Boolean = AppPrefs.rootAccessEnabled && rootAvailableFromCache()
 
-    fun needsElevatedListing(path: String): Boolean {
-        return requiresElevatedListing(path) && canUseElevatedAccess()
-    }
+    fun canUseElevatedAccess(): Boolean =
+        isRootActive() || runCatching { ShizukuHelper.hasPermission() }.getOrDefault(false)
+
+    fun needsElevatedListing(path: String): Boolean =
+        requiresElevatedListing(path) && canUseElevatedAccess()
 
     fun requiresElevatedListing(path: String): Boolean {
         val normalized = path.trimEnd('/').ifEmpty { "/" }
@@ -78,10 +78,18 @@ object PrivilegedFileAccess {
         val script = """
             dir=${'$'}1
             cd "${'$'}dir" 2>/dev/null || { echo "Cannot open directory: ${'$'}dir" >&2; exit 2; }
-            names=${'$'}(ls -1A 2>/dev/null) || exit 0
-            [ -n "${'$'}names" ] || exit 0
-            printf '%s\n' "${'$'}names" | tr '\n' '\0' | xargs -0 stat -L -c '%F	%s	%Y	%n' 2>/dev/null
-            exit 0
+            err=${'$'}(ls -1A 2>&1 >/dev/null)
+            code=${'$'}?
+            if [ "${'$'}code" -ne 0 ]; then
+                printf '%s\n' "${'$'}err" >&2
+                exit "${'$'}code"
+            fi
+            ls -1A | while IFS= read -r name; do
+                [ -n "${'$'}name" ] || continue
+                if [ -d "${'$'}name" ]; then kind=d; else kind=f; fi
+                meta=${'$'}(stat -c '%s	%Y' "${'$'}name" 2>/dev/null) || meta="0	0"
+                printf '%s\t%s\t%s\n' "${'$'}kind" "${'$'}meta" "${'$'}name"
+            done
         """.trimIndent()
         val result = runScript(script, listOf(path)).getOrElse { error ->
             val message = error.message ?: "Elevated directory listing failed."
@@ -89,7 +97,12 @@ object PrivilegedFileAccess {
             throw IllegalStateException(message, error)
         }
         if (result.exitCode != 0) {
-            val message = result.errorMessage("Elevated directory listing failed.")
+            val raw = result.errorMessage("Elevated directory listing failed.")
+            val message = if (raw.contains("Permission denied", ignoreCase = true) && !isRootActive()) {
+                "Permission denied: this system folder requires Root (su). With Shizuku, open /storage/emulated/0/Android/data or /Android/obb."
+            } else {
+                raw
+            }
             FileListing.recordError(message)
             throw IllegalStateException(message)
         }
@@ -101,7 +114,7 @@ object PrivilegedFileAccess {
                 if (fields.size != 4) return@mapNotNull null
                 val name = fields[3].takeIf(String::isNotEmpty) ?: return@mapNotNull null
                 if (!options.showHidden && name.startsWith(".")) return@mapNotNull null
-                val directory = fields[0].lowercase().contains("directory")
+                val directory = fields[0] == "d"
                 FileItem(
                     name = name,
                     path = if (path == "/") "/$name" else "${path.trimEnd('/')}/$name",
@@ -113,7 +126,6 @@ object PrivilegedFileAccess {
             }
             .let { FileSort.sort(it.toList(), options.sort, options.descending) }
     }
-
     fun createFolder(path: String): Result<Unit> = runScriptResult(
         "mkdir \"${'$'}1\"",
         listOf(path),
@@ -230,8 +242,7 @@ object PrivilegedFileAccess {
         args: List<String>,
         input: ByteArray? = null,
     ): Result<CommandResult> = runCatching {
-        val root = AppPrefs.rootAccessEnabled && rootAvailableFromCache()
-        if (root) {
+        if (isRootActive()) {
             val shellCommand = "sh -c ${quote(script)} sh ${args.joinToString(" ", transform = ::quote)}"
             execute(arrayOf("su", "-c", shellCommand), input)
         } else {
