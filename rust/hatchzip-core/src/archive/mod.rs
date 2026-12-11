@@ -93,6 +93,8 @@ impl std::error::Error for Damaged {}
 
 /// The format name of RAR archives in the journal.
 pub const RAR: &str = "rar";
+/// The format identifier for PlayStation PKG containers.
+pub const PKG: &str = "pkg";
 
 /// Whether this build extracts RAR archives. Builds without UnRAR refuse
 /// them before anything is touched.
@@ -281,6 +283,12 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     let n = read_up_to(&mut r, &mut head)?;
     let head = &head[..n];
     let starts = |magic: &[u8]| head.starts_with(magic);
+    if starts(b"\x7fCNT") {
+        bail!(
+            "PS4 PKG container ({PKG}) detected; direct PFS/PKG decryption is not supported in this build, \
+             so source fragments were left untouched"
+        );
+    }
     if starts(b"7z\xBC\xAF\x27\x1C") {
         return Ok("7z");
     }
@@ -289,6 +297,12 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         return Ok("tar");
     }
     let ext = storage.primary().to_string_lossy().to_ascii_lowercase();
+    if ext.ends_with(".pkg") || ext.contains(".pkg.") {
+        bail!(
+            "PS4 PKG file ({PKG}) detected; direct PFS/PKG decryption is not supported in this build, \
+             so source fragments were left untouched"
+        );
+    }
     if starts(b"\x1F\x8B") {
         // Look inside: a plain .gz of one file is not an archive.
         let mut gz = resumable::Gzip::new(
