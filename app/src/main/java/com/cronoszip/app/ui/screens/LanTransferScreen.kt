@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -43,7 +42,6 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Wifi
@@ -104,6 +102,7 @@ import com.cronoszip.app.util.hasStorageAccess
 import com.cronoszip.app.util.requestAllFilesAccess
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,6 +112,10 @@ private enum class LanTab { Share, Connect }
 private const val LAN_PREFS = "cronoszip.lan"
 private const val KEY_LAST_HOST = "last_host"
 private const val KEY_LAST_PORT = "last_port"
+
+private fun closeRemoteAsync(open: FtpRemote) {
+    CoroutineScope(Dispatchers.IO).launch { runCatching { open.close() } }
+}
 
 @Composable
 fun LanTransferScreen(onBack: () -> Unit) {
@@ -156,7 +159,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
-            remote?.let { open -> Thread { open.close() }.start() }
+            remote?.let { closeRemoteAsync(it) }
         }
     }
 
@@ -206,7 +209,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
         }
         prefs.edit().putString(KEY_LAST_HOST, cleanHost).putString(KEY_LAST_PORT, port.toString()).apply()
         host = cleanHost
-        remote?.let { old -> Thread { old.close() }.start() }
+        remote?.let { closeRemoteAsync(it) }
         remote = connected
         val start = withContext(Dispatchers.IO) { connected.currentDirectory() }
         loadFolder(start)
@@ -214,7 +217,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
 
     fun disconnect() {
         LanTransfer.cancel()
-        remote?.let { old -> Thread { old.close() }.start() }
+        remote?.let { closeRemoteAsync(it) }
         remote = null
         entries = emptyList()
         selected = emptySet()
@@ -298,7 +301,6 @@ fun LanTransferScreen(onBack: () -> Unit) {
             }
         }
 
-        // Segmented Frosted-Glass Mode Switcher
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -322,7 +324,6 @@ fun LanTransferScreen(onBack: () -> Unit) {
             )
         }
 
-        // Live Transfer Progress HUD
         var lastProgress by remember { mutableStateOf<LanProgress?>(null) }
         if (liveProgress != null) lastProgress = liveProgress
         AnimatedVisibility(
@@ -631,44 +632,9 @@ private fun ModePill(
 
 @Composable
 private fun ShareRadarOrb(active: Boolean) {
-    val transition = rememberInfiniteTransition(label = "radar")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "radarPulse",
-    )
-
     Box(modifier = Modifier.size(112.dp), contentAlignment = Alignment.Center) {
         if (active) {
-            Box(
-                modifier = Modifier
-                    .size(104.dp)
-                    .graphicsLayer {
-                        val s = 0.65f + (pulse * 0.45f)
-                        scaleX = s
-                        scaleY = s
-                        alpha = (1f - pulse) * 0.55f
-                    }
-                    .clip(CircleShape)
-                    .border(2.dp, CronosCyan, CircleShape),
-            )
-            val second = (pulse + 0.5f) % 1f
-            Box(
-                modifier = Modifier
-                    .size(104.dp)
-                    .graphicsLayer {
-                        val s = 0.65f + (second * 0.45f)
-                        scaleX = s
-                        scaleY = s
-                        alpha = (1f - second) * 0.55f
-                    }
-                    .clip(CircleShape)
-                    .border(2.dp, CronosBlue, CircleShape),
-            )
+            RadarPulseRings()
         }
         Box(
             modifier = Modifier
@@ -689,6 +655,45 @@ private fun ShareRadarOrb(active: Boolean) {
             )
         }
     }
+}
+
+@Composable
+private fun RadarPulseRings() {
+    val transition = rememberInfiniteTransition(label = "radar")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "radarPulse",
+    )
+    Box(
+        modifier = Modifier
+            .size(104.dp)
+            .graphicsLayer {
+                val s = 0.65f + (pulse * 0.45f)
+                scaleX = s
+                scaleY = s
+                alpha = (1f - pulse) * 0.55f
+            }
+            .clip(CircleShape)
+            .border(2.dp, CronosCyan, CircleShape),
+    )
+    val second = (pulse + 0.5f) % 1f
+    Box(
+        modifier = Modifier
+            .size(104.dp)
+            .graphicsLayer {
+                val s = 0.65f + (second * 0.45f)
+                scaleX = s
+                scaleY = s
+                alpha = (1f - second) * 0.55f
+            }
+            .clip(CircleShape)
+            .border(2.dp, CronosBlue, CircleShape),
+    )
 }
 
 @Composable
