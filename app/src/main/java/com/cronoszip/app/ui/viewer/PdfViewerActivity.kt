@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.pdf.PdfRenderer
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -37,7 +38,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -91,12 +92,17 @@ class PdfViewerActivity : ComponentActivity() {
     }
 }
 
+private data class RenderedPage(val image: ImageBitmap, val aspect: Float)
+
 private class PdfSession(
     val pfd: ParcelFileDescriptor,
     val renderer: PdfRenderer,
     val pageCount: Int,
 ) {
+    val cache = LruCache<Int, RenderedPage>(6)
+
     fun close() {
+        cache.evictAll()
         runCatching { renderer.close() }
         runCatching { pfd.close() }
     }
@@ -265,42 +271,40 @@ private fun PdfPageView(
     pageIndex: Int,
     renderDispatcher: kotlinx.coroutines.CoroutineDispatcher,
 ) {
-    var bitmap by remember(session, pageIndex) { mutableStateOf<Bitmap?>(null) }
-    var aspect by remember(session, pageIndex) { mutableFloatStateOf(0.707f) }
-    var pageNumber by remember(pageIndex) { mutableIntStateOf(pageIndex + 1) }
+    val cached = session.cache.get(pageIndex)
+    var rendered by remember(session, pageIndex) { mutableStateOf(cached) }
 
     LaunchedEffect(session, pageIndex) {
-        withContext(renderDispatcher) {
-            runCatching {
+        if (rendered != null) return@LaunchedEffect
+        val loaded = withContext(renderDispatcher) {
+            session.cache.get(pageIndex) ?: runCatching {
                 session.renderer.openPage(pageIndex).use { page ->
-                    val targetWidth = 1440
+                    val targetWidth = 1200
                     val ratio = page.width.toFloat() / page.height.toFloat().coerceAtLeast(1f)
                     val targetHeight = (targetWidth / ratio).toInt().coerceAtLeast(1)
                     val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
                     Canvas(bmp).drawColor(android.graphics.Color.WHITE)
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bmp to ratio
+                    RenderedPage(bmp.asImageBitmap(), ratio).also { session.cache.put(pageIndex, it) }
                 }
-            }.onSuccess { (bmp, ratio) ->
-                aspect = ratio
-                bitmap = bmp
-            }
+            }.getOrNull()
         }
+        if (loaded != null) rendered = loaded
     }
 
-    val rendered = bitmap
+    val page = rendered
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(aspect)
+            .aspectRatio(page?.aspect ?: 0.707f)
             .clip(RoundedCornerShape(12.dp))
             .background(Color.White),
         contentAlignment = Alignment.Center,
     ) {
-        if (rendered != null) {
+        if (page != null) {
             Image(
-                bitmap = rendered.asImageBitmap(),
-                contentDescription = "Page $pageNumber",
+                bitmap = page.image,
+                contentDescription = "Page ${pageIndex + 1}",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.FillWidth,
             )
