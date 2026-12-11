@@ -77,15 +77,11 @@ object PrivilegedFileAccess {
         if (!needsElevatedListing(path)) return null
         val script = """
             dir=${'$'}1
-            [ -d "${'$'}dir" ] || { echo "Not a directory: ${'$'}dir" >&2; exit 2; }
-            for item in "${'$'}dir"/* "${'$'}dir"/.[!.]* "${'$'}dir"/..?*; do
-                [ -e "${'$'}item" ] || [ -L "${'$'}item" ] || continue
-                name=${'$'}{item##*/}
-                [ -n "${'$'}name" ] || continue
-                if [ -d "${'$'}item" ]; then kind=d; else kind=f; fi
-                meta=${'$'}(stat -c '%s	%Y' "${'$'}item" 2>/dev/null) || meta="0	0"
-                printf '%s\t%s\t%s\n' "${'$'}kind" "${'$'}meta" "${'$'}name"
-            done
+            cd "${'$'}dir" 2>/dev/null || { echo "Cannot open directory: ${'$'}dir" >&2; exit 2; }
+            names=${'$'}(ls -1A 2>/dev/null) || exit 0
+            [ -n "${'$'}names" ] || exit 0
+            printf '%s\n' "${'$'}names" | tr '\n' '\0' | xargs -0 stat -L -c '%F	%s	%Y	%n' 2>/dev/null
+            exit 0
         """.trimIndent()
         val result = runScript(script, listOf(path)).getOrElse { error ->
             val message = error.message ?: "Elevated directory listing failed."
@@ -105,7 +101,7 @@ object PrivilegedFileAccess {
                 if (fields.size != 4) return@mapNotNull null
                 val name = fields[3].takeIf(String::isNotEmpty) ?: return@mapNotNull null
                 if (!options.showHidden && name.startsWith(".")) return@mapNotNull null
-                val directory = fields[0] == "d"
+                val directory = fields[0].lowercase().contains("directory")
                 FileItem(
                     name = name,
                     path = if (path == "/") "/$name" else "${path.trimEnd('/')}/$name",
