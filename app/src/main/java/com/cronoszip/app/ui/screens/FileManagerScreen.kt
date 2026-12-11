@@ -272,6 +272,9 @@ private fun insideRoot(path: String): Boolean {
     return path == root || path.startsWith("$root/") || path.startsWith("/storage/")
 }
 
+private fun needsPrivilegedStage(path: String): Boolean =
+    !SafStorage.isSaf(path) && PrivilegedFileAccess.supports(path) && !File(path).canRead()
+
 private fun treeIdOf(uri: Uri): String? {
     if (uri.scheme != "content") return null
     val segments = uri.pathSegments
@@ -403,11 +406,13 @@ private fun pathSuggestionsFor(typed: String): List<String> {
         parent = asFile.parentFile ?: return emptyList()
         prefix = asFile.name
     }
-    if (!parent.isDirectory || !insideRoot(parent.absolutePath)) return emptyList()
+    if (!parent.isDirectory || (!insideRoot(parent.absolutePath) && !PrivilegedFileAccess.canUseElevatedAccess())) {
+        return emptyList()
+    }
     return parent.listFiles()
         .orEmpty()
         .filter { it.isDirectory && (AppPrefs.showHidden || !it.name.startsWith(".")) && it.name.startsWith(prefix, ignoreCase = true) }
-        .filter { insideRoot(it.absolutePath) }
+        .filter { insideRoot(it.absolutePath) || PrivilegedFileAccess.canUseElevatedAccess() }
         .sortedBy { it.name.lowercase() }
         .take(8)
         .map { it.absolutePath }
@@ -432,48 +437,6 @@ private fun docInfo(context: Context, uri: Uri): Pair<String, Boolean>? {
 
 private fun displayNameOf(context: Context, path: String): String =
     if (SafStorage.isSaf(path)) (docInfo(context, Uri.parse(path))?.first ?: path) else File(path).name
-
-private fun openArchiveItem(
-    context: Context,
-    item: FileItem,
-    onArchive: (String) -> Unit,
-    onMessage: (String) -> Unit,
-) {
-    if (SafStorage.isSaf(item.path)) {
-        val uri = Uri.parse(item.path)
-        val local: String? = PinnedStorage.resolveDocumentPath(uri)
-            ?: SafStorage.copyToCache(context, uri, item.name)?.absolutePath
-        if (local != null) onArchive(local)
-        else onMessage("Could not read this archive from mounted storage.")
-    } else {
-        onArchive(item.path)
-    }
-}
-
-private fun openFile(
-    context: Context,
-    item: FileItem,
-    onArchive: (String) -> Unit,
-    onEditText: (FileItem) -> Unit,
-    onMessage: (String) -> Unit,
-) {
-    if (item.directory) return
-    if (isTextEditable(item.name)) {
-        onEditText(item)
-        return
-    }
-    if (!XapkInstaller.isSplitBundle(item.name) && isArchive(item.name)) {
-        openArchiveItem(context, item, onArchive, onMessage)
-        return
-    }
-    if (SafStorage.isSaf(item.path)) {
-        val uri = Uri.parse(item.path)
-        runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
-            .onFailure { onEditText(item) }
-        return
-    }
-    FileOpener.open(context, item.path).onFailure { onEditText(item) }
-}
 
 private fun copyOne(
     context: Context,
@@ -661,6 +624,16 @@ fun FileManagerScreen(
         sel.selected.clear()
     }
 
+    fun jumpToPath(target: String) {
+        activePane.history.clear()
+        activePane.category = null
+        activePane.path = target
+        query = ""
+        searchOpen = false
+        message = null
+        sel.selected.clear()
+    }
+
     fun up(pane: PaneState) {
         if (pane.goUp()) sel.selected.clear()
     }
@@ -679,9 +652,90 @@ fun FileManagerScreen(
         sel.selected.clear()
     }
 
+    fun handleOpenArchive(item: FileItem) {
+        if (SafStorage.isSaf(item.path)) {
+            val uri = Uri.parse(item.path)
+            val local: String? = PinnedStorage.resolveDocumentPath(uri)
+                ?: SafStorage.copyToCache(context, uri, item.name)?.absolutePath
+            if (local != null) onOpenArchive(local)
+            else message = "Could not read this archive from mounted storage."
+            return
+        }
+        if (needsPrivilegedStage(item.path)) {
+            message = "Preparing ${item.name}…"
+            scope.launch {
+                FileOpener.stageForAccess(context, item.path, item.size)
+                    .onSuccess { staged ->
+                        message = null
+                        onOpenArchive(staged.absolutePath)
+                    }
+                    .onFailure { err ->
+                        message = err.message ?: "Could not open archive from protected storage."
+                    }
+            }
+            return
+        }
+        onOpenArchive(item.path)
+    }
+
+    fun handleOpenFile(item: FileItem) {
+        if (item.directory) return
+        if (isTextEditable(item.name)) {
+            editingTextItem = item
+            return
+        }
+        if (!XapkInstaller.isSplitBundle(item.name) && isArchive(item.name)) {
+            handleOpenArchive(item)
+            return
+        }
+        if (SafStorage.isSaf(item.path)) {
+            val uri = Uri.parse(item.path)
+            runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
+                .onFailure { editingTextItem = item }
+            return
+        }
+        if (needsPrivilegedStage(item.path)) {
+            message = "Opening ${item.name}…"
+            scope.launch {
+                FileOpener.stageForAccess(context, item.path, item.size)
+                    .onSuccess { staged ->
+                        message = null
+                        FileOpener.open(context, staged.absolutePath).onFailure { err ->
+                            message = err.message ?: "Could not open ${item.name}."
+                        }
+                    }
+                    .onFailure { err ->
+                        message = err.message ?: "Could not open ${item.name}."
+                    }
+            }
+            return
+        }
+        FileOpener.open(context, item.path).onFailure { editingTextItem = item }
+    }
+
+    fun handleInstallBundle(item: FileItem) {
+        scope.launch {
+            val pathToInstall = if (needsPrivilegedStage(item.path)) {
+                message = "Preparing ${item.name}…"
+                FileOpener.stageForAccess(context, item.path, item.size).getOrElse { err ->
+                    message = err.message ?: "Could not prepare bundle."
+                    return@launch
+                }.absolutePath
+            } else {
+                item.path
+            }
+            message = null
+            XapkInstaller.install(context.applicationContext, pathToInstall)
+        }
+    }
+
     fun promptCompressSingle(item: FileItem) {
         if (SafStorage.isSaf(item.path)) {
             message = "Compression is supported for files on internal storage."
+            return
+        }
+        if (needsPrivilegedStage(item.path)) {
+            message = "Copy protected files to internal storage first to compress."
             return
         }
         val base = if (item.directory) item.name else item.name.substringBeforeLast('.').ifBlank { item.name }
@@ -694,6 +748,25 @@ fun FileManagerScreen(
     fun sharePaths(paths: List<String>) {
         if (paths.isEmpty()) {
             message = "Tap items to select them first."
+            return
+        }
+        if (paths.any { needsPrivilegedStage(it) }) {
+            message = "Preparing files to share…"
+            scope.launch {
+                val resolved = mutableListOf<String>()
+                for (p in paths) {
+                    if (needsPrivilegedStage(p)) {
+                        val staged = FileOpener.stageForAccess(context, p).getOrNull()
+                        if (staged != null) resolved.add(staged.absolutePath)
+                    } else {
+                        resolved.add(p)
+                    }
+                }
+                message = null
+                FileOpener.share(context, resolved).onFailure { err ->
+                    message = err.message ?: "Could not share selected items."
+                }
+            }
             return
         }
         FileOpener.share(context, paths).onFailure { err ->
@@ -793,8 +866,8 @@ fun FileManagerScreen(
 
     fun startTransfer(paths: List<String>, cut: Boolean, dest: String) {
         if (paths.isEmpty()) return
-        if (!SafStorage.isSaf(dest) && !insideRoot(dest)) {
-            message = "Choose a folder inside internal storage or a mounted storage."
+        if (!SafStorage.isSaf(dest) && !insideRoot(dest) && !PrivilegedFileAccess.supports(dest)) {
+            message = "Choose a folder inside internal storage, mounted storage, or an elevated folder."
             return
         }
         val phoneOnly = paths.none { SafStorage.isSaf(it) } && !SafStorage.isSaf(dest)
@@ -805,8 +878,16 @@ fun FileManagerScreen(
         scope.launch {
             val names = withContext(Dispatchers.IO) {
                 val srcNames = paths.map { displayNameOf(context, it) }
-                if (SafStorage.isSaf(dest)) SafTree.conflicts(context, srcNames, Uri.parse(dest))
-                else srcNames.filter { File(dest, it).exists() }
+                when {
+                    SafStorage.isSaf(dest) -> SafTree.conflicts(context, srcNames, Uri.parse(dest))
+                    PrivilegedFileAccess.supports(dest) && !File(dest).canRead() -> {
+                        val existing = runCatching {
+                            PrivilegedFileAccess.list(dest, ListOptions(showHidden = true))
+                        }.getOrNull()?.map { it.name }?.toSet().orEmpty()
+                        srcNames.filter { it in existing }
+                    }
+                    else -> srcNames.filter { File(dest, it).exists() }
+                }
             }
             if (names.isNotEmpty()) pending = PendingTransfer(paths, cut, dest, names)
             else runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
@@ -948,13 +1029,28 @@ fun FileManagerScreen(
         }
     }
 
-    val internalSelected = activePane.category == null && activeMount == null && !SafStorage.isSaf(activePane.path)
+    val androidDataPath = "$root/Android/data"
+    val androidObbPath = "$root/Android/obb"
+    val isAndroidData = activePane.category == null &&
+        (activePane.path == androidDataPath || activePane.path.startsWith("$androidDataPath/"))
+    val isAndroidObb = activePane.category == null &&
+        (activePane.path == androidObbPath || activePane.path.startsWith("$androidObbPath/"))
+    val isSystemRootPath = activePane.category == null && activeMount == null &&
+        !SafStorage.isSaf(activePane.path) && !insideRoot(activePane.path)
+    val internalSelected = activePane.category == null && activeMount == null &&
+        !SafStorage.isSaf(activePane.path) && insideRoot(activePane.path) && !isAndroidData && !isAndroidObb
+
     val locationChips = buildList {
         add(FilesChipSpec("Internal root", internalSelected) { jump(null) })
         activePane.category?.let { activeCat -> add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) }) }
         mounts.forEach { uri -> add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }) }
     }
     val showRootChip = accessStatus.rootActive || accessStatus.shizukuPermission
+    val elevatedChips = listOf(
+        FilesChipSpec("Root", isSystemRootPath) { jumpToPath("/") },
+        FilesChipSpec("Android/data", isAndroidData) { jumpToPath(androidDataPath) },
+        FilesChipSpec("Android/obb", isAndroidObb) { jumpToPath(androidObbPath) },
+    )
 
     val upA = if (paneA.category == null) upTargetOf(paneA) else null
     val upB = if (paneB.category == null) upTargetOf(paneB) else null
@@ -990,19 +1086,7 @@ fun FileManagerScreen(
         FilesChipStrip(locationChips)
         if (showRootChip) {
             Spacer(Modifier.height(6.dp))
-            FilesChipStrip(
-                listOf(
-                    FilesChipSpec("Root", activePane.path == "/") {
-                        activePane.history.clear()
-                        activePane.category = null
-                        activePane.path = "/"
-                        query = ""
-                        searchOpen = false
-                        message = null
-                        sel.selected.clear()
-                    },
-                ),
-            )
+            FilesChipStrip(elevatedChips)
         }
         Spacer(Modifier.height(6.dp))
         AnimatedVisibility(
@@ -1077,9 +1161,9 @@ fun FileManagerScreen(
                         paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
                         compact = true, highlighted = activeIndex == 0, hasUp = upA != null,
                         onActivate = { activeIndex = 0 }, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
-                        onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
-                        onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
+                        onInstallBundle = ::handleInstallBundle,
                         onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1088,9 +1172,9 @@ fun FileManagerScreen(
                         paneB, dataB, sel, sortMode, descending, cycleSort, { descending = !descending },
                         compact = true, highlighted = activeIndex == 1, hasUp = upB != null,
                         onActivate = { activeIndex = 1 }, onNavigate = { navigate(paneB, it) }, onUp = { up(paneB) },
-                        onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
-                        onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
+                        onInstallBundle = ::handleInstallBundle,
                         onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -1100,9 +1184,9 @@ fun FileManagerScreen(
                     paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
                     compact = false, highlighted = false, hasUp = upA != null,
                     onActivate = {}, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
-                    onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                    onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                     onShare = { sharePaths(listOf(it.path)) },
-                    onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
+                    onInstallBundle = ::handleInstallBundle,
                     onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                     onClipboard = ::setClipboard, onDelete = ::deletePaths,
                     modifier = Modifier.fillMaxSize(),
@@ -1177,13 +1261,17 @@ fun FileManagerScreen(
                     },
                     onShare = { sharePaths(sel.selected.toList()) },
                     onZip = {
-                        if (sel.selected.isEmpty()) message = "Tap items to select them first."
-                        else if (activePane.category != null) message = "Open a folder first to save the archive."
-                        else {
-                            zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
-                            zipDestDir = activePane.path
-                            zipName = "Archive.zip"
-                            showCompress = true
+                        when {
+                            sel.selected.isEmpty() -> message = "Tap items to select them first."
+                            activePane.category != null -> message = "Open a folder first to save the archive."
+                            sel.selected.any { needsPrivilegedStage(it) } || needsPrivilegedStage(activePane.path) ->
+                                message = "Copy protected files to internal storage first to compress."
+                            else -> {
+                                zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
+                                zipDestDir = activePane.path
+                                zipName = "Archive.zip"
+                                showCompress = true
+                            }
                         }
                     },
                     onExtract = {
@@ -1191,6 +1279,7 @@ fun FileManagerScreen(
                         when {
                             sel.selected.isEmpty() -> message = "Tap items to select them first."
                             archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar) on phone storage to extract."
+                            archives.any { needsPrivilegedStage(it) } -> message = "Tap a protected archive directly or copy it to internal storage first."
                             batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
                             else -> {
                                 sel.selecting = false
@@ -1422,7 +1511,8 @@ private fun PaneView(
     onActivate: () -> Unit,
     onNavigate: (String) -> Unit,
     onUp: () -> Unit,
-    onOpenArchive: (String) -> Unit,
+    onOpenFile: (FileItem) -> Unit,
+    onExtractArchive: (FileItem) -> Unit,
     onCompress: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onInstallBundle: (FileItem) -> Unit,
@@ -1545,7 +1635,7 @@ private fun PaneView(
                                     when {
                                         sel.selecting -> toggleSelect(sel, item.path)
                                         item.directory -> onNavigate(item.path)
-                                        else -> openFile(context, item, onOpenArchive, onEditText, onMessage)
+                                        else -> onOpenFile(item)
                                     }
                                 },
                                 onMore = {
@@ -1568,7 +1658,7 @@ private fun PaneView(
     actionItem?.let { item ->
         val isBundle = !item.directory && XapkInstaller.isSplitBundle(item.name)
         val isArch = !item.directory && !isBundle && isArchive(item.name)
-        val canZip = !SafStorage.isSaf(item.path)
+        val canZip = !SafStorage.isSaf(item.path) && !needsPrivilegedStage(item.path)
         Dialog(onDismissRequest = { actionItem = null }) {
             GlassModalCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
                 Text(
@@ -1595,7 +1685,7 @@ private fun PaneView(
                     if (isArch) {
                         ActionSheetRow(Icons.Rounded.Archive, "Extract archive", CronosCyan) {
                             actionItem = null
-                            openArchiveItem(context, item, onOpenArchive, onMessage)
+                            onExtractArchive(item)
                         }
                     }
                     if (!item.directory && isTextEditable(item.name)) {
@@ -1771,8 +1861,12 @@ private fun SearchPanel(
         if (typed.startsWith("/")) {
             Text("Jump to folder", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
             Spacer(Modifier.height(6.dp))
-            val exact = File(typed).takeIf { it.isDirectory && insideRoot(it.absolutePath) }
-            if (exact != null) SearchRow(Icons.Rounded.FolderOpen, "Go to ${exact.name}", exact.absolutePath) { onPickPath(exact.absolutePath) }
+            val elevated = PrivilegedFileAccess.canUseElevatedAccess()
+            val exact = File(typed).takeIf { (it.isDirectory && insideRoot(it.absolutePath)) || elevated }
+            if (exact != null) {
+                val label = exact.name.ifBlank { "/" }
+                SearchRow(Icons.Rounded.FolderOpen, "Go to $label", exact.absolutePath) { onPickPath(exact.absolutePath) }
+            }
             suggestions.forEach { path -> SearchRow(Icons.Rounded.Folder, File(path).name, path) { onPickPath(path) } }
             if (exact == null && suggestions.isEmpty()) Text("No folder matches this path yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         } else {
@@ -2308,7 +2402,7 @@ private fun InfoDialog(
     val details by produceState<FileDetails?>(initialValue = null, item.path) {
         value = withContext(Dispatchers.IO) { FileTools.details(item.path) }
     }
-    val canHash = !item.directory && !SafStorage.isSaf(item.path)
+    val canHash = !item.directory && !SafStorage.isSaf(item.path) && File(item.path).canRead()
     val checksums by produceState<FileChecksums?>(initialValue = null, item.path, canHash) {
         value = if (canHash) {
             withContext(Dispatchers.IO) { runCatching { computeFileChecksums(File(item.path)) }.getOrNull() }
