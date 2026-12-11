@@ -1,6 +1,5 @@
 package com.cronoszip.app.lan
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -130,12 +129,11 @@ class LanServerService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
-    @SuppressLint("WakelockTimeout")
     private fun acquireLocks() {
         val power = getSystemService(PowerManager::class.java)
         wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CronosManager:lan")?.apply {
             setReferenceCounted(false)
-            acquire()
+            acquire(WAKELOCK_TIMEOUT_MS)
         }
         val wifi = applicationContext.getSystemService(WifiManager::class.java)
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -203,13 +201,14 @@ class LanServerService : Service() {
         const val ACTION_STOP = "com.cronoszip.app.lan.STOP_SHARING"
         private const val CHANNEL_ID = "lan_share"
         private const val NOTIFICATION_ID = 4201
+        private const val WAKELOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
 
         fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, LanServerService::class.java))
+            runCatching { ContextCompat.startForegroundService(context, Intent(context, LanServerService::class.java)) }
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, LanServerService::class.java).setAction(ACTION_STOP))
+            runCatching { context.stopService(Intent(context, LanServerService::class.java)) }
         }
     }
 }
