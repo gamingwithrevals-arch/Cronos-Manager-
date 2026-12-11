@@ -1,6 +1,7 @@
 package com.cronoszip.app.util
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -76,6 +77,68 @@ object FileOpener {
         }
     }
 
+    fun share(context: Context, paths: List<String>): Result<Unit> = runCatching {
+        val uris = ArrayList<Uri>()
+        val mimes = mutableListOf<String>()
+
+        for (path in paths) {
+            if (path.startsWith("content://")) {
+                val uri = Uri.parse(path)
+                val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "*/*"
+                uris.add(uri)
+                mimes.add(mime)
+            } else {
+                val file = File(path)
+                if (!file.isFile) continue
+                val uri = try {
+                    FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+                } catch (error: IllegalArgumentException) {
+                    throw IllegalArgumentException("Cannot share ${file.name} from this storage.")
+                }
+                uris.add(uri)
+                mimes.add(mimeFor(file.name))
+            }
+        }
+
+        if (uris.isEmpty()) {
+            throw IllegalArgumentException("Select at least one file to share. Folders cannot be shared directly.")
+        }
+
+        val shareMime = commonMime(mimes)
+        val clip = ClipData.newRawUri("Cronos Manager", uris.first()).apply {
+            for (i in 1 until uris.size) addItem(ClipData.Item(uris[i]))
+        }
+
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).apply {
+                type = shareMime
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = shareMime
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        val title = if (uris.size == 1) "Share file" else "Share ${uris.size} files"
+        val chooser = Intent.createChooser(intent, title).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
+    }
+
+    private fun commonMime(mimes: List<String>): String {
+        val unique = mimes.distinct()
+        if (unique.size == 1) return unique.first()
+        val prefixes = unique.map { it.substringBefore('/') }.distinct()
+        return if (prefixes.size == 1 && prefixes.first() != "*") "${prefixes.first()}/*" else "*/*"
+    }
+
     private fun openMedia(context: Context, file: File) {
         val queue = file.parentFile
             ?.listFiles { f -> f.isFile && MediaKinds.isSameKind(f.name, file.name) }
@@ -101,6 +164,11 @@ object FileOpener {
         "xapk" to "application/octet-stream",
         "apks" to "application/octet-stream",
         "apkm" to "application/octet-stream",
+        "zip" to "application/zip",
+        "7z" to "application/x-7z-compressed",
+        "rar" to "application/vnd.rar",
+        "tar" to "application/x-tar",
+        "gz" to "application/gzip",
         "pdf" to "application/pdf",
         "txt" to "text/plain",
         "log" to "text/plain",
