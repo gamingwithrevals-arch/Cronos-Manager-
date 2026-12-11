@@ -171,13 +171,6 @@ sealed interface UiEffect {
     data class RestoreCompleted(val message: String) : UiEffect
 }
 
-data class CheckAttempt(
-    val check: CheckData? = null,
-    val passwordNeeded: Boolean = false,
-    val wrongPassword: Boolean = false,
-    val error: String? = null,
-)
-
 enum class BrowserMode { Archive, Folder }
 
 data class StorageRoot(
@@ -258,32 +251,6 @@ data class DetailsState(
 
 data class PasswordRequest(
     val wrong: Boolean,
-)
-
-data class UpdateInfo(
-    val tagName: String = "",
-    val versionName: String = "",
-    val versionCode: Long = 0,
-    val apkUrl: String = "",
-    val apkName: String = "",
-    val apkSize: Long = 0,
-    val sha256Url: String = "",
-    val sha256: String = "",
-    val body: String = "",
-    val htmlUrl: String = "",
-    val publishedAt: String = "",
-)
-
-data class UpdateState(
-    val checking: Boolean = false,
-    val downloading: Boolean = false,
-    val installable: Boolean = false,
-    val progress: Long = 0L,
-    val total: Long = 0L,
-    val message: String = "",
-    val error: String? = null,
-    val update: UpdateInfo? = null,
-    val apkPath: String? = null,
 )
 
 const val DEFAULT_KEEP_FREE = 2L * 1024L * 1024L * 1024L

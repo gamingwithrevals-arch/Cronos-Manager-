@@ -1,17 +1,12 @@
 package com.cronoszip.app.viewmodel
 
 import android.app.Application
-import android.content.Intent
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cronoszip.app.data.ArchiveConfig
@@ -42,12 +37,8 @@ import com.cronoszip.app.data.SetupOptions
 import com.cronoszip.app.data.StorageRoot
 import com.cronoszip.app.data.TestState
 import com.cronoszip.app.data.UiEffect
-import com.cronoszip.app.data.UpdateInfo
-import com.cronoszip.app.data.UpdateRepository
-import com.cronoszip.app.data.UpdateState
 import com.cronoszip.app.util.hasStorageAccess
 import java.io.File
-import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,7 +52,6 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
     private val repository = ArchiveRepository()
     private val settingsStore = SettingsStore(application)
     private val historyStore = HistoryStore(application)
-    private val updateRepository = UpdateRepository(application)
 
     var settings by mutableStateOf(settingsStore.load())
         private set
@@ -108,20 +98,6 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _details = MutableStateFlow(DetailsState())
     val details = _details.asStateFlow()
-
-    private val _update = MutableStateFlow(UpdateState())
-    val update = _update.asStateFlow()
-
-    val appVersion: String
-        get() = updateRepository.currentVersion().first
-
-    val appVersionCode: Long
-        get() = updateRepository.currentVersion().second
-
-    init {
-        // Check for a newer release every time the app process opens.
-        checkForUpdates()
-    }
 
     fun addPinnedTree(label: String, treeUri: Uri, packageName: String?): String? {
         val items = SafStorage.list(getApplication(), treeUri)
@@ -645,174 +621,6 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (path.isNotBlank()) loadDirectory(path)
         }
-    }
-
-    fun checkForUpdates() {
-        if (_update.value.checking || _update.value.downloading) return
-        _update.value = _update.value.copy(checking = true, error = null, message = "Checking latest release...")
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val info = updateRepository.fetchLatest()
-                withContext(Dispatchers.Main) {
-                    if (info == null) {
-                        _update.value = _update.value.copy(checking = false, error = "Could not check for updates.")
-                    } else {
-                        val currentCode = updateRepository.currentVersion().second
-                        val hasUpdate = info.tagName.isNotBlank() && info.apkUrl.isNotBlank() &&
-                            (if (info.versionCode > 0) {
-                                info.versionCode > currentCode
-                            } else {
-                                isNewerVersion(info.versionName, appVersion)
-                            })
-                        _update.value = _update.value.copy(
-                            checking = false,
-                            update = info,
-                            installable = false,
-                            apkPath = null,
-                            message = if (hasUpdate) {
-                                "Latest: ${info.tagName}. Download to verify and install."
-                            } else {
-                                "You are on the latest version (${appVersion})."
-                            },
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    _update.value = _update.value.copy(checking = false, error = e.message ?: "Update check failed.")
-                }
-            }
-        }
-    }
-
-    fun downloadUpdate() {
-        val info = _update.value.update ?: return
-        if (_update.value.downloading) return
-        if (info.apkUrl.isBlank()) {
-            _update.value = _update.value.copy(error = "The latest release has no APK asset.")
-            return
-        }
-        if (info.sha256.isBlank()) {
-            _update.value = _update.value.copy(error = "The latest release has no .sha256 asset. Refusing an unverified install.")
-            return
-        }
-        _update.value = _update.value.copy(downloading = true, progress = 0, total = 0, error = null, message = "Downloading APK and verifying SHA-256...")
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val file = updateRepository.downloadApk(info) { done, total ->
-                    _update.value = _update.value.copy(progress = done, total = total)
-                }
-                withContext(Dispatchers.Main) {
-                    if (file == null) {
-                        _update.value = _update.value.copy(downloading = false, error = "Download or SHA-256 verification failed.")
-                    } else {
-                        _update.value = _update.value.copy(
-                            downloading = false,
-                            installable = true,
-                            apkPath = file.absolutePath,
-                            message = "Verified. Ready to install.",
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    _update.value = _update.value.copy(downloading = false, error = e.message ?: "Download failed.")
-                }
-            }
-        }
-    }
-
-    fun installUpdate() {
-        val path = _update.value.apkPath ?: return
-        val context = getApplication<Application>()
-        val file = File(path)
-        if (!file.exists()) {
-            _update.value = _update.value.copy(error = "APK missing. Download again.")
-            return
-        }
-        val installedFingerprint = signingFingerprint(packageInfo(null))
-        val candidateFingerprint = signingFingerprint(packageInfo(file.absolutePath))
-        if (installedFingerprint.isNotEmpty() && candidateFingerprint.isNotEmpty() &&
-            installedFingerprint != candidateFingerprint
-        ) {
-            _update.value = _update.value.copy(
-                error = "This APK is signed with a different key than the installed app, so Android cannot update it in place. " +
-                    "Uninstall CronosZip once and install this APK; all later updates will install in place.",
-            )
-            return
-        }
-        val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-        } else {
-            Uri.fromFile(file)
-        }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-        }
-        context.startActivity(Intent.createChooser(intent, "Install CronosZip update").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-
-    private fun packageInfo(path: String?): PackageInfo? {
-        val context = getApplication<Application>()
-        val pm = context.packageManager
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val flags = PackageManager.PackageInfoFlags.of(
-                    PackageManager.GET_SIGNING_CERTIFICATES.toLong(),
-                )
-                if (path == null) pm.getPackageInfo(context.packageName, flags)
-                else pm.getPackageArchiveInfo(path, flags)
-            } else {
-                @Suppress("DEPRECATION")
-                val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    PackageManager.GET_SIGNING_CERTIFICATES
-                } else {
-                    PackageManager.GET_SIGNATURES
-                }
-                if (path == null) pm.getPackageInfo(context.packageName, flag)
-                else pm.getPackageArchiveInfo(path, flag)
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    private fun signingFingerprint(info: PackageInfo?): String {
-        if (info == null) return ""
-        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures
-        } ?: return ""
-        val digest = MessageDigest.getInstance("SHA-256")
-        return signatures.joinToString("|") { signature ->
-            digest.digest(signature.toByteArray())
-                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        }
-    }
-
-    private fun isNewerVersion(latest: String, current: String): Boolean {
-        val a = versionParts(latest)
-        val b = versionParts(current)
-        // Ignore legacy 1.x GitHub releases when running on the 0.3.x+ reset line.
-        if (b.firstOrNull() == 0 && (a.firstOrNull() ?: 0) >= 1) return false
-        for (i in 0 until maxOf(a.size, b.size)) {
-            val x = a.getOrElse(i) { 0 }
-            val y = b.getOrElse(i) { 0 }
-            if (x != y) return x > y
-        }
-        return false
-    }
-
-    private fun versionParts(value: String): List<Int> =
-        value.trim().removePrefix("v").removePrefix("V")
-            .split('.')
-            .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
-
-    fun clearUpdate() {
-        _update.value = UpdateState()
     }
 
     fun updateSettings(newSettings: CronosSettings) {

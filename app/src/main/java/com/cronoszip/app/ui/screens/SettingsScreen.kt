@@ -271,7 +271,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Version ${BuildConfig.VERSION_NAME} (code ${viewModel.appVersionCode})",
+                    text = "Version ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )

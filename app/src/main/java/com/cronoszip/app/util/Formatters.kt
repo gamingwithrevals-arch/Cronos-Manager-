@@ -1,10 +1,8 @@
 package com.cronoszip.app.util
 
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
@@ -47,11 +45,6 @@ fun formatTime(millis: Long?): String {
 
 fun fileName(path: String): String = path.substringAfterLast('/').ifEmpty { path }
 
-fun parentPath(path: String): String? {
-    val parent = File(path).parent ?: return null
-    return parent.takeIf { it != path }
-}
-
 fun formatPercent(fraction: Float): String =
     String.format(Locale.US, "%d%%", (fraction.coerceIn(0f, 1f) * 100).toInt())
 
@@ -81,6 +74,3 @@ fun isArchive(name: String): Boolean {
     val tail = lower.substringAfterLast('.', "")
     return tail.length == 3 && tail.all { it.isDigit() }
 }
-
-fun normalizedSpeed(bytesPerSecond: Double): Double =
-    if (bytesPerSecond.isFinite() && abs(bytesPerSecond) > 1.0) bytesPerSecond else 0.0

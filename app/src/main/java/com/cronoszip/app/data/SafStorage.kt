@@ -67,7 +67,6 @@ object SafStorage {
             null
         }
     }
-
     fun childTreeUri(parentTree: Uri, childDocumentId: String): Uri? {
         val authority = parentTree.authority ?: return null
         return DocumentsContract.buildTreeDocumentUri(authority, childDocumentId)
@@ -217,46 +216,5 @@ object SafStorage {
             index++
         }
         return target
-    }
-}
-
-/** Paste that works across plain files, SAF trees and mixtures of both. */
-object MixedFileOps {
-    fun paste(
-        context: Context,
-        destLocation: String,
-        sourceLocation: String,
-        cut: Boolean,
-    ): Result<String> = runCatching {
-        val destSaf = SafStorage.isSaf(destLocation)
-        val srcSaf = SafStorage.isSaf(sourceLocation)
-        val name = if (srcSaf) {
-            SafStorage.documentName(context, Uri.parse(sourceLocation)) ?: "item"
-        } else {
-            File(sourceLocation).name
-        }
-        if (destSaf) {
-            val destTree = Uri.parse(destLocation)
-            val result = if (srcSaf) {
-                if (cut) SafStorage.move(context, Uri.parse(sourceLocation), destTree, name)
-                else SafStorage.copy(context, Uri.parse(sourceLocation), destTree, name)
-            } else {
-                SafStorage.copyFromFile(context, File(sourceLocation), destTree, name)
-            }
-            result.getOrThrow()
-            if (cut && !srcSaf) {
-                FileOperations.delete(File(sourceLocation)).getOrThrow()
-            }
-            name
-        } else {
-            val destDir = File(destLocation)
-            if (srcSaf) {
-                SafStorage.copyToFile(context, Uri.parse(sourceLocation), destDir, name).getOrThrow()
-                if (cut) SafStorage.delete(context, Uri.parse(sourceLocation)).getOrThrow()
-                name
-            } else {
-                FileOperations.paste(destDir).getOrThrow()?.name ?: name
-            }
-        }
     }
 }

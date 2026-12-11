@@ -40,16 +40,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cronoszip.app.data.AppPrefs
@@ -64,92 +60,6 @@ import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
-
-@Composable
-fun BrandMark(
-    modifier: Modifier = Modifier,
-    animated: Boolean = false,
-) {
-    Canvas(modifier = modifier) {
-        val radius = size.minDimension / 2f
-        val center = Offset(size.width / 2f, size.height / 2f)
-        drawCircle(
-            brush = Brush.linearGradient(
-                colors = listOf(CronosBlue, CronosCyan),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height),
-            ),
-            radius = radius,
-            center = center,
-        )
-        drawCircle(
-            color = GlassWhite.copy(alpha = 0.28f),
-            radius = radius - 1.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.dp.toPx()),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.35f), Color.Transparent),
-                center = Offset(size.width * 0.32f, size.height * 0.24f),
-                radius = radius * 0.9f,
-            ),
-            radius = radius,
-            center = center,
-        )
-        val w = size.width
-        val stroke = w * 0.055f
-        drawLine(Color.White, Offset(w * 0.35f, w * 0.35f), Offset(w * 0.65f, w * 0.35f), stroke, StrokeCap.Round)
-        drawLine(Color.White, Offset(w * 0.65f, w * 0.35f), Offset(w * 0.35f, w * 0.65f), stroke, StrokeCap.Round)
-        drawLine(Color.White, Offset(w * 0.35f, w * 0.65f), Offset(w * 0.65f, w * 0.65f), stroke, StrokeCap.Round)
-        drawCircle(
-            color = if (animated) CronosCyan else Color.White.copy(alpha = 0.8f),
-            radius = w * 0.042f,
-            center = Offset(w * 0.73f, w * 0.27f),
-        )
-    }
-}
-
-@Composable
-fun Wordmark(
-    modifier: Modifier = Modifier,
-    textSize: TextUnit = 42.sp,
-    markSize: Dp = 46.dp,
-    showMark: Boolean = true,
-) {
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (showMark) {
-            BrandMark(modifier = Modifier.size(markSize))
-            Spacer(Modifier.width(11.dp))
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Cronos",
-                style = TextStyle(
-                    color = CronosBlue,
-                    fontSize = textSize,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-1.4).sp,
-                    shadow = Shadow(color = CronosBlue.copy(alpha = 0.45f), blurRadius = 28f),
-                ),
-            )
-            Text(
-                text = "Manager",
-                style = TextStyle(
-                    color = TextPrimary,
-                    fontSize = textSize,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = (-1.4).sp,
-                    shadow = Shadow(color = Color.White.copy(alpha = 0.18f), blurRadius = 22f),
-                ),
-            )
-        }
-    }
-}
 
 /**
  * True translucent frosted glass surface with neutral tint (no hardcoded navy blue).

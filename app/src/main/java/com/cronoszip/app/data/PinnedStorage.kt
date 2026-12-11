@@ -29,7 +29,6 @@ data class PinnedLocation(
         const val KIND_ROOT = "root"
     }
 }
-
 object PinnedStorage {
     private const val PREFS = "cronoszip.pinned"
     private const val KEY = "pinnedLocations"
@@ -148,66 +147,5 @@ object PinnedStorage {
         if (!docId.startsWith("raw:")) return null
         val path = docId.removePrefix("raw:")
         return path.takeIf { File(it).canRead() }
-    }
-}
-
-/** An installed app that exposes SAF storage (a DocumentsProvider). */
-data class DocProviderApp(
-    val label: String,
-    val packageName: String,
-    val authority: String,
-)
-
-object DocumentsProviderApps {
-    private const val ACTION_DOCUMENTS_PROVIDER = "android.content.action.DOCUMENTS_PROVIDER"
-
-    fun list(context: Context): List<DocProviderApp> {
-        val pm = context.packageManager
-        val myPackage = context.packageName
-        return try {
-            @Suppress("DEPRECATION")
-            pm.queryIntentContentProviders(Intent(ACTION_DOCUMENTS_PROVIDER), 0)
-                .mapNotNull { info ->
-                    val provider = info.providerInfo ?: return@mapNotNull null
-                    if (provider.packageName == myPackage) return@mapNotNull null
-                    val label = runCatching { provider.loadLabel(pm).toString() }.getOrNull()
-                        ?: runCatching {
-                            pm.getApplicationInfo(provider.packageName, 0).loadLabel(pm).toString()
-                        }.getOrNull()
-                        ?: provider.packageName
-                    DocProviderApp(label, provider.packageName, provider.authority)
-                }
-                .distinctBy { it.packageName + "/" + it.authority }
-                .sortedBy { it.label.lowercase() }
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    /** Seeds ACTION_OPEN_DOCUMENT_TREE at the provider's root so the user only confirms the folder. */
-    fun initialTreeUri(context: Context, authority: String): Uri? = try {
-        val rootsUri = DocumentsContract.buildRootsUri(authority)
-        context.contentResolver.query(
-            rootsUri,
-            arrayOf(
-                DocumentsContract.Root.COLUMN_ROOT_ID,
-                DocumentsContract.Root.COLUMN_DOCUMENT_ID,
-            ),
-            null,
-            null,
-            null,
-        )?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val docIndex = cursor.getColumnIndex(DocumentsContract.Root.COLUMN_DOCUMENT_ID)
-                val rootIndex = cursor.getColumnIndex(DocumentsContract.Root.COLUMN_ROOT_ID)
-                val documentId = if (docIndex >= 0 && !cursor.isNull(docIndex)) cursor.getString(docIndex) else null
-                val rootId = if (rootIndex >= 0) cursor.getString(rootIndex) else null
-                (documentId ?: rootId)?.let { DocumentsContract.buildTreeDocumentUri(authority, it) }
-            } else {
-                null
-            }
-        }
-    } catch (e: Exception) {
-        null
     }
 }
