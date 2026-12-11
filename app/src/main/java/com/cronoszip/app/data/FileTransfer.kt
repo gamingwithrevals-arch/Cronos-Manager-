@@ -19,10 +19,12 @@ enum class TransferKind { Copy, Move, Delete }
 enum class ConflictPolicy { Merge, Replace, Skip, KeepBoth }
 
 /**
- * Copy, move and delete for real file paths, with byte progress, cancel and safe conflict handling.
- * Moves try a fast rename first, so moving inside one storage volume is instant.
+ * Copy, move and delete for real file paths, with byte progress, cancel, atomic .cronos-part
+ * writes, and safe conflict handling. Moves try a fast rename first.
  */
 object FileTransfer {
+    private const val BUFFER_SIZE = 1024 * 1024
+
     @Volatile
     private var cancelled = false
 
@@ -72,6 +74,7 @@ object FileTransfer {
 
         val total = sources.sumOf { sizeOf(it) }
         val tally = Tally()
+        val buffer = if (kind == TransferKind.Delete) ByteArray(0) else ByteArray(BUFFER_SIZE)
         val title = when (kind) {
             TransferKind.Copy -> "Copying"
             TransferKind.Move -> "Moving"
@@ -89,8 +92,8 @@ object FileTransfer {
         sources.forEach { src ->
             checkCancel()
             when (kind) {
-                TransferKind.Copy -> place(src, dest!!, policy, move = false, tally = tally) { report(src.name) }
-                TransferKind.Move -> place(src, dest!!, policy, move = true, tally = tally) { report(src.name) }
+                TransferKind.Copy -> place(src, dest!!, policy, move = false, tally = tally, buffer = buffer) { report(src.name) }
+                TransferKind.Move -> place(src, dest!!, policy, move = true, tally = tally, buffer = buffer) { report(src.name) }
                 TransferKind.Delete -> deleteTree(src, countBytes = true, tally = tally) { report(src.name) }
             }
             tally.items++
@@ -105,6 +108,7 @@ object FileTransfer {
         policy: ConflictPolicy,
         move: Boolean,
         tally: Tally,
+        buffer: ByteArray,
         step: () -> Unit,
     ) {
         val existing = File(dest, src.name)
@@ -119,7 +123,6 @@ object FileTransfer {
                     target = existing
                 }
                 ConflictPolicy.Merge -> {
-                    // If one is a folder and the other is a file, replace cleanly so copyTree never crashes
                     if (src.isDirectory != existing.isDirectory) {
                         deleteTree(existing, countBytes = false, tally = tally, step = step)
                     }
@@ -132,7 +135,7 @@ object FileTransfer {
             tally.bytes += sizeOf(target)
             return
         }
-        copyTree(src, target, tally, step)
+        copyTree(src, target, tally, buffer, step)
         if (move) deleteTree(src, countBytes = false, tally = tally, step = step)
     }
 
@@ -140,34 +143,43 @@ object FileTransfer {
         if (cancelled) throw InterruptedException("Cancelled")
     }
 
-    private fun copyTree(src: File, dst: File, tally: Tally, step: () -> Unit) {
+    private fun copyTree(src: File, dst: File, tally: Tally, buffer: ByteArray, step: () -> Unit) {
         checkCancel()
         if (Files.isSymbolicLink(src.toPath())) return
         if (src.isDirectory) {
             if (dst.isFile) dst.delete()
             dst.mkdirs()
-            src.listFiles()?.forEach { copyTree(it, File(dst, it.name), tally, step) }
+            src.listFiles()?.forEach { copyTree(it, File(dst, it.name), tally, buffer, step) }
         } else if (src.isFile) {
             if (dst.isDirectory) dst.deleteRecursively()
-            val buffer = ByteArray(256 * 1024)
-            FileInputStream(src).use { input ->
-                FileOutputStream(dst).use { output ->
-                    while (true) {
-                        checkCancel()
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        output.write(buffer, 0, n)
-                        tally.bytes += n
-                        step()
+            val part = File(dst.parentFile, "${dst.name}.cronos-part")
+            try {
+                FileInputStream(src).use { input ->
+                    FileOutputStream(part).use { output ->
+                        while (true) {
+                            checkCancel()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            output.write(buffer, 0, n)
+                            tally.bytes += n
+                            step()
+                        }
                     }
                 }
+                if (dst.exists()) dst.delete()
+                if (!part.renameTo(dst)) {
+                    throw IllegalStateException("Could not finalize ${dst.name}.")
+                }
+            } catch (e: Throwable) {
+                part.delete()
+                throw e
             }
         }
     }
 
     private fun deleteTree(f: File, countBytes: Boolean, tally: Tally, step: () -> Unit) {
         checkCancel()
-        if (!Files.isSymbolicLink(f.toPath()) && f.isDirectory) {
+        if (f.isDirectory && !Files.isSymbolicLink(f.toPath())) {
             f.listFiles()?.forEach { deleteTree(it, countBytes, tally, step) }
         } else if (f.isFile && countBytes) {
             tally.bytes += f.length()
