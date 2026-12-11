@@ -68,6 +68,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Upload
@@ -673,6 +674,16 @@ fun FileManagerScreen(
         showCompress = true
     }
 
+    fun sharePaths(paths: List<String>) {
+        if (paths.isEmpty()) {
+            message = "Tap items to select them first."
+            return
+        }
+        FileOpener.share(context, paths).onFailure { err ->
+            message = err.message ?: "Could not share selected items."
+        }
+    }
+
     val browseRequest = BrowseRequests.pending
     LaunchedEffect(browseRequest) {
         val request = browseRequest ?: return@LaunchedEffect
@@ -1024,6 +1035,7 @@ fun FileManagerScreen(
                         compact = true, highlighted = activeIndex == 0, hasUp = upA != null,
                         onActivate = { activeIndex = 0 }, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
                         onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
                         onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
@@ -1034,6 +1046,7 @@ fun FileManagerScreen(
                         compact = true, highlighted = activeIndex == 1, hasUp = upB != null,
                         onActivate = { activeIndex = 1 }, onNavigate = { navigate(paneB, it) }, onUp = { up(paneB) },
                         onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                        onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
                         onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
@@ -1045,6 +1058,7 @@ fun FileManagerScreen(
                     compact = false, highlighted = false, hasUp = upA != null,
                     onActivate = {}, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
                     onOpenArchive = onOpenArchive, onCompress = ::promptCompressSingle,
+                    onShare = { sharePaths(listOf(it.path)) },
                     onInstallBundle = { bundle -> scope.launch { XapkInstaller.install(context.applicationContext, bundle.path) } },
                     onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
                     onClipboard = ::setClipboard, onDelete = ::deletePaths,
@@ -1111,6 +1125,7 @@ fun FileManagerScreen(
                     },
                     onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
                     onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
+                    onShare = { sharePaths(sel.selected.toList()) },
                     onZip = {
                         if (sel.selected.isEmpty()) message = "Tap items to select them first."
                         else if (activePane.category != null) message = "Open a folder first to save the archive."
@@ -1345,6 +1360,7 @@ private fun PaneView(
     onUp: () -> Unit,
     onOpenArchive: (String) -> Unit,
     onCompress: (FileItem) -> Unit,
+    onShare: (FileItem) -> Unit,
     onInstallBundle: (FileItem) -> Unit,
     onEditText: (FileItem) -> Unit,
     onMessage: (String) -> Unit,
@@ -1522,6 +1538,12 @@ private fun PaneView(
                         ActionSheetRow(Icons.Rounded.Edit, "Edit / View Text", CronosCyan) {
                             actionItem = null
                             onEditText(item)
+                        }
+                    }
+                    if (!item.directory) {
+                        ActionSheetRow(Icons.Rounded.Share, "Share", CronosCyan) {
+                            actionItem = null
+                            onShare(item)
                         }
                     }
                     if (canZip) {
@@ -1950,6 +1972,7 @@ private fun SelectionDock(
     onSelectAll: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
+    onShare: () -> Unit,
     onZip: () -> Unit,
     onExtract: () -> Unit,
     onDelete: () -> Unit,
@@ -1970,6 +1993,7 @@ private fun SelectionDock(
                 item { GlassChip("Copy", selected = count > 0, onClick = onCopy) }
                 item { GlassChip("Move", onClick = onMove) }
             }
+            item { GlassChip("Share", onClick = onShare) }
             item { GlassChip("Pack", selected = count > 0, onClick = onZip) }
             item { GlassChip("Extract", selected = archiveCount > 0, onClick = onExtract) }
             item { GlassChip("Delete", onClick = onDelete) }
