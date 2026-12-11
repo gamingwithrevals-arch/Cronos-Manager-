@@ -1,8 +1,57 @@
 package com.cronoszip.app.util
 
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.CRC32
+
+data class FileChecksums(
+    val md5: String,
+    val sha1: String,
+    val sha256: String,
+    val crc32: String,
+)
+
+fun computeFileChecksums(file: File): FileChecksums? {
+    if (!file.isFile || !file.canRead()) return null
+    val md5 = MessageDigest.getInstance("MD5")
+    val sha1 = MessageDigest.getInstance("SHA-1")
+    val sha256 = MessageDigest.getInstance("SHA-256")
+    val crc32 = CRC32()
+    val buffer = ByteArray(256 * 1024)
+
+    FileInputStream(file).use { input ->
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            md5.update(buffer, 0, read)
+            sha1.update(buffer, 0, read)
+            sha256.update(buffer, 0, read)
+            crc32.update(buffer, 0, read)
+        }
+    }
+
+    return FileChecksums(
+        md5 = md5.digest().toHex(),
+        sha1 = sha1.digest().toHex(),
+        sha256 = sha256.digest().toHex(),
+        crc32 = String.format(Locale.US, "%08x", crc32.value),
+    )
+}
+
+private fun ByteArray.toHex(): String {
+    val out = CharArray(size * 2)
+    val digits = "0123456789abcdef"
+    for (i in indices) {
+        val v = this[i].toInt() and 0xff
+        out[i * 2] = digits[v ushr 4]
+        out[i * 2 + 1] = digits[v and 0x0f]
+    }
+    return String(out)
+}
 
 fun formatBytes(bytes: Long): String {
     if (bytes < 1024) return "$bytes B"
