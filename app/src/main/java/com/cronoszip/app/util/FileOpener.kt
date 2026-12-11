@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.cronoszip.app.data.ConflictPolicy
+import com.cronoszip.app.data.PrivilegedFileAccess
+import com.cronoszip.app.data.TransferKind
 import com.cronoszip.app.ui.viewer.MediaKinds
 import com.cronoszip.app.ui.viewer.MediaPlayerActivity
 import com.cronoszip.app.ui.viewer.PdfViewerActivity
@@ -17,18 +20,51 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * Opens local files inside Cronos Manager's built-in viewers (PDF, media player, text/image viewer,
- * and XAPK/APKS split-APK installer) or hands off to Android's system handler.
- */
 object FileOpener {
     private const val MAX_PLAYLIST_ITEMS = 200
+    private const val MAX_MEMORY_STAGE_BYTES = 32L * 1024L * 1024L
     private val installScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    suspend fun stageForAccess(context: Context, path: String, sizeHint: Long = 0L): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val direct = File(path)
+                if (direct.isFile && direct.canRead()) return@runCatching direct
+                if (!PrivilegedFileAccess.supports(path)) {
+                    throw IllegalStateException("This file cannot be read.")
+                }
+                val name = direct.name.ifBlank { "file" }
+                val extCache = context.externalCacheDir?.let { File(it, "privileged-open").apply { mkdirs() } }
+                if (extCache != null) {
+                    val target = File(extCache, name)
+                    if (target.exists()) target.delete()
+                    val copied = PrivilegedFileAccess.transfer(
+                        TransferKind.Copy,
+                        path,
+                        extCache.absolutePath,
+                        ConflictPolicy.Replace,
+                    )
+                    if (copied.isSuccess && target.isFile && target.canRead()) {
+                        return@runCatching target
+                    }
+                }
+                if (sizeHint > MAX_MEMORY_STAGE_BYTES) {
+                    throw IllegalStateException("File is too large to open directly from protected storage. Copy it to internal storage first.")
+                }
+                val bytes = PrivilegedFileAccess.read(path).getOrThrow()
+                val cacheDir = File(context.cacheDir, "privileged-open").apply { mkdirs() }
+                val staged = File(cacheDir, name)
+                staged.writeBytes(bytes)
+                staged
+            }
+        }
 
     fun open(context: Context, path: String): Result<Unit> = runCatching {
         val file = File(path)
         if (!file.isFile) throw IllegalArgumentException("This item is not a file.")
+        if (!file.canRead()) throw IllegalStateException("This file cannot be read directly.")
 
         if (XapkInstaller.isSplitBundle(file.name)) {
             installScope.launch {
@@ -147,7 +183,6 @@ object FileOpener {
             ?.map { it.absolutePath }
             ?: listOf(file.absolutePath)
 
-        // Cap Intent payload size to prevent Binder TransactionTooLargeException in huge folders.
         val queue = if (all.size <= MAX_PLAYLIST_ITEMS) {
             all
         } else {
