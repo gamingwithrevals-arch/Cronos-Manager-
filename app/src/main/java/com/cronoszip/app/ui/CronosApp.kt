@@ -248,7 +248,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                                 launchSingleTop = true
                             }
                         },
-                        onOpenSearch = {},
+                        onOpenSearch = {
+                            BrowseRequests.pending = BrowseRequest(category = null, folder = null, focusSearch = true)
+                            nav.navigate(Routes.Files) {
+                                popUpTo(Routes.Home) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
                         onOpenBackupApps = { showApps = true },
                         onOpenLan = { nav.navigate(Routes.Lan) },
