@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
  * and XAPK/APKS split-APK installer) or hands off to Android's system handler.
  */
 object FileOpener {
+    private const val MAX_PLAYLIST_ITEMS = 200
     private val installScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     fun open(context: Context, path: String): Result<Unit> = runCatching {
@@ -140,11 +141,22 @@ object FileOpener {
     }
 
     private fun openMedia(context: Context, file: File) {
-        val queue = file.parentFile
+        val all = file.parentFile
             ?.listFiles { f -> f.isFile && MediaKinds.isSameKind(f.name, file.name) }
             ?.sortedBy { it.name.lowercase(Locale.ROOT) }
             ?.map { it.absolutePath }
             ?: listOf(file.absolutePath)
+
+        // Cap Intent payload size to prevent Binder TransactionTooLargeException in huge folders.
+        val queue = if (all.size <= MAX_PLAYLIST_ITEMS) {
+            all
+        } else {
+            val idx = all.indexOf(file.absolutePath).coerceAtLeast(0)
+            val half = MAX_PLAYLIST_ITEMS / 2
+            val start = (idx - half).coerceIn(0, (all.size - MAX_PLAYLIST_ITEMS).coerceAtLeast(0))
+            val end = (start + MAX_PLAYLIST_ITEMS).coerceAtMost(all.size)
+            all.subList(start, end)
+        }
 
         context.startActivity(
             Intent(context, MediaPlayerActivity::class.java).apply {
