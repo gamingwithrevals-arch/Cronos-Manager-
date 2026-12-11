@@ -684,7 +684,7 @@ fn extract_inner(
     let run = Run {
         job,
         journal,
-        paths,
+        paths: paths.clone(),
         stop: &STOP,
         progress,
         keep_free: cfg.keep_free,
@@ -695,6 +695,13 @@ fn extract_inner(
 
     match outcome {
         Outcome::Finished => {
+            if !keep {
+                for fragment in &paths {
+                    if fragment.is_file() {
+                        let _ = std::fs::remove_file(fragment);
+                    }
+                }
+            }
             emitter.phase("complete", "Extraction complete");
             emitter.progress(total, total);
             Ok(json!({
@@ -889,4 +896,39 @@ pub extern "system" fn Java_com_cronoszip_app_engine_NativeBridge_nativeCancel<'
     _this: JObject<'local>,
 ) {
     STOP.store(true, Ordering::SeqCst);
+}
+```[span_0](start_span)[span_0](end_span)
+
+---
+
+### 2. NEW FILE: `app/src/main/java/com/cronoszip/app/data/ShizukuHelper.kt`
+```kotlin
+package com.cronoszip.app.data
+
+import android.content.pm.PackageManager
+import rikka.shizuku.Shizuku
+
+object ShizukuHelper {
+    fun isRunning(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+
+    fun hasPermission(): Boolean {
+        if (!isRunning()) return false
+        return runCatching {
+            if (Shizuku.isPreV11()) true
+            else Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+
+    fun requestPermission(requestCode: Int = 4409) {
+        runCatching {
+            if (!Shizuku.isPreV11() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                Shizuku.requestPermission(requestCode)
+            }
+        }
+    }
+
+    fun isProtectedAndroidSubdir(path: String): Boolean {
+        val lower = path.lowercase()
+        return lower.contains("/android/data") || lower.contains("/android/obb")
+    }
 }
