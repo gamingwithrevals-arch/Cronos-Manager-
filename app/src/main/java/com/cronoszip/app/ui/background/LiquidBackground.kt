@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -27,14 +28,28 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+private val BG_COLORS = listOf(NightBlue, InkBlue, Color(0xFF01040A), Ink)
+private val VIGNETTE_COLORS = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+private val DOT_SPECS = arrayOf(
+    floatArrayOf(0.12f, 0.36f, 2.2f),
+    floatArrayOf(0.89f, 0.24f, 1.6f),
+    floatArrayOf(0.78f, 0.67f, 2.6f),
+    floatArrayOf(0.05f, 0.70f, 1.5f),
+    floatArrayOf(0.52f, 0.08f, 1.3f),
+)
+
 @Composable
 fun LiquidBackground(
     modifier: Modifier = Modifier,
     animate: Boolean = true,
 ) {
-    val drift = if (animate) {
-        val transition = rememberInfiniteTransition(label = "liquid-drift")
-        transition.animateFloat(
+    val drift: Float
+    val wave: Float
+    val pulse: Float
+
+    if (animate) {
+        val transition = rememberInfiniteTransition(label = "liquid-bg")
+        drift = transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -43,13 +58,7 @@ fun LiquidBackground(
             ),
             label = "drift",
         ).value
-    } else {
-        0f
-    }
-
-    val wave = if (animate) {
-        val transition = rememberInfiniteTransition(label = "liquid-wave")
-        transition.animateFloat(
+        wave = transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -58,13 +67,7 @@ fun LiquidBackground(
             ),
             label = "wave",
         ).value
-    } else {
-        0f
-    }
-
-    val pulse = if (animate) {
-        val transition = rememberInfiniteTransition(label = "liquid-pulse")
-        transition.animateFloat(
+        pulse = transition.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -74,13 +77,19 @@ fun LiquidBackground(
             label = "pulse",
         ).value
     } else {
-        0.35f
+        drift = 0f
+        wave = 0f
+        pulse = 0.35f
     }
+
+    val wavePath1 = remember { Path() }
+    val wavePath2 = remember { Path() }
+    val wavePath3 = remember { Path() }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(NightBlue, InkBlue, Color(0xFF01040A), Ink),
+                colors = BG_COLORS,
                 startY = 0f,
                 endY = size.height,
             ),
@@ -115,12 +124,13 @@ fun LiquidBackground(
 
         val center = Offset(size.width / 2f, size.height * 0.13f)
         val ringBase = s * (0.20f + 0.008f * pulse)
+        val stroke1 = Stroke(width = 1.dp.toPx())
         repeat(4) { index ->
             drawCircle(
                 color = Color.White.copy(alpha = 0.045f - index * 0.008f),
                 radius = ringBase + index * s * 0.085f,
                 center = center,
-                style = Stroke(width = 1.dp.toPx()),
+                style = stroke1,
             )
         }
         drawCircle(
@@ -134,46 +144,46 @@ fun LiquidBackground(
         )
 
         drawWave(
+            path = wavePath1,
             yBase = size.height * 0.81f,
             amplitude = s * 0.035f,
             wavelength = size.width * 0.72f,
             phase = wave * tau,
             color = CronosBlue.copy(alpha = 0.16f),
+            stroke = stroke1,
         )
         drawWave(
+            path = wavePath2,
             yBase = size.height * 0.87f,
             amplitude = s * 0.027f,
             wavelength = size.width * 0.54f,
             phase = -wave * tau * 1.35f + 1.3f,
             color = CronosCyan.copy(alpha = 0.10f),
+            stroke = stroke1,
         )
         drawWave(
+            path = wavePath3,
             yBase = size.height * 0.94f,
             amplitude = s * 0.020f,
             wavelength = size.width * 0.86f,
             phase = wave * tau * 0.75f + 2.6f,
             color = Color.White.copy(alpha = 0.055f),
+            stroke = stroke1,
         )
 
-        val dots = listOf(
-            Offset(size.width * 0.12f, size.height * 0.36f) to 2.2f,
-            Offset(size.width * 0.89f, size.height * 0.24f) to 1.6f,
-            Offset(size.width * 0.78f, size.height * 0.67f) to 2.6f,
-            Offset(size.width * 0.05f, size.height * 0.70f) to 1.5f,
-            Offset(size.width * 0.52f, size.height * 0.08f) to 1.3f,
-        )
-        dots.forEachIndexed { index, (point, radius) ->
+        for (index in DOT_SPECS.indices) {
+            val spec = DOT_SPECS[index]
             val alpha = 0.10f + 0.06f * sin((drift * tau + index).toDouble()).toFloat()
             drawCircle(
                 color = Color.White.copy(alpha = alpha.coerceAtLeast(0.02f)),
-                radius = radius.dp.toPx(),
-                center = point,
+                radius = spec[2].dp.toPx(),
+                center = Offset(size.width * spec[0], size.height * spec[1]),
             )
         }
 
         drawRect(
             brush = Brush.radialGradient(
-                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+                colors = VIGNETTE_COLORS,
                 center = Offset(size.width / 2f, size.height * 0.48f),
                 radius = size.maxDimension * 0.78f,
             ),
@@ -194,13 +204,15 @@ private fun DrawScope.softGlow(center: Offset, radius: Float, color: Color) {
 }
 
 private fun DrawScope.drawWave(
+    path: Path,
     yBase: Float,
     amplitude: Float,
     wavelength: Float,
     phase: Float,
     color: Color,
+    stroke: Stroke,
 ) {
-    val path = Path()
+    path.reset()
     path.moveTo(0f, yBase)
     var x = 0f
     val step = 6.dp.toPx().coerceAtLeast(2f)
@@ -223,6 +235,6 @@ private fun DrawScope.drawWave(
     drawPath(
         path = path,
         color = Color.White.copy(alpha = 0.06f),
-        style = Stroke(width = 1.dp.toPx()),
+        style = stroke,
     )
 }
