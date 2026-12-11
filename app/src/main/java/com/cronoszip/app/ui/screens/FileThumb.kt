@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,12 +45,12 @@ import kotlinx.coroutines.withContext
 
 private enum class ThumbKind { Apk, Image, Video, Other }
 
-private val thumbCache = LruCache<String, ImageBitmap>(120)
+private val thumbCache = LruCache<String, ImageBitmap>(160)
 
 private val audioExtensions = setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus")
 
 private fun thumbKindOf(item: FileItem): ThumbKind {
-    if (item.directory) return ThumbKind.Other
+    if (item.directory || item.path.startsWith("content://")) return ThumbKind.Other
     return when (item.name.substringAfterLast('.', "").lowercase()) {
         "apk" -> ThumbKind.Apk
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic" -> ThumbKind.Image
@@ -72,14 +73,14 @@ private fun iconFor(item: FileItem, kind: ThumbKind): ImageVector = when {
 fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val px = with(density) { size.roundToPx() }
+    val px = with(density) { size.roundToPx() }.coerceAtLeast(1)
     val kind = thumbKindOf(item)
-    val thumb by produceState<ImageBitmap?>(initialValue = null, item.path, item.modified, px) {
-        value = if (kind == ThumbKind.Other) {
-            null
-        } else {
-            withContext(Dispatchers.IO) { loadThumb(context, item, kind, px) }
-        }
+    val cacheKey = "${item.path}|${item.modified}|$px"
+    val cached = if (kind == ThumbKind.Other) null else thumbCache.get(cacheKey)
+
+    val thumb by produceState<ImageBitmap?>(initialValue = cached, cacheKey, kind) {
+        if (value != null || kind == ThumbKind.Other) return@produceState
+        value = withContext(Dispatchers.IO) { loadThumb(context, item, kind, px, cacheKey) }
     }
     val tint = if (item.directory) CronosCyan else Color(0xFF9CC7FF)
     Box(
@@ -108,12 +109,11 @@ fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
     }
 }
 
-private fun loadThumb(context: Context, item: FileItem, kind: ThumbKind, px: Int): ImageBitmap? {
-    val key = "${item.path}|${item.modified}|$px"
+private fun loadThumb(context: Context, item: FileItem, kind: ThumbKind, px: Int, key: String): ImageBitmap? {
     thumbCache.get(key)?.let { return it }
     val bitmap: Bitmap? = when (kind) {
         ThumbKind.Image -> decodeImage(item.path, px)
-        ThumbKind.Video -> videoFrame(item.path)
+        ThumbKind.Video -> videoFrame(item.path, px)
         ThumbKind.Apk -> apkIcon(context, item.path, px)
         ThumbKind.Other -> null
     }
@@ -133,12 +133,20 @@ private fun decodeImage(path: String, px: Int): Bitmap? {
     return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
 }
 
-private fun videoFrame(path: String): Bitmap? {
+private fun videoFrame(path: String, px: Int): Bitmap? {
+    val target = (px * 2).coerceAtLeast(64)
     return runCatching {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(path)
-            retriever.getFrameAtTime(0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, target, target)
+            } else {
+                val raw = retriever.getFrameAtTime(0) ?: return@runCatching null
+                val scaled = Bitmap.createScaledBitmap(raw, target, target, true)
+                if (scaled != raw) raw.recycle()
+                scaled
+            }
         } finally {
             retriever.release()
         }
