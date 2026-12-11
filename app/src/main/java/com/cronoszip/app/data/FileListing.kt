@@ -60,19 +60,22 @@ object FileListing {
         } catch (error: SecurityException) {
             null
         } ?: return null
-        val items = children.asSequence()
-            .filter { options.showHidden || !it.name.startsWith(".") }
-            .map { child ->
+        val items = ArrayList<FileItem>(children.size)
+        for (child in children) {
+            val name = child.name
+            if (!options.showHidden && name.startsWith(".")) continue
+            val isDir = child.isDirectory
+            items.add(
                 FileItem(
-                    name = child.name,
+                    name = name,
                     path = child.absolutePath,
-                    directory = child.isDirectory,
-                    size = if (child.isDirectory) 0L else child.length(),
+                    directory = isDir,
+                    size = if (isDir) 0L else child.length(),
                     modified = child.lastModified(),
-                    archive = child.isFile && isArchive(child.name),
-                )
-            }
-            .toList()
+                    archive = !isDir && isArchive(name),
+                ),
+            )
+        }
         return FileSort.sort(items, options.sort, options.descending)
     }
 
@@ -108,7 +111,7 @@ object FileListing {
             null,
         ) ?: return null
         return cursor.use { c ->
-            val items = mutableListOf<FileItem>()
+            val items = ArrayList<FileItem>(c.count.coerceAtLeast(0))
             while (c.moveToNext()) {
                 val id = c.getString(0) ?: continue
                 val name = c.getString(1) ?: continue
