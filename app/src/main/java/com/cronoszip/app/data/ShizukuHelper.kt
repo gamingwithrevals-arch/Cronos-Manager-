@@ -4,6 +4,8 @@ import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
 
 object ShizukuHelper {
+    const val REQUEST_CODE = 4409
+
     fun isRunning(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
     fun hasPermission(): Boolean {
@@ -14,7 +16,7 @@ object ShizukuHelper {
         }.getOrDefault(false)
     }
 
-    fun requestPermission(requestCode: Int = 4409) {
+    fun requestPermission(requestCode: Int = REQUEST_CODE) {
         if (isRunning() &&
             !Shizuku.isPreV11() &&
             Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED

@@ -25,6 +25,15 @@ object PrivilegedFileAccess {
     private val cacheLock = Any()
     private var cachedRoot: Boolean? = null
     private var rootCheckedAt = 0L
+    // Shizuku 13 retains this su-compatible process API as private.
+    private val shizukuProcessMethod by lazy {
+        Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java,
+        ).apply { isAccessible = true }
+    }
 
     suspend fun detect(forceRefresh: Boolean = false): PrivilegedAccessStatus = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -45,9 +54,7 @@ object PrivilegedFileAccess {
         PrivilegedAccessStatus(root, running, permission)
     }
 
-    fun rootAvailableFromCache(): Boolean = synchronized(cacheLock) {
-        cachedRoot == true && System.currentTimeMillis() - rootCheckedAt < ROOT_CACHE_MILLIS
-    }
+    fun rootAvailableFromCache(): Boolean = synchronized(cacheLock) { cachedRoot == true }
 
     fun canUseElevatedAccess(): Boolean =
         (AppPrefs.rootAccessEnabled && rootAvailableFromCache()) ||
@@ -250,7 +257,10 @@ object PrivilegedFileAccess {
     }
 
     private fun executeShizuku(command: Array<String>, input: ByteArray?): CommandResult =
-        executeProcess(input, COMMAND_TIMEOUT_SECONDS) { Shizuku.newProcess(command, null, null) }
+        executeProcess(input, COMMAND_TIMEOUT_SECONDS) {
+            shizukuProcessMethod.invoke(null, command, null, null) as? java.lang.Process
+                ?: throw IllegalStateException("Shizuku did not start a shell process.")
+        }
 
     private fun execute(
         command: Array<String>,

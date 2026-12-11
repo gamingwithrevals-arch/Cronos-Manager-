@@ -179,6 +179,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
 
 private object ExtractionHint {
     var applied: String? = null
@@ -865,12 +866,19 @@ fun FileManagerScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
+            if (requestCode == ShizukuHelper.REQUEST_CODE) refreshAccess()
+        }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) granted = hasStorageAccess(context)
             if (event == Lifecycle.Event.ON_RESUME) refreshAccess()
         }
+        Shizuku.addRequestPermissionResultListener(permissionListener)
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            Shizuku.removeRequestPermissionResultListener(permissionListener)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(paneA.path, paneA.category, refresh, optsA) { loadPane(context, paneA, dataA, optsA) }

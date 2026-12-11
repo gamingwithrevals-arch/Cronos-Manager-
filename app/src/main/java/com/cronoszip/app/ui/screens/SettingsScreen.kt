@@ -80,6 +80,7 @@ import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
 
 @Composable
 fun SettingsScreen(
@@ -115,6 +116,9 @@ fun SettingsScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        val permissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
+            if (requestCode == ShizukuHelper.REQUEST_CODE) refreshAccess()
+        }
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 storageGranted = hasStorageAccess(context)
@@ -122,8 +126,12 @@ fun SettingsScreen(
                 refreshAccess()
             }
         }
+        Shizuku.addRequestPermissionResultListener(permissionListener)
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            Shizuku.removeRequestPermissionResultListener(permissionListener)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LazyColumn(
