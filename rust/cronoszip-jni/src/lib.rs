@@ -355,6 +355,7 @@ fn require_password(job: &engine::Job, password: Option<&str>) -> anyhow::Result
         Some(_) => job.check_password(),
     }
 }
+
 fn check_inner(cfg: CheckConfig) -> Result<Value> {
     let archive = PathBuf::from(&cfg.archive);
     let (primary, paths) = session::locate(&archive)?;
