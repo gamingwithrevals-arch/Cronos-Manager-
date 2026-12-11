@@ -1,5 +1,6 @@
 package com.cronoszip.app.ui.screens
 
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -36,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -44,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +70,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val appIconCache = LruCache<String, ImageBitmap>(120)
 
 private val NormalBgGradient = Brush.verticalGradient(
     colors = listOf(
@@ -202,6 +208,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 maxLines = 1,
+                cursorBrush = SolidColor(CronosCyan),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 14.sp,
                     color = TextPrimary,
@@ -342,7 +349,17 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(visibleApps, key = { it.packageName }) { app ->
-                        val iconBitmap = remember(app.packageName) { InstalledApps.icon(context, app.packageName, 112) }
+                        val cachedIcon = appIconCache.get(app.packageName)
+                        val iconImage by produceState<ImageBitmap?>(initialValue = cachedIcon, app.packageName) {
+                            if (value != null) return@produceState
+                            val loaded = withContext(Dispatchers.IO) {
+                                InstalledApps.icon(context, app.packageName, 112)?.asImageBitmap()
+                            }
+                            if (loaded != null) {
+                                appIconCache.put(app.packageName, loaded)
+                                value = loaded
+                            }
+                        }
                         val isSaving = activePackage == app.packageName
                         Row(
                             modifier = Modifier
@@ -356,9 +373,10 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (iconBitmap != null) {
+                            val bitmap = iconImage
+                            if (bitmap != null) {
                                 Image(
-                                    bitmap = iconBitmap.asImageBitmap(),
+                                    bitmap = bitmap,
                                     contentDescription = app.label,
                                     modifier = Modifier
                                         .size(44.dp)
