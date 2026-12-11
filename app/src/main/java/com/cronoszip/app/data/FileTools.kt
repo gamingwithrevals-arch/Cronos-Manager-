@@ -1,10 +1,11 @@
 package com.cronoszip.app.data
 
 import com.cronoszip.app.util.FileOpener
+import com.cronoszip.app.util.computeFileChecksums
 import java.io.File
 import java.nio.file.Files
+import java.util.Locale
 
-/** Details shown in the Info dialog for a file or folder on phone storage. */
 data class FileDetails(
     val path: String,
     val isDirectory: Boolean,
@@ -17,8 +18,20 @@ data class FileDetails(
     val mime: String,
 )
 
+data class BatchRenamePreview(
+    val source: File,
+    val targetName: String,
+    val collision: Boolean,
+)
+
+data class StorageBreakdown(
+    val totalScannedBytes: Long,
+    val folderSizes: List<Pair<String, Long>>,
+    val largeFiles: List<File>,
+    val duplicateGroups: List<List<File>>,
+)
+
 object FileTools {
-    /** Stop counting after this many files so a huge folder still finishes. */
     private const val SIZE_FILE_LIMIT = 200_000
 
     fun details(path: String): FileDetails? {
@@ -38,7 +51,6 @@ object FileTools {
         )
     }
 
-    /** Total size of everything inside [dir]. Symbolic links are not followed. */
     fun folderSize(dir: File): Long {
         var total = 0L
         var seen = 0
@@ -54,7 +66,6 @@ object FileTools {
         return total
     }
 
-    /** Creates an empty file named [name] inside [dir]. Fails if the name is taken. */
     fun createFile(dir: File, name: String): Result<File> = runCatching {
         val problem = nameProblem(name)
         if (problem != null) throw IllegalArgumentException(problem)
@@ -72,4 +83,90 @@ object FileTools {
         name.length > 240 -> "The name is too long."
         else -> null
     }
+}
+
+fun buildRenamePreview(
+    files: List<File>,
+    prefix: String,
+    suffix: String,
+    startIndex: Int = 1,
+    findText: String = "",
+    replaceText: String = "",
+    keepExtension: Boolean = true,
+): List<BatchRenamePreview> {
+    val siblingNames = files.firstOrNull()?.parentFile?.list()?.toSet().orEmpty()
+    val planned = mutableSetOf<String>()
+    return files.mapIndexed { idx, file ->
+        val ext = if (keepExtension && file.isFile && file.name.contains('.')) {
+            "." + file.name.substringAfterLast('.')
+        } else {
+            ""
+        }
+        val rawBase = if (ext.isNotEmpty() && file.name.endsWith(ext, ignoreCase = true)) {
+            file.name.dropLast(ext.length)
+        } else {
+            file.name
+        }
+        val replaced = if (findText.isNotEmpty()) rawBase.replace(findText, replaceText) else rawBase
+        val numbered = if (startIndex >= 0) {
+            "$prefix$replaced${suffix}_${String.format(Locale.US, "%02d", startIndex + idx)}$ext"
+        } else {
+            "$prefix$replaced$suffix$ext"
+        }
+        val clean = numbered.replace('/', '_').replace('\\', '_').trim().ifBlank { file.name }
+        val conflict = clean != file.name && (clean in siblingNames || clean in planned)
+        planned.add(clean)
+        BatchRenamePreview(source = file, targetName = clean, collision = conflict)
+    }
+}
+
+fun analyzeStorage(root: File, largeThresholdBytes: Long = 100L * 1024L * 1024L): StorageBreakdown {
+    if (!root.isDirectory) {
+        return StorageBreakdown(0L, emptyList(), emptyList(), emptyList())
+    }
+    val topFolders = mutableListOf<Pair<String, Long>>()
+    val allFiles = mutableListOf<File>()
+    var totalBytes = 0L
+
+    root.listFiles()?.forEach { child ->
+        if (Files.isSymbolicLink(child.toPath())) return@forEach
+        if (child.isDirectory) {
+            val sz = FileTools.folderSize(child)
+            topFolders.add(child.name to sz)
+            totalBytes += sz
+            child.walkTopDown()
+                .onEnter { d -> !Files.isSymbolicLink(d.toPath()) }
+                .filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }
+                .forEach { allFiles.add(it) }
+        } else if (child.isFile) {
+            val len = child.length()
+            totalBytes += len
+            allFiles.add(child)
+        }
+    }
+
+    val large = allFiles.filter { it.length() >= largeThresholdBytes }
+        .sortedByDescending { it.length() }
+        .take(50)
+
+    val duplicates = allFiles
+        .filter { it.length() >= 1024L }
+        .groupBy { it.length() }
+        .values
+        .filter { it.size > 1 }
+        .flatMap { sameSizeGroup ->
+            sameSizeGroup
+                .groupBy { f -> runCatching { computeFileChecksums(f)?.sha256 }.getOrNull().orEmpty() }
+                .filterKeys { it.isNotEmpty() }
+                .values
+                .filter { it.size > 1 }
+        }
+        .take(30)
+
+    return StorageBreakdown(
+        totalScannedBytes = totalBytes,
+        folderSizes = topFolders.sortedByDescending { it.second },
+        largeFiles = large,
+        duplicateGroups = duplicates,
+    )
 }
