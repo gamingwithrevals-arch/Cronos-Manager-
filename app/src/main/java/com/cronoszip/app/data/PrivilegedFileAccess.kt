@@ -2,6 +2,7 @@ package com.cronoszip.app.data
 
 import android.util.Base64
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
@@ -71,35 +72,96 @@ object PrivilegedFileAccess {
         return protectedAndroid || isDeviceRoot
     }
 
-    fun supports(path: String): Boolean = needsElevatedListing(path)
+    fun supports(path: String): Boolean {
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        if (!isRootActive() && isOwnPrivatePath(normalized)) return false
+        return needsElevatedListing(normalized)
+    }
 
     fun list(path: String, options: ListOptions): List<FileItem>? {
-        if (!needsElevatedListing(path)) return null
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        if (!needsElevatedListing(normalized)) return null
+        if (!isRootActive() && isOwnPrivatePath(normalized)) return null
+
         val script = """
             dir=${'$'}1
             cd "${'$'}dir" 2>/dev/null || { echo "Cannot open directory: ${'$'}dir" >&2; exit 2; }
-            err=${'$'}(ls -1A 2>&1 >/dev/null)
-            code=${'$'}?
-            if [ "${'$'}code" -ne 0 ]; then
-                printf '%s\n' "${'$'}err" >&2
-                exit "${'$'}code"
+            names=${'$'}(ls -1A 2>/dev/null)
+            if [ -z "${'$'}names" ]; then
+                ls -1A >/dev/null || exit ${'$'}?
+                exit 0
             fi
-            ls -1A | while IFS= read -r name; do
+            set -f
+            IFS=${'$'}(printf '\n_')
+            IFS=${'$'}{IFS%_}
+            set --
+            count=0
+            for name in ${'$'}names; do
                 [ -n "${'$'}name" ] || continue
-                if [ -d "${'$'}name" ]; then kind=d; else kind=f; fi
-                meta=${'$'}(stat -c '%s	%Y' "${'$'}name" 2>/dev/null) || meta="0	0"
-                printf '%s\t%s\t%s\n' "${'$'}kind" "${'$'}meta" "${'$'}name"
+                if [ -d "./${'$'}name" ]; then kind=d; else kind=f; fi
+                printf 'K\t%s\t%s\n' "${'$'}kind" "${'$'}name"
+                set -- "${'$'}@" "${'$'}name"
+                count=${'$'}((count + 1))
+                if [ "${'$'}count" -ge 80 ]; then
+                    stat -c 'S${'\t'}%s${'\t'}%Y${'\t'}%n' -- "${'$'}@" 2>/dev/null
+                    set --
+                    count=0
+                fi
             done
+            if [ "${'$'}count" -gt 0 ]; then
+                stat -c 'S${'\t'}%s${'\t'}%Y${'\t'}%n' -- "${'$'}@" 2>/dev/null
+            fi
+            exit 0
         """.trimIndent()
-        val result = runScript(script, listOf(path)).getOrElse { error ->
+
+        val result = runScript(script, listOf(normalized)).getOrElse { error ->
+            val fallback = virtualFallbackList(normalized, options)
+            if (fallback != null) {
+                FileListing.recordError(null)
+                return fallback
+            }
             val message = error.message ?: "Elevated directory listing failed."
             FileListing.recordError(message)
             throw IllegalStateException(message, error)
         }
-        if (result.exitCode != 0) {
+
+        val kinds = LinkedHashMap<String, Boolean>()
+        val stats = HashMap<String, Pair<Long, Long>>()
+        result.stdout.lineSequence().forEach { line ->
+            when {
+                line.startsWith("K\t") -> {
+                    val fields = line.split('\t', limit = 3)
+                    if (fields.size == 3 && fields[2].isNotEmpty()) {
+                        kinds[fields[2]] = fields[1] == "d"
+                    }
+                }
+                line.startsWith("S\t") -> {
+                    val fields = line.split('\t', limit = 4)
+                    if (fields.size == 4 && fields[3].isNotEmpty()) {
+                        val size = fields[1].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        val mtime = (fields[2].toLongOrNull() ?: 0L) * 1000L
+                        stats[fields[3]] = size to mtime
+                    }
+                }
+            }
+        }
+
+        if (kinds.isEmpty() && result.exitCode != 0) {
+            val fallback = virtualFallbackList(normalized, options)
+            if (fallback != null) {
+                FileListing.recordError(null)
+                return fallback
+            }
+            if (isAndroidDataOrObbRoot(normalized)) {
+                val probed = probeAndroidPackageDirs(normalized, options)
+                if (probed.isNotEmpty()) {
+                    FileListing.recordError(null)
+                    return probed
+                }
+            }
             val raw = result.errorMessage("Elevated directory listing failed.")
             val message = if (raw.contains("Permission denied", ignoreCase = true) && !isRootActive()) {
-                "Permission denied: this system folder requires Root (su). With Shizuku, open /storage/emulated/0/Android/data or /Android/obb."
+                "Android blocks direct reading of $normalized without Root (su). With Shizuku you can browse /data/app, /data/local/tmp, /storage/emulated/0/Android/data, and /Android/obb."
             } else {
                 raw
             }
@@ -107,24 +169,222 @@ object PrivilegedFileAccess {
             throw IllegalStateException(message)
         }
 
+        if (kinds.isEmpty() && isAndroidDataOrObbRoot(normalized)) {
+            val probed = probeAndroidPackageDirs(normalized, options)
+            if (probed.isNotEmpty()) {
+                FileListing.recordError(null)
+                return probed
+            }
+        }
+
         FileListing.recordError(null)
-        return result.stdout.lineSequence()
-            .mapNotNull { line ->
-                val fields = line.split('\t', limit = 4)
-                if (fields.size != 4) return@mapNotNull null
-                val name = fields[3].takeIf(String::isNotEmpty) ?: return@mapNotNull null
+        return kinds.entries
+            .mapNotNull { (name, directory) ->
                 if (!options.showHidden && name.startsWith(".")) return@mapNotNull null
-                val directory = fields[0] == "d"
+                val (size, modified) = stats[name] ?: (0L to 0L)
                 FileItem(
                     name = name,
-                    path = if (path == "/") "/$name" else "${path.trimEnd('/')}/$name",
+                    path = if (normalized == "/") "/$name" else "$normalized/$name",
                     directory = directory,
-                    size = if (directory) 0L else fields[1].toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
-                    modified = (fields[2].toLongOrNull() ?: 0L) * 1000L,
+                    size = if (directory) 0L else size,
+                    modified = modified,
                     archive = !directory && com.cronoszip.app.util.isArchive(name),
                 )
             }
-            .let { FileSort.sort(it.toList(), options.sort, options.descending) }
+            .let { FileSort.sort(it, options.sort, options.descending) }
+    }
+
+    private fun isAndroidDataOrObbRoot(normalized: String): Boolean {
+        val lower = normalized.lowercase()
+        return lower.endsWith("/android/data") || lower.endsWith("/android/obb")
+    }
+
+    private fun ownPackageName(): String? = runCatching {
+        File("/proc/self/cmdline")
+            .readBytes()
+            .takeWhile { it != 0.toByte() }
+            .toByteArray()
+            .toString(StandardCharsets.UTF_8)
+            .trim()
+            .substringBefore(':')
+            .takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    private fun isOwnPrivatePath(normalized: String): Boolean {
+        val pkg = ownPackageName() ?: return false
+        return normalized == "/data/data/$pkg" ||
+            normalized.startsWith("/data/data/$pkg/") ||
+            normalized == "/data/user/0/$pkg" ||
+            normalized.startsWith("/data/user/0/$pkg/")
+    }
+
+    private fun listInstalledPackagePaths(): List<Pair<String, String>> {
+        val result = runScript(
+            "pm list packages -f 2>/dev/null || cmd package list packages -f 2>/dev/null",
+            emptyList(),
+        ).getOrNull() ?: return emptyList()
+        return result.stdout.lineSequence()
+            .mapNotNull { rawLine ->
+                val trimmed = rawLine.trim()
+                if (!trimmed.startsWith("package:")) return@mapNotNull null
+                val body = trimmed.removePrefix("package:")
+                val eq = body.lastIndexOf('=')
+                if (eq <= 0 || eq >= body.lastIndex) return@mapNotNull null
+                val apkPath = body.substring(0, eq).trim()
+                val pkg = body.substring(eq + 1).trim()
+                if (apkPath.isEmpty() || pkg.isEmpty()) return@mapNotNull null
+                pkg to apkPath
+            }
+            .toList()
+    }
+
+    private fun virtualFallbackList(normalized: String, options: ListOptions): List<FileItem>? {
+        if (isRootActive()) return null
+        return when {
+            normalized == "/data" -> {
+                val items = listOf("app", "data", "local", "user").map { name ->
+                    FileItem(
+                        name = name,
+                        path = "/data/$name",
+                        directory = true,
+                        size = 0L,
+                        modified = 0L,
+                        archive = false,
+                    )
+                }
+                FileSort.sort(items, options.sort, options.descending)
+            }
+            normalized == "/data/local" -> listOf(
+                FileItem(
+                    name = "tmp",
+                    path = "/data/local/tmp",
+                    directory = true,
+                    size = 0L,
+                    modified = 0L,
+                    archive = false,
+                ),
+            )
+            normalized == "/data/user" -> listOf(
+                FileItem(
+                    name = "0",
+                    path = "/data/user/0",
+                    directory = true,
+                    size = 0L,
+                    modified = 0L,
+                    archive = false,
+                ),
+            )
+            normalized == "/data/app" -> {
+                val seen = LinkedHashSet<String>()
+                val items = listInstalledPackagePaths()
+                    .mapNotNull { (pkg, apkPath) ->
+                        if (!apkPath.startsWith("/data/app/")) return@mapNotNull null
+                        val dir = File(apkPath).parentFile ?: return@mapNotNull null
+                        if (!seen.add(dir.absolutePath)) return@mapNotNull null
+                        FileItem(
+                            name = pkg,
+                            path = dir.absolutePath,
+                            directory = true,
+                            size = 0L,
+                            modified = dir.lastModified(),
+                            archive = false,
+                        )
+                    }
+                if (items.isEmpty()) null else FileSort.sort(items, options.sort, options.descending)
+            }
+            normalized.startsWith("/data/app/") -> {
+                val seen = LinkedHashSet<String>()
+                val items = listInstalledPackagePaths()
+                    .mapNotNull { (pkg, apkPath) ->
+                        val dir = File(apkPath).parentFile ?: return@mapNotNull null
+                        if (dir.parent != normalized) return@mapNotNull null
+                        if (!seen.add(dir.absolutePath)) return@mapNotNull null
+                        FileItem(
+                            name = pkg,
+                            path = dir.absolutePath,
+                            directory = true,
+                            size = 0L,
+                            modified = dir.lastModified(),
+                            archive = false,
+                        )
+                    }
+                if (items.isEmpty()) null else FileSort.sort(items, options.sort, options.descending)
+            }
+            normalized == "/data/data" || normalized == "/data/user/0" -> {
+                val pkg = ownPackageName() ?: return null
+                val ownPath = "$normalized/$pkg"
+                listOf(
+                    FileItem(
+                        name = pkg,
+                        path = ownPath,
+                        directory = true,
+                        size = 0L,
+                        modified = File(ownPath).lastModified(),
+                        archive = false,
+                    ),
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun probeAndroidPackageDirs(dir: String, options: ListOptions): List<FileItem> {
+        val packages = listInstalledPackagePaths().map { it.first }.distinct()
+        if (packages.isEmpty()) return emptyList()
+        val script = """
+            dir=${'$'}1
+            set --
+            count=0
+            while IFS= read -r pkg; do
+                [ -n "${'$'}pkg" ] || continue
+                if [ -d "${'$'}dir/${'$'}pkg" ]; then
+                    printf 'K\t%s\n' "${'$'}pkg"
+                    set -- "${'$'}@" "${'$'}dir/${'$'}pkg"
+                    count=${'$'}((count + 1))
+                    if [ "${'$'}count" -ge 80 ]; then
+                        stat -c 'S${'\t'}%Y${'\t'}%n' -- "${'$'}@" 2>/dev/null
+                        set --
+                        count=0
+                    fi
+                fi
+            done
+            if [ "${'$'}count" -gt 0 ]; then
+                stat -c 'S${'\t'}%Y${'\t'}%n' -- "${'$'}@" 2>/dev/null
+            fi
+            exit 0
+        """.trimIndent()
+        val payload = (packages.joinToString("\n") + "\n").toByteArray(StandardCharsets.UTF_8)
+        val result = runScript(script, listOf(dir), payload).getOrNull() ?: return emptyList()
+        val found = LinkedHashSet<String>()
+        val times = HashMap<String, Long>()
+        result.stdout.lineSequence().forEach { line ->
+            when {
+                line.startsWith("K\t") -> {
+                    val pkg = line.substring(2)
+                    if (pkg.isNotEmpty()) found.add(pkg)
+                }
+                line.startsWith("S\t") -> {
+                    val fields = line.split('\t', limit = 3)
+                    if (fields.size == 3) {
+                        val pkg = fields[2].substringAfterLast('/')
+                        val mtime = (fields[1].toLongOrNull() ?: 0L) * 1000L
+                        if (pkg.isNotEmpty()) times[pkg] = mtime
+                    }
+                }
+            }
+        }
+        return found
+            .map { pkg ->
+                FileItem(
+                    name = pkg,
+                    path = "$dir/$pkg",
+                    directory = true,
+                    size = 0L,
+                    modified = times[pkg] ?: 0L,
+                    archive = false,
+                )
+            }
+            .let { FileSort.sort(it, options.sort, options.descending) }
     }
     fun createFolder(path: String): Result<Unit> = runScriptResult(
         "mkdir \"${'$'}1\"",
