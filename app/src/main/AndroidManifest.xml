@@ -44,6 +44,14 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
@@ -94,6 +102,7 @@
                 <data android:pathPattern=".*\\.gz" />
                 <data android:pathPattern=".*\\.tgz" />
                 <data android:pathPattern=".*\\.xz" />
+                <data android:pathPattern=".*\\.pkg" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -147,3 +156,6 @@
             android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
+```[span_1](start_span)[span_1](end_span)
+
+Say **Next** whenever you want `rust/hatchzip-core/src/archive/mod.rs`!
