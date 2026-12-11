@@ -34,7 +34,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -94,7 +93,8 @@ fun ArchiveViewerScreen(
     var query by remember(path) { mutableStateOf("") }
     var started by remember(path) { mutableStateOf(viewModel.extraction.value.running) }
     var showConflictDialog by remember(path) { mutableStateOf(false) }
-    val extracted = remember(path) { mutableStateListOf<String>() }
+    var extracted by remember(path) { mutableStateOf<Set<String>>(emptySet()) }
+    var latestExtracted by remember(path) { mutableStateOf<String?>(null) }
     val entries = listing?.entries.orEmpty()
 
     LaunchedEffect(path) {
@@ -120,12 +120,15 @@ fun ArchiveViewerScreen(
 
     LaunchedEffect(extraction.currentFile) {
         val file = extraction.currentFile
-        if (started && file != null && file !in extracted) extracted.add(file)
+        if (started && file != null) {
+            latestExtracted = file
+            if (file !in extracted) extracted = extracted + file
+        }
     }
 
     LaunchedEffect(extraction.success) {
         if (started && extraction.success) {
-            entries.forEach { if (it.path !in extracted) extracted.add(it.path) }
+            extracted = entries.mapTo(HashSet(entries.size)) { it.path }
         }
     }
 
@@ -144,15 +147,18 @@ fun ArchiveViewerScreen(
     val finished = started && extraction.success && !extraction.running
     val failure = if (started && !extraction.running && !extraction.success) extraction.errorMessage else null
     val canStart = check != null && check.plan.fits && !viewModel.isChecking && !running
-    val shown = entries
-        .filter { query.isBlank() || it.path.contains(query, ignoreCase = true) }
-        .take(ARCHIVE_MAX_SHOWN)
+    val shown = remember(entries, query) {
+        entries
+            .filter { query.isBlank() || it.path.contains(query, ignoreCase = true) }
+            .take(ARCHIVE_MAX_SHOWN)
+    }
 
     fun extractWithMode(mode: String) {
         showConflictDialog = false
         viewModel.updateReplaceMode(mode)
         started = true
-        extracted.clear()
+        extracted = emptySet()
+        latestExtracted = null
         viewModel.startExtraction()
     }
 
@@ -209,7 +215,7 @@ fun ArchiveViewerScreen(
                     done = extraction.done,
                     total = extraction.total,
                     speed = extraction.speed,
-                    latest = extracted.lastOrNull(),
+                    latest = latestExtracted,
                     count = extracted.size,
                 )
             }
@@ -335,7 +341,8 @@ fun ArchiveViewerScreen(
                 enabled = canStart,
                 onClick = {
                     started = true
-                    extracted.clear()
+                    extracted = emptySet()
+                    latestExtracted = null
                     viewModel.startExtraction()
                 },
             )
