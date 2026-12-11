@@ -9,13 +9,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
-import java.util.zip.ZipFile
 
 data class XapkInstallState(
     val active: Boolean = false,
@@ -28,6 +28,8 @@ data class XapkInstallState(
 
 /** Installs .xapk, .apks, and .apkm split-APK bundles (including OBB payloads) via Android PackageInstaller. */
 object XapkInstaller {
+    private const val COPY_BUFFER_SIZE = 256 * 1024
+
     private val _state = MutableStateFlow(XapkInstallState())
     val state = _state.asStateFlow()
 
@@ -80,6 +82,8 @@ object XapkInstaller {
         _state.value = XapkInstallState(active = true, title = file.name, stage = "Inspecting bundle…", progress = 0.08f)
 
         withContext(Dispatchers.IO) {
+            val installer = context.packageManager.packageInstaller
+            var sessionId = -1
             runCatching {
                 ZipFile(file).use { zip ->
                     val allEntries = zip.entries().asSequence().filter { !it.isDirectory }.toList()
@@ -101,15 +105,14 @@ object XapkInstaller {
                             val dest = File(externalRoot, cleanRel)
                             dest.parentFile?.mkdirs()
                             zip.getInputStream(obb).use { input ->
-                                FileOutputStream(dest).use { output -> input.copyTo(output) }
+                                FileOutputStream(dest).use { output -> input.copyTo(output, COPY_BUFFER_SIZE) }
                             }
                         }
                     }
 
                     _state.value = _state.value.copy(stage = "Staging ${apkEntries.size} APK split(s)…", progress = 0.45f)
-                    val installer = context.packageManager.packageInstaller
                     val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-                    val sessionId = installer.createSession(params)
+                    sessionId = installer.createSession(params)
 
                     installer.openSession(sessionId).use { session ->
                         apkEntries.forEachIndexed { index, entry ->
@@ -117,7 +120,7 @@ object XapkInstaller {
                             val size = entry.size.takeIf { it > 0L } ?: -1L
                             zip.getInputStream(entry).use { input ->
                                 session.openWrite(splitName, 0L, size).use { out ->
-                                    input.copyTo(out)
+                                    input.copyTo(out, COPY_BUFFER_SIZE)
                                     session.fsync(out)
                                 }
                             }
@@ -139,6 +142,9 @@ object XapkInstaller {
                     }
                 }
             }.onFailure { err ->
+                if (sessionId >= 0) {
+                    runCatching { installer.abandonSession(sessionId) }
+                }
                 _state.value = _state.value.copy(
                     active = false,
                     error = err.message ?: "Could not install split APK bundle.",
