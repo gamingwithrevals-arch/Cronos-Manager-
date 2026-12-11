@@ -98,12 +98,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -157,8 +161,10 @@ import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
+import com.cronoszip.app.util.FileChecksums
 import com.cronoszip.app.util.FileOpener
 import com.cronoszip.app.util.XapkInstaller
+import com.cronoszip.app.util.computeFileChecksums
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.util.hasStorageAccess
@@ -171,12 +177,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Remembers which finished extraction the Files screen already jumped to. */
 private object ExtractionHint {
     var applied: String? = null
 }
 
-/** Extensions that open directly inside the built-in Text & Large Text Viewer. */
 private val TEXT_EDITOR_EXTENSIONS = setOf(
     "ini", "cfg", "conf", "config", "txt", "log", "json", "xml",
     "properties", "prop", "sh", "bat", "cmd", "md", "yaml", "yml",
@@ -188,7 +192,6 @@ private fun isTextEditable(name: String): Boolean {
     return ext in TEXT_EDITOR_EXTENSIONS || (name.startsWith(".") && !name.substring(1).contains('.'))
 }
 
-/** File kinds opened from the Home category tiles and Extract quick tool. */
 private enum class Category(val label: String, val extensions: Set<String>, val emptyText: String) {
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
     Movies("Movies", setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v"), "No video files found in internal storage."),
@@ -253,6 +256,7 @@ private object MountStore {
         runCatching { context.contentResolver.releasePersistableUriPermission(uri, GRANT_FLAGS) }
     }
 }
+
 private fun pluralItems(count: Int): String = if (count == 1) "1 item" else "$count items"
 private fun pluralFiles(count: Int): String = if (count == 1) "1 file" else "$count files"
 private fun pluralMatches(count: Int): String = if (count == 1) "1 match" else "$count matches"
@@ -561,6 +565,7 @@ private fun Context.findActivity(): Activity? {
 }
 
 private fun Modifier.glassSurface(radius: Dp = 20.dp): Modifier = liquidGlass(radius)
+
 @Composable
 fun FileManagerScreen(
     viewModel: CronosViewModel,
@@ -1585,7 +1590,7 @@ private fun PaneView(
         }
     }
 
-    infoItem?.let { InfoDialog(item = it, onDismiss = { infoItem = null }) }
+    infoItem?.let { InfoDialog(item = it, onCopied = { onMessage(it) }, onDismiss = { infoItem = null }) }
 
     if (showNewFile) {
         NewFileDialog(pane.path, { onMessage(it); onChanged() }) { showNewFile = false }
@@ -1691,7 +1696,6 @@ private fun ActionSheetRow(
         Text(label, style = MaterialTheme.typography.bodyMedium, color = if (tint == Danger) Danger else TextPrimary, fontWeight = FontWeight.Medium)
     }
 }
-
 @Composable
 private fun SearchPanel(
     query: String,
@@ -1789,6 +1793,7 @@ private fun SearchBar(
             modifier = Modifier.weight(1f).focusRequester(focusRequester),
             singleLine = true,
             maxLines = 1,
+            cursorBrush = SolidColor(CronosCyan),
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = TextPrimary),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
@@ -2232,9 +2237,22 @@ private fun BatchRow(item: BatchItem) {
 }
 
 @Composable
-private fun InfoDialog(item: FileItem, onDismiss: () -> Unit) {
+private fun InfoDialog(
+    item: FileItem,
+    onCopied: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
     val details by produceState<FileDetails?>(initialValue = null, item.path) {
         value = withContext(Dispatchers.IO) { FileTools.details(item.path) }
+    }
+    val canHash = !item.directory && !SafStorage.isSaf(item.path)
+    val checksums by produceState<FileChecksums?>(initialValue = null, item.path, canHash) {
+        value = if (canHash) {
+            withContext(Dispatchers.IO) { runCatching { computeFileChecksums(File(item.path)) }.getOrNull() }
+        } else {
+            null
+        }
     }
     val d = details
     val sizeText = when {
@@ -2252,22 +2270,85 @@ private fun InfoDialog(item: FileItem, onDismiss: () -> Unit) {
             Text("Properties", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
             Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(12.dp))
-            InfoRow("Type", typeText)
-            InfoRow("Size", sizeText)
-            if (d != null && d.isDirectory) InfoRow("Items inside", "${d.items} (direct)")
-            InfoRow("Modified", formatTime(d?.modified ?: item.modified))
-            InfoRow("Hidden", yesNo(d?.hidden ?: item.name.startsWith(".")))
-            if (d != null) {
-                InfoRow("Readable", yesNo(d.readable))
-                InfoRow("Writable", yesNo(d.writable))
+            Spacer(Modifier.height(10.dp))
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                InfoRow("Type", typeText)
+                InfoRow("Size", sizeText)
+                if (d != null && d.isDirectory) InfoRow("Items inside", "${d.items} (direct)")
+                InfoRow("Modified", formatTime(d?.modified ?: item.modified))
+                InfoRow("Hidden", yesNo(d?.hidden ?: item.name.startsWith(".")))
+                if (d != null) {
+                    InfoRow("Readable", yesNo(d.readable))
+                    InfoRow("Writable", yesNo(d.writable))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Location", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Text(d?.path ?: item.path, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+
+                if (canHash) {
+                    Spacer(Modifier.height(10.dp))
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
+                    Spacer(Modifier.height(10.dp))
+                    Text("Checksums (tap to copy)", style = MaterialTheme.typography.labelSmall, color = CronosCyan)
+                    Spacer(Modifier.height(6.dp))
+                    val hashes = checksums
+                    if (hashes == null) {
+                        Text("Calculating MD5, SHA-1, SHA-256 & CRC32…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    } else {
+                        HashRow("CRC32", hashes.crc32) {
+                            clipboard.setText(AnnotatedString(hashes.crc32))
+                            onCopied("Copied CRC32.")
+                        }
+                        HashRow("MD5", hashes.md5) {
+                            clipboard.setText(AnnotatedString(hashes.md5))
+                            onCopied("Copied MD5.")
+                        }
+                        HashRow("SHA-1", hashes.sha1) {
+                            clipboard.setText(AnnotatedString(hashes.sha1))
+                            onCopied("Copied SHA-1.")
+                        }
+                        HashRow("SHA-256", hashes.sha256) {
+                            clipboard.setText(AnnotatedString(hashes.sha256))
+                            onCopied("Copied SHA-256.")
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.height(8.dp))
-            Text("Location", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-            Text(d?.path ?: item.path, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
             Spacer(Modifier.height(16.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
         }
+    }
+}
+
+@Composable
+private fun HashRow(label: String, digest: String, onCopy: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(GlassWhite.copy(alpha = 0.05f))
+            .clickable(onClick = onCopy)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = CronosCyan,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.width(56.dp),
+        )
+        Text(
+            text = digest,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $label", tint = TextSecondary, modifier = Modifier.size(14.dp))
     }
 }
 
