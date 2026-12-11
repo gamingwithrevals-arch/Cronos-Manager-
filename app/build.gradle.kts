@@ -89,6 +89,8 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.commons.net)
+    implementation(libs.rikka.shizuku.api)
+    implementation(libs.rikka.shizuku.provider)
 
     // Built-in video and music player (Media3 ExoPlayer, pure Kotlin/Java: no native build).
     implementation(libs.androidx.media3.exoplayer)
