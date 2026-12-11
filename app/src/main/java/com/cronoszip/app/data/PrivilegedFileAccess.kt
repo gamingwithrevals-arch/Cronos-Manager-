@@ -4,7 +4,7 @@ import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,12 +20,11 @@ data class PrivilegedAccessStatus(
 
 object PrivilegedFileAccess {
     private const val ROOT_CACHE_MILLIS = 30_000L
-    private const val COMMAND_TIMEOUT_SECONDS = 30L
-    private const val ROOT_PROBE_TIMEOUT_SECONDS = 8L
+    private const val COMMAND_TIMEOUT_MILLIS = 30_000L
+    private const val ROOT_PROBE_TIMEOUT_MILLIS = 8_000L
     private val cacheLock = Any()
     private var cachedRoot: Boolean? = null
     private var rootCheckedAt = 0L
-    // Shizuku 13 retains this su-compatible process API as private.
     private val shizukuProcessMethod by lazy {
         Shizuku::class.java.getDeclaredMethod(
             "newProcess",
@@ -84,10 +83,8 @@ object PrivilegedFileAccess {
                 name=${'$'}{item##*/}
                 [ -n "${'$'}name" ] || continue
                 if [ -d "${'$'}item" ]; then kind=d; else kind=f; fi
-                size=${'$'}(stat -c %s "${'$'}item" 2>/dev/null) || size=0
-                modified=${'$'}(stat -c %Y "${'$'}item" 2>/dev/null) || modified=0
-                encoded=${'$'}(printf %s "${'$'}name" | base64 | tr -d '\n')
-                printf '%s\t%s\t%s\t%s\n' "${'$'}kind" "${'$'}size" "${'$'}modified" "${'$'}encoded"
+                meta=${'$'}(stat -c '%s	%Y' "${'$'}item" 2>/dev/null) || meta="0	0"
+                printf '%s\t%s\t%s\n' "${'$'}kind" "${'$'}meta" "${'$'}name"
             done
         """.trimIndent()
         val result = runScript(script, listOf(path)).getOrElse { error ->
@@ -96,19 +93,17 @@ object PrivilegedFileAccess {
             throw IllegalStateException(message, error)
         }
         if (result.exitCode != 0) {
-            val message = result.output.trim().ifBlank { "Elevated directory listing failed." }
+            val message = result.errorMessage("Elevated directory listing failed.")
             FileListing.recordError(message)
             throw IllegalStateException(message)
         }
 
         FileListing.recordError(null)
-        return result.output.lineSequence()
+        return result.stdout.lineSequence()
             .mapNotNull { line ->
                 val fields = line.split('\t', limit = 4)
                 if (fields.size != 4) return@mapNotNull null
-                val name = runCatching {
-                    String(Base64.decode(fields[3], Base64.DEFAULT), StandardCharsets.UTF_8)
-                }.getOrNull()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                val name = fields[3].takeIf(String::isNotEmpty) ?: return@mapNotNull null
                 if (!options.showHidden && name.startsWith(".")) return@mapNotNull null
                 val directory = fields[0] == "d"
                 FileItem(
@@ -147,8 +142,8 @@ object PrivilegedFileAccess {
         "base64 \"${'$'}1\"",
         listOf(path),
     ).map { result ->
-        if (result.exitCode != 0) throw IllegalStateException(result.output.trim().ifBlank { "Could not read the file." })
-        Base64.decode(result.output.trim(), Base64.DEFAULT)
+        if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("Could not read the file."))
+        Base64.decode(result.stdout.trim(), Base64.DEFAULT)
     }
 
     fun readRange(path: String, offset: Long, length: Int): Result<ByteArray> =
@@ -156,8 +151,8 @@ object PrivilegedFileAccess {
             "dd if=\"${'$'}1\" bs=262144 skip=${'$'}(( ${'$'}2 / 262144 )) count=${'$'}(( (${'$'}3 + 262143) / 262144 )) 2>/dev/null | head -c \"${'$'}3\" | base64",
             listOf(path, offset.toString(), length.toString()),
         ).map { result ->
-            if (result.exitCode != 0) throw IllegalStateException(result.output.trim().ifBlank { "Could not read this file." })
-            Base64.decode(result.output.trim(), Base64.DEFAULT)
+            if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("Could not read this file."))
+            Base64.decode(result.stdout.trim(), Base64.DEFAULT)
         }
 
     fun write(path: String, content: ByteArray): Result<Unit> =
@@ -217,7 +212,7 @@ object PrivilegedFileAccess {
                 },
             ),
         ).map { result ->
-            if (result.exitCode != 0) throw IllegalStateException(result.output.trim().ifBlank { "The file operation failed." })
+            if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("The file operation failed."))
             true
         }
     }
@@ -225,11 +220,14 @@ object PrivilegedFileAccess {
     private fun runScriptResult(script: String, args: List<String>, input: ByteArray? = null): Result<Unit> =
         runScript(script, args, input).map { result ->
             if (result.exitCode != 0) {
-                throw IllegalStateException(result.output.trim().ifBlank { "The elevated file operation failed." })
+                throw IllegalStateException(result.errorMessage("The elevated file operation failed."))
             }
         }
 
-    private data class CommandResult(val exitCode: Int, val output: String)
+    private data class CommandResult(val exitCode: Int, val stdout: String, val stderr: String) {
+        fun errorMessage(fallback: String): String =
+            stderr.trim().ifBlank { stdout.trim() }.ifBlank { fallback }
+    }
 
     private fun runScript(
         script: String,
@@ -237,7 +235,7 @@ object PrivilegedFileAccess {
         input: ByteArray? = null,
     ): Result<CommandResult> = runCatching {
         val root = AppPrefs.rootAccessEnabled && rootAvailableFromCache()
-        val command = if (root) {
+        if (root) {
             val shellCommand = "sh -c ${quote(script)} sh ${args.joinToString(" ", transform = ::quote)}"
             execute(arrayOf("su", "-c", shellCommand), input)
         } else {
@@ -246,18 +244,17 @@ object PrivilegedFileAccess {
             }
             executeShizuku(arrayOf("sh", "-c", script, "sh", *args.toTypedArray()), input)
         }
-        command
     }
 
     private fun checkRoot(): Boolean {
         val result = runCatching {
-            execute(arrayOf("su", "-c", "id"), timeoutSeconds = ROOT_PROBE_TIMEOUT_SECONDS)
+            execute(arrayOf("su", "-c", "id"), timeoutMillis = ROOT_PROBE_TIMEOUT_MILLIS)
         }.getOrNull() ?: return false
-        return result.exitCode == 0 && result.output.contains("uid=0")
+        return result.exitCode == 0 && result.stdout.contains("uid=0")
     }
 
     private fun executeShizuku(command: Array<String>, input: ByteArray?): CommandResult =
-        executeProcess(input, COMMAND_TIMEOUT_SECONDS) {
+        executeProcess(input, COMMAND_TIMEOUT_MILLIS) {
             shizukuProcessMethod.invoke(null, command, null, null) as? java.lang.Process
                 ?: throw IllegalStateException("Shizuku did not start a shell process.")
         }
@@ -265,39 +262,53 @@ object PrivilegedFileAccess {
     private fun execute(
         command: Array<String>,
         input: ByteArray? = null,
-        timeoutSeconds: Long = COMMAND_TIMEOUT_SECONDS,
-    ): CommandResult = executeProcess(input, timeoutSeconds) { Runtime.getRuntime().exec(command) }
+        timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
+    ): CommandResult = executeProcess(input, timeoutMillis) { Runtime.getRuntime().exec(command) }
 
     private fun executeProcess(
         input: ByteArray?,
-        timeoutSeconds: Long,
+        timeoutMillis: Long,
         start: () -> java.lang.Process,
     ): CommandResult {
         val process = start()
         val output = ByteArrayOutputStream()
         val errorOutput = ByteArrayOutputStream()
+        val exitCode = AtomicInteger(Int.MIN_VALUE)
         val reader = thread(isDaemon = true, name = "privileged-command-output") {
-            process.inputStream.use { input -> input.copyTo(output) }
+            runCatching { process.inputStream.use { stream -> stream.copyTo(output) } }
         }
         val errorReader = thread(isDaemon = true, name = "privileged-command-errors") {
-            process.errorStream.use { input -> input.copyTo(errorOutput) }
+            runCatching { process.errorStream.use { stream -> stream.copyTo(errorOutput) } }
+        }
+        val waiter = thread(isDaemon = true, name = "privileged-command-wait") {
+            runCatching { exitCode.set(process.waitFor()) }
         }
         try {
-            process.outputStream.use { stream -> input?.let(stream::write) }
+            process.outputStream.use { stream ->
+                input?.let {
+                    stream.write(it)
+                    stream.flush()
+                }
+            }
         } catch (error: Exception) {
-            process.destroyForcibly()
+            runCatching { process.destroy() }
             throw error
         }
-        if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
+        waiter.join(timeoutMillis)
+        if (waiter.isAlive || exitCode.get() == Int.MIN_VALUE) {
+            runCatching { process.destroy() }
+            waiter.join(1_000)
             reader.join(1_000)
             errorReader.join(1_000)
             throw IllegalStateException("The elevated command timed out.")
         }
         reader.join(2_000)
         errorReader.join(2_000)
-        val combined = output.toByteArray() + errorOutput.toByteArray()
-        return CommandResult(process.exitValue(), String(combined, StandardCharsets.UTF_8))
+        return CommandResult(
+            exitCode = exitCode.get(),
+            stdout = String(output.toByteArray(), StandardCharsets.UTF_8),
+            stderr = String(errorOutput.toByteArray(), StandardCharsets.UTF_8),
+        )
     }
 
     private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
