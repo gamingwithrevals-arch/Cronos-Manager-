@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,7 +111,9 @@ import com.cronoszip.app.util.isArchive
 import com.cronoszip.app.util.requestAllFilesAccess
 import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private data class ExternalDrive(
     val label: String,
@@ -138,23 +141,31 @@ fun DashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val compact = configuration.screenWidthDp < 360
-    val rootPath = dashStorageRoot().absolutePath
+    val rootPath = remember { dashStorageRoot().absolutePath }
     var granted by remember { mutableStateOf(dashHasAllFilesAccess()) }
-    var externalDrives by remember { mutableStateOf(detectExternalDrives(context)) }
+    var space by remember { mutableStateOf<VolumeSpace?>(null) }
+    var externalDrives by remember { mutableStateOf<List<ExternalDrive>>(emptyList()) }
+    var refreshTick by remember { mutableIntStateOf(0) }
     var showSearch by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 granted = dashHasAllFilesAccess()
-                externalDrives = detectExternalDrives(context)
+                refreshTick += 1
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val space = remember(rootPath) { volumeSpace(rootPath) }
+    LaunchedEffect(rootPath, refreshTick) {
+        val (loadedSpace, loadedDrives) = withContext(Dispatchers.IO) {
+            volumeSpace(rootPath) to detectExternalDrives(context)
+        }
+        space = loadedSpace
+        externalDrives = loadedDrives
+    }
 
     val categories = listOf(
         DashTileSpec("Images", Icons.Rounded.Image, CronosBlue) { onOpenBrowse("Images", null) },
@@ -218,7 +229,7 @@ fun DashboardScreen(
                 SectionLabel("External storage", trailing = externalDrives.size.toString())
                 externalDrives.forEach { drive ->
                     ExternalDriveCard(drive = drive) {
-                        onOpenBrowse(null, drive.path)
+                        drive.path?.let { onOpenBrowse(null, it) }
                     }
                 }
             }
@@ -283,7 +294,11 @@ private fun DashboardSearchOverlay(
         delay(180)
         searching = true
         FileScan.find(File(rootPath)) { f -> f.name.contains(typed, ignoreCase = true) }
-            .collect { found -> results = FileSort.sort(found, SortMode.Name, descending = false) }
+            .collect { found ->
+                results = withContext(Dispatchers.Default) {
+                    FileSort.sort(found, SortMode.Name, descending = false)
+                }
+            }
         searching = false
     }
 
@@ -547,6 +562,7 @@ private fun DashUsageRing(fraction: Float) {
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "storageRing",
     )
+    val ringBrush = remember { Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)) }
     val percent = (animatedFraction * 100).roundToInt()
     Box(Modifier.size(104.dp), Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -556,7 +572,7 @@ private fun DashUsageRing(fraction: Float) {
             drawArc(Color.White.copy(alpha = 0.10f), -90f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(strokePx, cap = StrokeCap.Round))
             if (animatedFraction > 0f) {
                 drawArc(
-                    Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)),
+                    ringBrush,
                     -90f,
                     360f * animatedFraction,
                     false,
@@ -582,13 +598,14 @@ private fun DashUsageBar(fraction: Float) {
         animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
         label = "storageBar",
     )
+    val barBrush = remember { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
     Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f))) {
         Box(
             Modifier
                 .fillMaxWidth(animatedFraction)
                 .height(8.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
+                .background(barBrush),
         )
     }
 }
