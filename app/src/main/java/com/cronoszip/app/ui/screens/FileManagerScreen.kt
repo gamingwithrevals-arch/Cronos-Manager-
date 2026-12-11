@@ -12,6 +12,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -584,6 +589,7 @@ fun FileManagerScreen(
     val bgCompletedTick by BackgroundFileOps.completedTick.collectAsState()
     val bgLastMessage by BackgroundFileOps.lastMessage.collectAsState()
 
+    var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -650,6 +656,7 @@ fun FileManagerScreen(
             descending = true
         }
         query = ""
+        searchOpen = false
         message = null
         sel.selected.clear()
     }
@@ -678,9 +685,17 @@ fun FileManagerScreen(
             Category.entries.firstOrNull { it.name == name }?.let { jump(it) }
         }
         if (request.focusSearch) {
-            delay(140)
+            searchOpen = true
+        }
+    }
+
+    LaunchedEffect(searchOpen) {
+        if (searchOpen) {
+            delay(120)
             runCatching { searchFocusRequester.requestFocus() }
             keyboardController?.show()
+        } else {
+            keyboardController?.hide()
         }
     }
 
@@ -699,6 +714,7 @@ fun FileManagerScreen(
         activePane.category = null
         activePane.path = SafTree.rootDocumentUri(uri).toString()
         query = ""
+        searchOpen = false
         message = null
         sel.selected.clear()
     }
@@ -881,7 +897,10 @@ fun FileManagerScreen(
                 sel.clipboard = null
                 message = "Cancelled."
             }
-            query.isNotBlank() -> query = ""
+            searchOpen || query.isNotBlank() -> {
+                query = ""
+                searchOpen = false
+            }
             activePane.category != null -> activePane.category = null
             upTarget != null -> up(activePane)
             exitArmed -> context.findActivity()?.finish()
@@ -913,23 +932,42 @@ fun FileManagerScreen(
             title = "Files",
             split = split,
             activeIndex = activeIndex,
+            searchOpen = searchOpen,
             onSelectPane = { activeIndex = it },
             onToggleSplit = {
                 split = !split
                 activeIndex = 0
+            },
+            onToggleSearch = {
+                if (searchOpen) {
+                    query = ""
+                    searchOpen = false
+                } else {
+                    searchOpen = true
+                }
             },
             onMore = { showBrowserMenu = true },
         )
         Spacer(Modifier.height(6.dp))
         FilesChipStrip(locationChips)
         Spacer(Modifier.height(6.dp))
-        SearchBar(
-            query = query,
-            onQuery = { query = it },
-            onClear = { query = "" },
-            focusRequester = searchFocusRequester,
-        )
-        Spacer(Modifier.height(6.dp))
+        AnimatedVisibility(
+            visible = searchOpen,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200)) + fadeOut(tween(150)),
+        ) {
+            Column {
+                SearchBar(
+                    query = query,
+                    onQuery = { query = it },
+                    onClear = {
+                        if (query.isNotEmpty()) query = "" else searchOpen = false
+                    },
+                    focusRequester = searchFocusRequester,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
         if (granted) {
             PathCard(
                 title = activePane.category?.let { "All ${it.label.lowercase()}" } ?: pathTitle(context, activePane.path),
@@ -967,6 +1005,7 @@ fun FileManagerScreen(
                     onPickPath = {
                         navigate(activePane, it)
                         query = ""
+                        searchOpen = false
                     },
                     onPickItem = { item ->
                         if (item.directory) navigate(activePane, item.path)
@@ -975,6 +1014,7 @@ fun FileManagerScreen(
                             message = "Found ${item.name}."
                         }
                         query = ""
+                        searchOpen = false
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1735,10 +1775,8 @@ private fun SearchBar(
                 }
             },
         )
-        if (query.isNotEmpty()) {
-            IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Close, "Clear search", tint = TextSecondary, modifier = Modifier.size(16.dp))
-            }
+        IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Rounded.Close, "Close search", tint = TextSecondary, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -1764,8 +1802,10 @@ private fun TopBar(
     title: String,
     split: Boolean,
     activeIndex: Int,
+    searchOpen: Boolean,
     onSelectPane: (Int) -> Unit,
     onToggleSplit: () -> Unit,
+    onToggleSearch: () -> Unit,
     onMore: () -> Unit,
 ) {
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1795,6 +1835,23 @@ private fun TopBar(
             contentAlignment = Alignment.Center,
         ) {
             Text(if (split) "Single" else "Dual pane", style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1)
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(if (searchOpen) CronosBlue.copy(alpha = 0.35f) else GlassWhite.copy(alpha = 0.08f))
+                .border(1.dp, if (searchOpen) CronosCyan.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f), CircleShape)
+                .bounceClick(pressedScale = 0.90f, onClick = onToggleSearch),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search files",
+                tint = if (searchOpen) CronosCyan else TextPrimary,
+                modifier = Modifier.size(18.dp),
+            )
         }
         Spacer(Modifier.width(6.dp))
         Box(
