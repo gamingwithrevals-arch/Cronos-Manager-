@@ -607,7 +607,6 @@ fun FileManagerScreen(
     var showBrowserMenu by remember { mutableStateOf(false) }
     var showBatch by remember { mutableStateOf(false) }
     var showBatchRename by remember { mutableStateOf(false) }
-    var showStorageAnalyzer by remember { mutableStateOf(false) }
     var batchArchives by remember { mutableStateOf<List<String>>(emptyList()) }
     var batchPasswords by remember { mutableStateOf(emptyPasswords()) }
     var passwordQueue by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -698,7 +697,7 @@ fun FileManagerScreen(
         activeIndex = 0
         activePane.history.clear()
         activePane.category = null
-        request.folder?.let { activePane.path = it }
+        activePane.path = request.folder ?: root
         request.category?.let { name ->
             Category.entries.firstOrNull { it.name == name }?.let { jump(it) }
         }
@@ -931,7 +930,7 @@ fun FileManagerScreen(
 
     val internalSelected = activePane.category == null && activeMount == null && !SafStorage.isSaf(activePane.path)
     val locationChips = buildList {
-        add(FilesChipSpec("Internal", internalSelected) { jump(null) })
+        add(FilesChipSpec("Internal root", internalSelected) { jump(null) })
         activePane.category?.let { activeCat -> add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) }) }
         mounts.forEach { uri -> add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }) }
     }
@@ -1227,15 +1226,6 @@ fun FileManagerScreen(
         )
     }
 
-    if (showStorageAnalyzer) {
-        StorageAnalyzerDialog(
-            rootPath = activePane.path,
-            onOpenFolder = { folder -> navigate(activePane, folder) },
-            onDeleteFiles = { targets -> deletePaths(targets) },
-            onDismiss = { showStorageAnalyzer = false },
-        )
-    }
-
     if (showBrowserMenu) {
         BrowserActionsDialog(
             showHidden = showHiddenGlobal,
@@ -1244,14 +1234,6 @@ fun FileManagerScreen(
             onSelectMode = {
                 showBrowserMenu = false
                 sel.selecting = true
-            },
-            onAnalyzeStorage = {
-                showBrowserMenu = false
-                if (activePane.category != null || SafStorage.isSaf(activePane.path)) {
-                    message = "Open a folder on internal storage to analyze."
-                } else {
-                    showStorageAnalyzer = true
-                }
             },
             onAddStorage = {
                 showBrowserMenu = false
@@ -2055,7 +2037,6 @@ private fun BrowserActionsDialog(
     onToggleHidden: (Boolean) -> Unit,
     hasMount: Boolean,
     onSelectMode: () -> Unit,
-    onAnalyzeStorage: () -> Unit,
     onAddStorage: () -> Unit,
     onRemoveStorage: () -> Unit,
     onRefresh: () -> Unit,
@@ -2087,7 +2068,6 @@ private fun BrowserActionsDialog(
             }
 
             BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
-            BrowserActionRow(Icons.Rounded.Storage, "Analyze storage", "Folder sizes, large files & duplicates", onAnalyzeStorage)
             BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
             if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
             BrowserActionRow(Icons.Rounded.Refresh, "Refresh folder", "Reload directory contents", onRefresh)

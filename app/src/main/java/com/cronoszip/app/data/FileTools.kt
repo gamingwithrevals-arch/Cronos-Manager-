@@ -1,10 +1,15 @@
 package com.cronoszip.app.data
 
 import com.cronoszip.app.util.FileOpener
-import com.cronoszip.app.util.computeFileChecksums
 import java.io.File
+import java.io.IOException
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.nio.file.Files
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 data class FileDetails(
     val path: String,
@@ -32,8 +37,6 @@ data class StorageBreakdown(
 )
 
 object FileTools {
-    private const val SIZE_FILE_LIMIT = 200_000
-
     fun details(path: String): FileDetails? {
         val file = File(path)
         if (!file.exists()) return null
@@ -52,17 +55,22 @@ object FileTools {
     }
 
     fun folderSize(dir: File): Long {
+        if (!dir.isDirectory || !dir.canRead()) return 0L
         var total = 0L
-        var seen = 0
-        dir.walkTopDown()
-            .onEnter { folder -> !Files.isSymbolicLink(folder.toPath()) }
-            .forEach { entry ->
-                if (seen >= SIZE_FILE_LIMIT) return@forEach
-                if (entry.isFile && !Files.isSymbolicLink(entry.toPath())) {
-                    total += entry.length()
-                    seen++
+        val pending = ArrayDeque<File>()
+        pending.addLast(dir)
+        while (pending.isNotEmpty()) {
+            val folder = pending.removeFirst()
+            val children = runCatching { folder.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                if (Files.isSymbolicLink(child.toPath())) continue
+                if (child.isDirectory) {
+                    pending.addLast(child)
+                } else if (child.isFile) {
+                    total += runCatching { child.length() }.getOrDefault(0L).coerceAtLeast(0L)
                 }
             }
+        }
         return total
     }
 
@@ -120,53 +128,132 @@ fun buildRenamePreview(
     }
 }
 
-fun analyzeStorage(root: File, largeThresholdBytes: Long = 100L * 1024L * 1024L): StorageBreakdown {
-    if (!root.isDirectory) {
-        return StorageBreakdown(0L, emptyList(), emptyList(), emptyList())
+fun sha256File(file: File): String? {
+    if (!file.isFile || !file.canRead() || Files.isSymbolicLink(file.toPath())) return null
+    return runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            DigestInputStream(input, digest).use { hashed ->
+                val buffer = ByteArray(1024 * 128)
+                while (hashed.read(buffer) != -1) {
+                    // The digest is updated while data is read.
+                }
+            }
+        }
+        digest.digest().joinToString("") { byte -> "%02x".format(Locale.US, byte.toInt() and 0xff) }
+    }.getOrNull()
+}
+
+suspend fun analyzeStorage(
+    root: File,
+    largeThresholdBytes: Long = 100L * 1024L * 1024L,
+    onProgress: suspend (String) -> Unit = {},
+): StorageBreakdown = withContext(Dispatchers.IO) {
+    onProgress("Checking storage root...")
+    if (!root.isDirectory || !root.canRead()) {
+        onProgress("Storage root is not readable.")
+        return@withContext StorageBreakdown(0L, emptyList(), emptyList(), emptyList())
     }
+
     val topFolders = mutableListOf<Pair<String, Long>>()
     val allFiles = mutableListOf<File>()
     var totalBytes = 0L
+    var unreadableFolders = 0
+    var scannedFiles = 0
 
-    root.listFiles()?.forEach { child ->
-        if (Files.isSymbolicLink(child.toPath())) return@forEach
+    val rootChildren = runCatching { root.listFiles() }.getOrNull()
+    if (rootChildren == null) {
+        onProgress("Permission denied while reading storage root.")
+        return@withContext StorageBreakdown(0L, emptyList(), emptyList(), emptyList())
+    }
+
+    for (child in rootChildren) {
+        ensureActive()
+        if (Files.isSymbolicLink(child.toPath())) continue
         if (child.isDirectory) {
-            val sz = FileTools.folderSize(child)
-            topFolders.add(child.name to sz)
-            totalBytes += sz
-            child.walkTopDown()
-                .onEnter { d -> !Files.isSymbolicLink(d.toPath()) }
-                .filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }
-                .forEach { allFiles.add(it) }
+            var folderBytes = 0L
+            val pending = ArrayDeque<File>()
+            pending.addLast(child)
+            while (pending.isNotEmpty()) {
+                ensureActive()
+                val folder = pending.removeFirst()
+                val children = try {
+                    folder.listFiles()
+                } catch (_: SecurityException) {
+                    unreadableFolders++
+                    null
+                } catch (_: IOException) {
+                    unreadableFolders++
+                    null
+                }
+                if (children == null) continue
+
+                for (entry in children) {
+                    ensureActive()
+                    if (Files.isSymbolicLink(entry.toPath())) continue
+                    if (entry.isDirectory) {
+                        pending.addLast(entry)
+                    } else if (entry.isFile) {
+                        val length = runCatching { entry.length() }.getOrDefault(0L).coerceAtLeast(0L)
+                        folderBytes += length
+                        totalBytes += length
+                        allFiles.add(entry)
+                        scannedFiles++
+                        if (scannedFiles % 100 == 0) {
+                            onProgress("Scanning $scannedFiles files...")
+                        }
+                    }
+                }
+            }
+            topFolders.add(child.name to folderBytes)
         } else if (child.isFile) {
-            val len = child.length()
-            totalBytes += len
+            val length = runCatching { child.length() }.getOrDefault(0L).coerceAtLeast(0L)
+            totalBytes += length
             allFiles.add(child)
+            scannedFiles++
         }
     }
 
-    val large = allFiles.filter { it.length() >= largeThresholdBytes }
-        .sortedByDescending { it.length() }
+    onProgress("Sorting $scannedFiles files...")
+    val large = allFiles.asSequence()
+        .filter { it.isFile && it.canRead() }
+        .sortedByDescending { runCatching { it.length() }.getOrDefault(0L) }
+        .filter { runCatching { it.length() }.getOrDefault(0L) >= largeThresholdBytes }
         .take(50)
+        .toList()
 
-    val duplicates = allFiles
-        .filter { it.length() >= 1024L }
-        .groupBy { it.length() }
-        .values
-        .filter { it.size > 1 }
-        .flatMap { sameSizeGroup ->
-            sameSizeGroup
-                .groupBy { f -> runCatching { computeFileChecksums(f)?.sha256 }.getOrNull().orEmpty() }
-                .filterKeys { it.isNotEmpty() }
-                .values
-                .filter { it.size > 1 }
+    val duplicateGroups = mutableListOf<List<File>>()
+    val candidates = allFiles
+        .filter { it.isFile && it.canRead() }
+        .groupBy { runCatching { it.length() }.getOrDefault(0L) }
+        .filterKeys { it >= 1024L }
+        .filterValues { it.size > 1 }
+
+    val totalDuplicateCandidates = candidates.values.sumOf { it.size }
+    var hashedCandidates = 0
+    for ((_, sameSizeFiles) in candidates) {
+        ensureActive()
+        val byHash = mutableMapOf<String, MutableList<File>>()
+        for (file in sameSizeFiles) {
+            ensureActive()
+            hashedCandidates++
+            onProgress("Checking duplicates $hashedCandidates/$totalDuplicateCandidates...")
+            val hash = sha256File(file)
+            if (hash != null) byHash.getOrPut(hash) { mutableListOf() }.add(file)
         }
-        .take(30)
+        for (group in byHash.values) {
+            if (group.size > 1) duplicateGroups.add(group)
+            if (duplicateGroups.size >= 30) break
+        }
+        if (duplicateGroups.size >= 30) break
+    }
 
-    return StorageBreakdown(
+    val suffix = if (unreadableFolders > 0) " ($unreadableFolders unreadable folders skipped)" else ""
+    onProgress("Scan complete$suffix")
+    StorageBreakdown(
         totalScannedBytes = totalBytes,
         folderSizes = topFolders.sortedByDescending { it.second },
         largeFiles = large,
-        duplicateGroups = duplicates,
+        duplicateGroups = duplicateGroups,
     )
 }

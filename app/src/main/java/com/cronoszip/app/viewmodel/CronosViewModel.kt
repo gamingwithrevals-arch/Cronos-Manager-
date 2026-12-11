@@ -2,7 +2,9 @@ package com.cronoszip.app.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -600,6 +602,23 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         val roots = mutableListOf<StorageRoot>()
         val external = Environment.getExternalStorageDirectory()
         external?.let { roots.add(StorageRoot("Internal", it.absolutePath)) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            context.getSystemService(StorageManager::class.java)?.storageVolumes
+                ?.filter { it.state == Environment.MEDIA_MOUNTED }
+                ?.forEach { volume ->
+                    val path = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        volume.directory?.absolutePath
+                    } else {
+                        null
+                    }
+                    if (!path.isNullOrBlank()) {
+                        val label = volume.getDescription(context).ifBlank {
+                            if (volume.isRemovable) "External Storage" else "Storage"
+                        }
+                        roots.add(StorageRoot(label, path))
+                    }
+                }
+        }
         val downloads = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS,
         )

@@ -232,10 +232,13 @@ fun StorageAnalyzerDialog(
     var tab by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var report by remember { mutableStateOf<StorageBreakdown?>(null) }
+    var scanStatus by remember { mutableStateOf("Checking storage root...") }
 
     LaunchedEffect(rootPath) {
         loading = true
-        report = withContext(Dispatchers.IO) { analyzeStorage(File(rootPath)) }
+        report = analyzeStorage(File(rootPath)) { status ->
+            withContext(Dispatchers.Main) { scanStatus = status }
+        }
         loading = false
     }
 
@@ -243,7 +246,7 @@ fun StorageAnalyzerDialog(
         GlassModalCard(glow = CronosCyan) {
             Text("Storage analyzer", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Text(
-                text = report?.let { "Scanned ${formatBytes(it.totalScannedBytes)}" } ?: "Scanning folder…",
+                text = report?.let { "Scanned ${formatBytes(it.totalScannedBytes)}" } ?: scanStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color = CronosCyan,
             )

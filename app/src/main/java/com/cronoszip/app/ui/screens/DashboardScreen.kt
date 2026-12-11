@@ -62,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,6 +114,7 @@ import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class ExternalDrive(
@@ -147,6 +149,8 @@ fun DashboardScreen(
     var externalDrives by remember { mutableStateOf<List<ExternalDrive>>(emptyList()) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var showSearch by remember { mutableStateOf(false) }
+    var showStorageAnalyzer by remember { mutableStateOf(false) }
+    val dashboardScope = rememberCoroutineScope()
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -196,7 +200,7 @@ fun DashboardScreen(
             if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
 
             GlassCard(
-                modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { onOpenBrowse(null, rootPath) },
+                modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
                 contentPadding = PaddingValues(if (compact) 14.dp else 18.dp),
             ) {
                 DashStorageSummary(space = space, compact = compact)
@@ -258,6 +262,22 @@ fun DashboardScreen(
                         }
                     }
                 },
+            )
+        }
+
+        if (showStorageAnalyzer) {
+            StorageAnalyzerDialog(
+                rootPath = rootPath,
+                onOpenFolder = { folder ->
+                    showStorageAnalyzer = false
+                    onOpenBrowse(null, folder)
+                },
+                onDeleteFiles = { targets ->
+                    dashboardScope.launch(Dispatchers.IO) {
+                        targets.forEach { target -> runCatching { File(target).deleteRecursively() } }
+                    }
+                },
+                onDismiss = { showStorageAnalyzer = false },
             )
         }
     }
