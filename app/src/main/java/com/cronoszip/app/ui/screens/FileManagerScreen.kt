@@ -139,6 +139,7 @@ import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.data.PinnedStorage
 import com.cronoszip.app.data.SafStorage
 import com.cronoszip.app.data.SafTree
+import com.cronoszip.app.data.ShizukuHelper
 import com.cronoszip.app.data.SortMode
 import com.cronoszip.app.data.TransferKind
 import com.cronoszip.app.data.TransferProgress
@@ -316,8 +317,8 @@ private fun toggleSelect(sel: SelectionState, path: String) {
 }
 
 private fun unreadableMessage(path: String): String =
-    if (path.contains("/Android/data") || path.contains("/Android/obb")) {
-        "Android does not allow reading private app directories (Android/data and Android/obb) directly."
+    if (ShizukuHelper.isProtectedAndroidSubdir(path)) {
+        "Android restricts direct access to Android/data and Android/obb."
     } else {
         "This folder cannot be read."
     }
@@ -565,7 +566,6 @@ private fun Context.findActivity(): Activity? {
 }
 
 private fun Modifier.glassSurface(radius: Dp = 20.dp): Modifier = liquidGlass(radius)
-
 @Composable
 fun FileManagerScreen(
     viewModel: CronosViewModel,
@@ -606,6 +606,8 @@ fun FileManagerScreen(
     var exitArmed by remember { mutableStateOf(false) }
     var showBrowserMenu by remember { mutableStateOf(false) }
     var showBatch by remember { mutableStateOf(false) }
+    var showBatchRename by remember { mutableStateOf(false) }
+    var showStorageAnalyzer by remember { mutableStateOf(false) }
     var batchArchives by remember { mutableStateOf<List<String>>(emptyList()) }
     var batchPasswords by remember { mutableStateOf(emptyPasswords()) }
     var passwordQueue by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1130,6 +1132,13 @@ fun FileManagerScreen(
                     },
                     onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
                     onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
+                    onBatchRename = {
+                        when {
+                            sel.selected.isEmpty() -> message = "Tap items to select them first."
+                            sel.selected.any { SafStorage.isSaf(it) } -> message = "Batch rename is supported on internal storage."
+                            else -> showBatchRename = true
+                        }
+                    },
                     onShare = { sharePaths(sel.selected.toList()) },
                     onZip = {
                         if (sel.selected.isEmpty()) message = "Tap items to select them first."
@@ -1204,6 +1213,29 @@ fun FileManagerScreen(
         )
     }
 
+    if (showBatchRename) {
+        BatchRenameDialog(
+            paths = sel.selected.toList(),
+            onDone = { msg ->
+                showBatchRename = false
+                sel.selecting = false
+                sel.selected.clear()
+                message = msg
+                refresh++
+            },
+            onDismiss = { showBatchRename = false },
+        )
+    }
+
+    if (showStorageAnalyzer) {
+        StorageAnalyzerDialog(
+            rootPath = activePane.path,
+            onOpenFolder = { folder -> navigate(activePane, folder) },
+            onDeleteFiles = { targets -> deletePaths(targets) },
+            onDismiss = { showStorageAnalyzer = false },
+        )
+    }
+
     if (showBrowserMenu) {
         BrowserActionsDialog(
             showHidden = showHiddenGlobal,
@@ -1212,6 +1244,14 @@ fun FileManagerScreen(
             onSelectMode = {
                 showBrowserMenu = false
                 sel.selecting = true
+            },
+            onAnalyzeStorage = {
+                showBrowserMenu = false
+                if (activePane.category != null || SafStorage.isSaf(activePane.path)) {
+                    message = "Open a folder on internal storage to analyze."
+                } else {
+                    showStorageAnalyzer = true
+                }
             },
             onAddStorage = {
                 showBrowserMenu = false
@@ -1448,8 +1488,8 @@ private fun PaneView(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val error = data.error
             when {
-                error != null -> Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-                    Text(error, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
+                error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ShizukuErrorPanel(path = pane.path, error = error, onRefresh = onChanged)
                 }
                 data.loading && data.entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
@@ -1696,6 +1736,7 @@ private fun ActionSheetRow(
         Text(label, style = MaterialTheme.typography.bodyMedium, color = if (tint == Danger) Danger else TextPrimary, fontWeight = FontWeight.Medium)
     }
 }
+
 @Composable
 private fun SearchPanel(
     query: String,
@@ -1977,6 +2018,7 @@ private fun SelectionDock(
     onSelectAll: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
+    onBatchRename: () -> Unit,
     onShare: () -> Unit,
     onZip: () -> Unit,
     onExtract: () -> Unit,
@@ -1998,6 +2040,7 @@ private fun SelectionDock(
                 item { GlassChip("Copy", selected = count > 0, onClick = onCopy) }
                 item { GlassChip("Move", onClick = onMove) }
             }
+            item { GlassChip("Rename", selected = count > 0, onClick = onBatchRename) }
             item { GlassChip("Share", onClick = onShare) }
             item { GlassChip("Pack", selected = count > 0, onClick = onZip) }
             item { GlassChip("Extract", selected = archiveCount > 0, onClick = onExtract) }
@@ -2012,6 +2055,7 @@ private fun BrowserActionsDialog(
     onToggleHidden: (Boolean) -> Unit,
     hasMount: Boolean,
     onSelectMode: () -> Unit,
+    onAnalyzeStorage: () -> Unit,
     onAddStorage: () -> Unit,
     onRemoveStorage: () -> Unit,
     onRefresh: () -> Unit,
@@ -2042,7 +2086,8 @@ private fun BrowserActionsDialog(
                 Switch(checked = showHidden, onCheckedChange = onToggleHidden)
             }
 
-            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, pack, extract or delete", onSelectMode)
+            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
+            BrowserActionRow(Icons.Rounded.Storage, "Analyze storage", "Folder sizes, large files & duplicates", onAnalyzeStorage)
             BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
             if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
             BrowserActionRow(Icons.Rounded.Refresh, "Refresh folder", "Reload directory contents", onRefresh)
