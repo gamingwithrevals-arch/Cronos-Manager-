@@ -64,7 +64,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Files up to 512 KB open in full Edit + Save mode; larger files stream in 256 KB read-only chunks. */
 private const val EDITOR_MAX_BYTES = 512L * 1024L
 private const val LARGE_CHUNK_BYTES = 256 * 1024
 
@@ -78,7 +77,7 @@ private data class TextLoadResult(
 private fun fileSizeOf(context: Context, item: FileItem): Long {
     if (!SafStorage.isSaf(item.path)) {
         val f = File(item.path)
-        return if (f.isFile) f.length() else item.size
+        return if (f.isFile && f.canRead()) f.length() else item.size
     }
     if (item.size > 0L) return item.size
     return runCatching {
@@ -98,7 +97,8 @@ private fun readTextSlice(context: Context, item: FileItem, chunkIndex: Int): Re
     val offset = safeIndex.toLong() * LARGE_CHUNK_BYTES.toLong()
 
     val bytes: ByteArray = if (!SafStorage.isSaf(item.path)) {
-        if (PrivilegedFileAccess.supports(item.path)) {
+        val file = File(item.path)
+        if (PrivilegedFileAccess.supports(item.path) && !file.canRead()) {
             if (!isLarge) {
                 PrivilegedFileAccess.read(item.path).getOrThrow()
             } else {
@@ -106,7 +106,6 @@ private fun readTextSlice(context: Context, item: FileItem, chunkIndex: Int): Re
                 PrivilegedFileAccess.readRange(item.path, offset, length).getOrThrow()
             }
         } else {
-            val file = File(item.path)
             if (!isLarge) {
                 file.readBytes()
             } else {
@@ -150,9 +149,10 @@ private fun readTextSlice(context: Context, item: FileItem, chunkIndex: Int): Re
         } ?: throw IllegalStateException("Could not open this file.")
     }
 
+    val actualTotal = if (!isLarge && totalSize <= 0L) bytes.size.toLong() else totalSize
     TextLoadResult(
         text = String(bytes, Charsets.UTF_8),
-        totalBytes = totalSize,
+        totalBytes = actualTotal,
         largeMode = isLarge,
         totalChunks = totalChunks,
     )
@@ -168,16 +168,13 @@ private fun writeEditableText(context: Context, item: FileItem, content: String)
             it.write(bytes)
             it.flush()
         }
-    } else if (PrivilegedFileAccess.supports(item.path)) {
+    } else if (PrivilegedFileAccess.supports(item.path) && !File(item.path).canWrite()) {
         PrivilegedFileAccess.write(item.path, bytes).getOrThrow()
     } else {
         File(item.path).writeBytes(bytes)
     }
 }
 
-/**
- * Full-screen Text & Config Editor + Large Text Viewer (>512 KB chunked streaming).
- */
 @Composable
 fun FileTextEditor(
     item: FileItem,
