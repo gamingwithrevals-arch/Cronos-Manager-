@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -40,10 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -87,6 +88,15 @@ object ViewerTypes {
 /** Largest file the editor will open. Bigger files are too slow to edit on a phone. */
 private const val MAX_EDIT_BYTES = 2L * 1024 * 1024
 
+private fun countLines(text: String): Int {
+    if (text.isEmpty()) return 0
+    var count = 1
+    for (ch in text) {
+        if (ch == '\n') count++
+    }
+    return count
+}
+
 @Composable
 fun TextEditorScreen(path: String, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -99,6 +109,7 @@ fun TextEditorScreen(path: String, onClose: () -> Unit) {
     var status by remember(path) { mutableStateOf<String?>(null) }
     var confirmClose by remember(path) { mutableStateOf(false) }
     val dirty = text != savedText
+    val lineCount = remember(text) { countLines(text) }
 
     LaunchedEffect(path) {
         val result = withContext(Dispatchers.IO) {
@@ -197,7 +208,7 @@ fun TextEditorScreen(path: String, onClose: () -> Unit) {
         if (!loading && loadError == null) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "${text.lines().size} lines · ${formatBytes(text.toByteArray().size.toLong())}",
+                text = "$lineCount lines · ${formatBytes(text.length.toLong())}",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
             )
@@ -264,10 +275,16 @@ fun TextEditorScreen(path: String, onClose: () -> Unit) {
 
 @Composable
 fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
-    val siblings = remember(path) { imageSiblings(path) }
-    var index by remember(path) { mutableStateOf(siblings.indexOf(path).coerceAtLeast(0)) }
+    var siblings by remember(path) { mutableStateOf(listOf(path)) }
+    var index by remember(path) { mutableIntStateOf(0) }
+
+    LaunchedEffect(path) {
+        val loaded = withContext(Dispatchers.IO) { imageSiblings(path) }
+        siblings = loaded
+        index = loaded.indexOf(path).coerceAtLeast(0)
+    }
+
     val current = siblings.getOrElse(index) { path }
-    // Zoom and pan start fresh for each picture.
     var scale by remember(current) { mutableStateOf(1f) }
     var offset by remember(current) { mutableStateOf(Offset.Zero) }
 
@@ -375,7 +392,7 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
 
 @Composable
 private fun NavButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
