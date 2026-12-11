@@ -678,7 +678,7 @@ fn extract_inner(
     let run = Run {
         job,
         journal,
-        paths: paths.clone(),
+        paths,
         stop: &STOP,
         progress,
         keep_free: cfg.keep_free,
@@ -689,13 +689,6 @@ fn extract_inner(
 
     match outcome {
         Outcome::Finished => {
-            if !keep {
-                for fragment in &paths {
-                    if fragment.is_file() {
-                        let _ = std::fs::remove_file(fragment);
-                    }
-                }
-            }
             emitter.phase("complete", "Extraction complete");
             emitter.progress(total, total);
             Ok(json!({
