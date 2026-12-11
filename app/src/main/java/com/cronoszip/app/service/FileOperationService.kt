@@ -9,9 +9,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import com.cronoszip.app.MainActivity
-import com.cronoszip.app.R
 import com.cronoszip.app.data.LiveTaskStore
 import com.cronoszip.app.data.TransferProgress
 import kotlinx.coroutines.CoroutineScope
@@ -39,11 +39,21 @@ class FileOperationService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
     companion object {
         private const val CHANNEL_ID = "cronos_file_ops"
         private const val NOTIF_ID = 4402
+        private const val NOTIF_THROTTLE_MS = 400L
+
+        @Volatile
+        private var lastNotifAt = 0L
 
         fun start(context: Context) {
+            lastNotifAt = 0L
             runCatching { context.startForegroundService(Intent(context, FileOperationService::class.java)) }
         }
 
@@ -51,15 +61,21 @@ class FileOperationService : Service() {
             runCatching { context.stopService(Intent(context, FileOperationService::class.java)) }
         }
 
-        fun updateProgress(context: Context, p: TransferProgress) {
+        fun updateProgress(context: Context, p: TransferProgress, force: Boolean = false) {
+            val now = SystemClock.elapsedRealtime()
+            if (!force && now - lastNotifAt < NOTIF_THROTTLE_MS) return
+            lastNotifAt = now
+
             ensureChannel(context)
             val pct = when {
                 p.totalBytes > 0L -> ((p.doneBytes * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
-                p.totalItems > 0 -> ((p.doneItems * 100) / p.totalItems).coerceIn(0, 100)
+                p.totalItems > 0 -> ((p.doneItems * 100) / p.totalItems).toInt().coerceIn(0, 100)
                 else -> 0
             }
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(NOTIF_ID, buildNotification(context, "${p.title} (${p.doneItems}/${p.totalItems})", p.current, pct))
+            runCatching {
+                nm.notify(NOTIF_ID, buildNotification(context, "${p.title} (${p.doneItems}/${p.totalItems})", p.current, pct))
+            }
         }
 
         private fun ensureChannel(context: Context) {
@@ -75,7 +91,7 @@ class FileOperationService : Service() {
 
         private fun buildNotification(context: Context, title: String, text: String, percent: Int) =
             NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle(title)
                 .setContentText(text.ifBlank { "Working…" })
                 .setOnlyAlertOnce(true)
@@ -118,15 +134,20 @@ object BackgroundFileOps {
         val appContext = context.applicationContext
         FileOperationService.start(appContext)
         LiveTaskStore.updateTransfer(initial)
-        FileOperationService.updateProgress(appContext, initial)
+        FileOperationService.updateProgress(appContext, initial, force = true)
 
         scope.launch {
-            val result = work { progress ->
-                LiveTaskStore.updateTransfer(progress)
-                FileOperationService.updateProgress(appContext, progress)
+            val result = try {
+                work { progress ->
+                    LiveTaskStore.updateTransfer(progress)
+                    FileOperationService.updateProgress(appContext, progress)
+                }
+            } catch (err: Throwable) {
+                Result.failure(err)
+            } finally {
+                LiveTaskStore.updateTransfer(null)
+                FileOperationService.stop(appContext)
             }
-            LiveTaskStore.updateTransfer(null)
-            FileOperationService.stop(appContext)
             _lastMessage.value = result.fold(
                 onSuccess = {
                     onFinished?.invoke()
