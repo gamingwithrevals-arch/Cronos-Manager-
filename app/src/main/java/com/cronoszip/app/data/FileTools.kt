@@ -176,7 +176,7 @@ private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic
 private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v", "flv", "ts", "wmv")
 private val AUDIO_EXTS = setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus", "wma", "mid")
 private val APK_EXTS = setOf("apk", "xapk", "apks", "apkm", "aab")
-private val ARCHIVE_EXTS = setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "bz2", "tbz2", "zst", "pkg", "iso")
+private val ARCHIVE_EXTS = setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "txz", "bz2", "tbz2", "tbz", "zst", "tzst", "z01", "pkg", "iso")
 private val DOC_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub")
 
 object FileTools {
