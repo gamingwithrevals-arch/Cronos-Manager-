@@ -105,9 +105,13 @@ fun formatRatio(done: Long, total: Long): String =
 
 fun prettyFormat(format: String): String = when (format.lowercase()) {
     "zip" -> "ZIP"
+    "zip-split" -> "SPLIT ZIP"
     "7z" -> "7Z"
     "tar" -> "TAR"
     "tar.gz", "tgz" -> "TAR.GZ"
+    "tar.xz", "txz" -> "TAR.XZ"
+    "tar.zst", "tzst" -> "TAR.ZST"
+    "tar.bz2", "tbz2", "tbz" -> "TAR.BZ2"
     "rar" -> "RAR"
     "pkg" -> "PKG"
     else -> format.uppercase(Locale.US)
@@ -116,8 +120,11 @@ fun prettyFormat(format: String): String = when (format.lowercase()) {
 fun isArchive(name: String): Boolean {
     val lower = name.lowercase(Locale.US)
     if (lower.endsWith(".zip") || lower.endsWith(".7z") || lower.endsWith(".tar") ||
-        lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".rar") ||
-        lower.endsWith(".pkg") || lower.endsWith(".exe")
+        lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.xz") ||
+        lower.endsWith(".txz") || lower.endsWith(".tar.zst") || lower.endsWith(".tzst") ||
+        lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") ||
+        lower.endsWith(".rar") || lower.endsWith(".pkg") || lower.endsWith(".z01") ||
+        lower.endsWith(".exe")
     ) {
         return true
     }
