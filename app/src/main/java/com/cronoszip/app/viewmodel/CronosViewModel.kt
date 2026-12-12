@@ -4,8 +4,8 @@ import android.app.Application
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.storage.StorageManager
 import android.os.SystemClock
+import android.os.storage.StorageManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -103,7 +103,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addPinnedTree(label: String, treeUri: Uri, packageName: String?): String? {
         val items = SafStorage.list(getApplication(), treeUri)
-            ?: return "CronosZip could not open that folder. Try another storage app."
+            ?: return "Cronos Manager could not open that folder. Try another storage app."
         val name = label.trim().ifBlank {
             SafStorage.displayName(getApplication(), treeUri)?.takeIf { it.isNotBlank() }
                 ?: items.firstOrNull()?.name
@@ -214,13 +214,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                         pendingCheck = config
                         _effects.tryEmit(UiEffect.PasswordNeeded(wrong = true))
                     }
-                    else -> {
-                        if (navigate) {
-                            _effects.tryEmit(UiEffect.Message(error.message))
-                        } else {
-                            _effects.tryEmit(UiEffect.Message(error.message))
-                        }
-                    }
+                    else -> _effects.tryEmit(UiEffect.Message(error.message))
                 }
             } catch (error: Exception) {
                 _effects.tryEmit(
@@ -285,6 +279,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         beginExtraction(config)
         _effects.tryEmit(UiEffect.ExtractionStarted)
     }
+
     private fun beginExtraction(config: ExtractConfig) {
         val check = currentCheck
         lastSampleDone = 0L
@@ -340,7 +335,6 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } catch (error: EngineException) {
                 if (error.code == "PASSWORD_NEEDED" || error.code == "WRONG_PASSWORD") {
-                    // Keep the job and ask for the password again instead of failing it.
                     withContext(Dispatchers.Main) {
                         pendingExtract = config
                         _extraction.value = ExtractionState()
@@ -583,10 +577,6 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * The browser shows folders only in Folder mode, and folders plus archives otherwise.
-     * Listing itself is shared with the Files screen through [FileListing].
-     */
     private fun listFiles(path: String, mode: BrowserMode): List<FileItem>? {
         return FileListing.listLocal(path)?.filter { child ->
             if (mode == BrowserMode.Folder) {
@@ -680,9 +670,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         _extraction.value = ExtractionState()
     }
 
-    fun dismissNoSpace() {
-        // The dialog is owned by the UI; this exists so state changes have one place.
-    }
+    fun dismissNoSpace() = Unit
 
     fun defaultKeepFree(): Long = settings.keepFreeBytes.takeIf { it > 0 } ?: DEFAULT_KEEP_FREE
 
