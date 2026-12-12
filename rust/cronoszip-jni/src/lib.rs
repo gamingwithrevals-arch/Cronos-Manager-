@@ -1,12 +1,12 @@
 mod compress;
 
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::archive::{self, Item, Kind};
 use hatchzip_core::engine::{self, Outcome, Progress, Run};
@@ -23,6 +23,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 const MAX_LIST_ENTRIES: usize = 5000;
 const DEFAULT_KEEP_FREE: u64 = 2 * 1024 * 1024 * 1024;
+const THROTTLE_MS: u64 = 100;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,17 +156,12 @@ fn classify(error: &anyhow::Error) -> (&'static str, String) {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 struct Emitter {
     vm: JavaVM,
     callback: GlobalRef,
-    last: AtomicU64,
+    started: Instant,
+    last_progress: AtomicU64,
+    last_file: AtomicU64,
 }
 
 impl Emitter {
@@ -173,7 +169,9 @@ impl Emitter {
         Self {
             vm,
             callback,
-            last: AtomicU64::new(0),
+            started: Instant::now(),
+            last_progress: AtomicU64::new(0),
+            last_file: AtomicU64::new(0),
         }
     }
 
@@ -194,20 +192,19 @@ impl Emitter {
         let _ = env.delete_local_ref(payload);
     }
 
-    fn emit_throttled(&self, event: Value) {
-        let now = now_ms();
-        let previous = self.last.load(Ordering::Relaxed);
-        if now.saturating_sub(previous) < 100 {
+    fn emit_throttled(&self, slot: &AtomicU64, make_event: impl FnOnce() -> Value) {
+        let now = self.started.elapsed().as_millis() as u64 + THROTTLE_MS;
+        let previous = slot.load(Ordering::Relaxed);
+        if now.saturating_sub(previous) < THROTTLE_MS {
             return;
         }
-        if self
-            .last
+        if slot
             .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
         {
             return;
         }
-        self.emit(event);
+        self.emit(make_event());
     }
 
     fn phase(&self, phase: &str, message: &str) {
@@ -218,18 +215,28 @@ impl Emitter {
         self.emit(json!({ "type": "log", "message": message }));
     }
 
-    fn file(&self, path: &str) {
-        self.emit_throttled(json!({ "type": "file", "current": path }));
+    fn file(&self, path: &Path) {
+        self.emit_throttled(&self.last_file, || {
+            json!({ "type": "file", "current": path_string(path) })
+        });
     }
 
     fn progress(&self, done: u64, total: u64) {
-        self.emit_throttled(json!({ "type": "progress", "done": done, "total": total }));
+        self.emit_throttled(&self.last_progress, || {
+            json!({ "type": "progress", "done": done, "total": total })
+        });
+    }
+
+    fn progress_now(&self, done: u64, total: u64) {
+        self.emit(json!({ "type": "progress", "done": done, "total": total }));
     }
 
     fn verify_progress(&self, done: u64, total: u64) {
-        self.emit_throttled(json!({
-            "type": "progress", "phase": "verifying", "done": done, "total": total
-        }));
+        self.emit_throttled(&self.last_progress, || {
+            json!({
+                "type": "progress", "phase": "verifying", "done": done, "total": total
+            })
+        });
     }
 
     fn commit(&self, committed: u64, archive_size: u64) {
@@ -274,7 +281,7 @@ fn parse_config<T: serde::de::DeserializeOwned>(
     serde_json::from_str(&raw).context("reading the request from Android")
 }
 
-fn path_string(path: &std::path::Path) -> String {
+fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
@@ -656,7 +663,7 @@ fn extract_inner(
         job.format_name
     ));
     emitter.commit(journal.committed_len, archive_size);
-    emitter.progress(initial_done, total);
+    emitter.progress_now(initial_done, total);
 
     let done = Arc::new(AtomicU64::new(initial_done));
     let bytes_done = done.clone();
@@ -672,7 +679,7 @@ fn extract_inner(
             commit_emitter.commit(committed, archive_size);
         }),
         on_unit: Box::new(move |item| {
-            unit_emitter.file(&path_string(&item.path));
+            unit_emitter.file(&item.path);
         }),
     };
     let run = Run {
@@ -690,7 +697,7 @@ fn extract_inner(
     match outcome {
         Outcome::Finished => {
             emitter.phase("complete", "Extraction complete");
-            emitter.progress(total, total);
+            emitter.progress_now(total, total);
             Ok(json!({
                 "paused": false,
                 "kept": keep,
