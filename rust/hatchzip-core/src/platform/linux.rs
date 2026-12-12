@@ -4,9 +4,47 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, name_problem,
-    open_exclusive, open_existing_no_follow, path_len, same_filesystem, sync_dir,
+    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
+    link_count, local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
+    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
+    unlock_folder, zip_link_target, zip_mode,
 };
+
+/// Renames `from` to `to`, failing with `AlreadyExists` instead of
+/// replacing a file already at `to`.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (f, t) = (super::unix::c_path(from)?, super::unix::c_path(to)?);
+    // Through `syscall`, since older musl releases have no `renameat2`
+    // wrapper and the release binaries are linked against musl.
+    // SAFETY: both strings outlive the call, which keeps neither.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            f.as_ptr(),
+            libc::AT_FDCWD,
+            t.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        // A kernel before 3.15, or a file system without the flag.
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
+            super::unix::rename_no_replace_fallback(from, to)
+        }
+        _ => Err(e),
+    }
+}
+
+/// Why pack can't read this item faithfully, when it is a file whose data
+/// is somewhere else. Linux has nothing of the kind pack can tell.
+pub fn special_file(_path: &Path, _meta: &std::fs::Metadata) -> Option<&'static str> {
+    None
+}
 
 /// `PATH_MAX` is 4096 bytes including the terminating NUL; `.hatchzip-part`
 /// is added to a file's path while it is written.
@@ -57,19 +95,138 @@ const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
 /// data extents reach 128 MiB; ZFS frees whole records, up to 16 MiB.
 /// Everything else frees whole blocks, and 64 KiB covers every block size in
 /// use.
-pub fn punch_granule(dir: &Path) -> u64 {
-    let Ok(f) = File::open(dir) else {
-        return 128 << 20;
-    };
+pub fn punch_margin(dir: &Path) -> u64 {
+    match filesystem(dir) {
+        Some((BTRFS_MAGIC, _)) => 128 << 20,
+        Some((ZFS_MAGIC, _)) => 16 << 20,
+        Some((_, block)) => block.max(64 << 10),
+        None => 128 << 20,
+    }
+}
+
+/// How far before the last punch ended the next one starts to free the block
+/// it kept: one filesystem block. The kernel zeroes the partial blocks at
+/// either end and frees the whole ones in between, so only the block holding
+/// the end stays, and the next punch frees it by reaching its start.
+///
+/// ZFS zeroes partial records instead of freeing them, and a record is not
+/// `f_bsize`, so its margin stays the overlap until someone measures one.
+pub fn punch_overlap(dir: &Path) -> u64 {
+    match filesystem(dir) {
+        Some((ZFS_MAGIC, _)) => punch_margin(dir),
+        // A block size of zero would round every range away, and some FUSE
+        // filesystems report one.
+        Some((_, block)) => block.max(4096),
+        // Nothing is known about it, so keep the old value rather than
+        // punch a range that leaves a block behind.
+        None => 64 << 10,
+    }
+}
+
+/// The filesystem type where `dir` lives, and its block size.
+fn filesystem(dir: &Path) -> Option<(i64, u64)> {
+    let f = File::open(dir).ok()?;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return 128 << 20;
+        return None;
     }
-    match st.f_type as i64 {
-        BTRFS_MAGIC => 128 << 20,
-        ZFS_MAGIC => 16 << 20,
-        _ => (st.f_bsize as u64).max(64 << 10),
+    Some((st.f_type as i64, st.f_bsize as u64))
+}
+
+/// Whether this system can treat different names as one file on a case-sensitive
+/// filesystem. Linux leaves names as they are.
+pub const NORMALIZES_NAMES: bool = false;
+
+/// Whether `dir` is known to keep apart names that differ only in case. What
+/// isn't known counts as not: only btrfs always does, and the rest can be
+/// asked. A filesystem this doesn't list can ignore case on its own terms,
+/// such as a ZFS dataset. bcachefs stays out until it has been run: it would
+/// have to report the casefold flag here, and pass it on to new folders.
+pub fn case_sensitive(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(true)
+}
+
+/// Whether `dir` is known to ignore case. Unknown filesystems answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(false)
+}
+
+fn dir_case_sensitive(dir: &Path) -> Option<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const EXT: u32 = 0xEF53;
+    const F2FS: u32 = 0xF2F5_2010;
+    const TMPFS: u32 = 0x0102_1994;
+    const XFS: u32 = 0x5846_5342;
+    const MSDOS: u32 = 0x4D44;
+    const EXFAT: u32 = 0x2011_BAB0;
+
+    // Folders only: opening a FIFO found here would wait for a writer.
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir)
+        .ok()?;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
+        return None;
     }
+    // The magic numbers are 32 bits, and `f_type` is signed on some systems.
+    match st.f_type as u32 {
+        magic if magic == BTRFS_MAGIC as u32 => Some(true),
+        EXT | F2FS | TMPFS => folder_ignores_case(&f).map(|ignores| !ignores),
+        XFS => xfs_ignores_case(&f).map(|ignores| !ignores),
+        MSDOS | EXFAT => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a folder on ext4, f2fs or tmpfs has the casefold flag, which
+/// folders made inside it inherit. `None` when it can't be asked.
+fn folder_ignores_case(dir: &File) -> Option<bool> {
+    const FS_CASEFOLD_FL: libc::c_uint = 0x4000_0000;
+
+    let mut flags: libc::c_uint = 0;
+    // SAFETY: the kernel writes an int here, whatever the size in the number.
+    let got = unsafe { libc::ioctl(dir.as_raw_fd(), libc::FS_IOC_GETFLAGS, &mut flags) };
+    (got == 0).then_some(flags & FS_CASEFOLD_FL != 0)
+}
+
+/// Whether an XFS filesystem was made with ASCII case-insensitive names,
+/// which `mkfs.xfs -n version=ci` does for all of it.
+fn xfs_ignores_case(any: &File) -> Option<bool> {
+    /// `struct xfs_fsop_geom_v1`: the first version, which kernels still take.
+    #[repr(C)]
+    struct Geometry {
+        _sizes: [u32; 8],
+        _blocks: [u64; 4],
+        _uuid: [u8; 16],
+        _stripes_and_version: [u32; 3],
+        flags: u32,
+        _more_sizes: [u32; 3],
+    }
+    const FSGEOMETRY_V1: libc::Ioctl = libc::_IOR::<Geometry>('X' as u32, 100);
+    const FLAGS_DIRV2CI: u32 = 1 << 12;
+
+    // SAFETY: all integers. The size the kernel writes is in the number, and
+    // the layout above follows `xfs_fs.h`.
+    let mut geometry: Geometry = unsafe { std::mem::zeroed() };
+    let got = unsafe { libc::ioctl(any.as_raw_fd(), FSGEOMETRY_V1, &mut geometry) };
+    (got == 0).then_some(geometry.flags & FLAGS_DIRV2CI != 0)
+}
+
+/// Folders pack refuses to take as a source, or a source that holds one:
+/// the system's own, and the home folder whole.
+pub fn system_folders() -> Vec<std::path::PathBuf> {
+    let mut all: Vec<std::path::PathBuf> = [
+        "/", "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/root",
+        "/run", "/sbin", "/srv", "/sys", "/usr", "/var",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    all.extend(super::unix::home_folders(&[]));
+    all
 }
 
 /// An archive path as UnRAR's C interface takes it: a narrow string here.
@@ -87,5 +244,28 @@ impl RarName {
 
     pub fn open_data(&self, mode: std::ffi::c_uint) -> unrar_ng_sys::OpenArchiveDataEx {
         unrar_ng_sys::OpenArchiveDataEx::new(self.0.as_ptr(), mode)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The overlap is the block the next punch reaches back to free, so it has
+    /// to be that block. The old 64 KiB margin passed every other test and
+    /// punched up to 64 KiB of extra hole at every point.
+    #[test]
+    fn the_overlap_is_one_block() {
+        let dir = std::env::temp_dir();
+        let Some((fs, block)) = super::filesystem(&dir) else {
+            return;
+        };
+        // ZFS uses its margin here on purpose: no record size was measured.
+        if fs == super::ZFS_MAGIC {
+            return;
+        }
+        assert_eq!(
+            super::punch_overlap(&dir),
+            block.max(4096),
+            "block size {block}"
+        );
     }
 }

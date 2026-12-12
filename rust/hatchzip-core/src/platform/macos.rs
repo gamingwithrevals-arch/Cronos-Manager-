@@ -4,9 +4,42 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, name_problem,
-    open_exclusive, open_existing_no_follow, path_len, same_filesystem, sync_dir,
+    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
+    link_count, local_parts, local_time, name_problem, open_exclusive, open_existing_no_follow,
+    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
+    unlock_folder, zip_link_target, zip_mode,
 };
+
+/// Renames `from` to `to`, failing with `AlreadyExists` instead of
+/// replacing a file already at `to`.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    let (f, t) = (super::unix::c_path(from)?, super::unix::c_path(to)?);
+    // SAFETY: both strings outlive the call, which keeps neither.
+    if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        // A file system that has no exclusive rename, such as some network
+        // and FAT volumes.
+        Some(libc::ENOTSUP | libc::EINVAL) => super::unix::rename_no_replace_fallback(from, to),
+        _ => Err(e),
+    }
+}
+
+/// `SF_DATALESS`: an iCloud Drive or File Provider placeholder whose data
+/// is in the cloud. Reading it downloads it. libc does not have the name.
+const SF_DATALESS: u32 = 0x4000_0000;
+
+/// Why pack can't read this item faithfully, when it is a file whose data
+/// is somewhere else.
+pub fn special_file(_path: &Path, meta: &std::fs::Metadata) -> Option<&'static str> {
+    use std::os::macos::fs::MetadataExt;
+    (meta.st_flags() & SF_DATALESS != 0).then_some(
+        "a cloud placeholder whose data is not on this Mac; download it first, or move it out \
+         of the folder",
+    )
+}
 
 /// `PATH_MAX` is 1024 bytes on macOS, including the terminating NUL;
 /// `.hatchzip-part` is added to a file's path while it is written.
@@ -18,6 +51,52 @@ pub const SYNC_EACH_FILE: bool = true;
 
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Whether this system can treat different names as one file on a case-sensitive
+/// filesystem. APFS and HFS+ do: names equal after Unicode normalization are one
+/// file, such as U+212A KELVIN SIGN and `K`.
+pub const NORMALIZES_NAMES: bool = true;
+
+/// Whether `dir` is known to keep apart names that differ only in case. Only
+/// APFS and HFS+ are taken at their word: a network or FUSE volume reports
+/// what its server claims.
+pub fn case_sensitive(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(true)
+}
+
+/// Whether `dir` is known to ignore case. Unknown volumes answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    dir_case_sensitive(dir) == Some(false)
+}
+
+fn dir_case_sensitive(dir: &Path) -> Option<bool> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Folders only: opening a FIFO found here would wait for a writer.
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(dir)
+        .ok()?;
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
+        return None;
+    }
+    // SAFETY: the kernel fills `f_fstypename` with a terminated name.
+    let kind = unsafe { std::ffi::CStr::from_ptr(st.f_fstypename.as_ptr()) };
+    match kind.to_bytes() {
+        b"apfs" | b"hfs" => {
+            // SAFETY: only reads a limit of the open folder.
+            match unsafe { libc::fpathconf(f.as_raw_fd(), libc::_PC_CASE_SENSITIVE) } {
+                1 => Some(true),
+                0 => Some(false),
+                _ => None,
+            }
+        }
+        b"msdos" | b"exfat" => Some(false),
+        _ => None,
+    }
 }
 
 fn block_size(file: &File) -> io::Result<u64> {
@@ -68,8 +147,40 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 }
 
 /// APFS allocates 4 KiB blocks; 64 KiB leaves a margin for anything coarser.
-pub fn punch_granule(_dir: &Path) -> u64 {
+pub fn punch_margin(_dir: &Path) -> u64 {
     64 << 10
+}
+
+/// `F_PUNCHHOLE` rounds the start up and the end down to the block size, so
+/// the block holding the end stays, and the next punch reaches its start
+/// from 64 KiB before. APFS and HFS+ blocks are never larger than that.
+pub fn punch_overlap(_dir: &Path) -> u64 {
+    64 << 10
+}
+
+/// Folders pack refuses to take as a source, or a source that holds one:
+/// the system's own, and the home folder whole.
+pub fn system_folders() -> Vec<std::path::PathBuf> {
+    let mut all: Vec<std::path::PathBuf> = [
+        "/",
+        "/Applications",
+        "/Library",
+        "/System",
+        "/bin",
+        "/cores",
+        "/dev",
+        "/etc",
+        "/opt",
+        "/private",
+        "/sbin",
+        "/usr",
+        "/var",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .collect();
+    all.extend(super::unix::home_folders(&["Library"]));
+    all
 }
 
 /// An archive path as UnRAR's C interface takes it: a wide string here.

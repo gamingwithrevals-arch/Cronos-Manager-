@@ -5,6 +5,13 @@ use std::path::{Component, Path};
 const FILE_SHARE_READ: u32 = 0x1;
 const FILE_SHARE_DELETE: u32 = 0x4;
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
+/// Whether a read failed because another handle holds a lock on the bytes.
+/// Locks on Windows are mandatory, even between two handles of one process.
+pub fn is_locked(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(ERROR_LOCK_VIOLATION)
+}
 
 /// Opens the archive for writing so that nobody else can write to it. A
 /// byte-range lock would be mandatory here and block our own readers, so the
@@ -56,13 +63,93 @@ pub fn open_existing_no_follow(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens an existing regular file for reading only, failing if `path` is a
+/// link, a junction or anything but a file, so a link swapped in after the
+/// folder was listed is never read through.
+pub fn open_read_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// Opens an existing folder to set its time, failing if `path` is a link, a
+/// junction or anything but a folder. Windows needs backup semantics to open
+/// a folder at all.
+pub fn open_folder_no_follow(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_WRITE_ATTRIBUTES,
+    };
+    let dir = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    // Opened this way, a link is the link itself, which is not a folder.
+    if !dir.metadata()?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "it is not a folder",
+        ));
+    }
+    Ok(dir)
+}
+
+/// Windows has no folder mode to lock the owner out of a folder.
+pub fn unlock_folder(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Why Windows can't create a file or folder with this name, if it can't.
 /// Checked for every entry before the archive is touched, so a name made on
 /// another system fails up front instead of halfway through a run.
 pub fn name_problem(name: &str) -> Option<&'static str> {
+    // Windows also treats the superscript digits as port numbers, and the
+    // console and clock devices are reserved the same way; zip refuses them
+    // too, so a name it refused is never accepted here.
     const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "COM1",
+        "COM2",
+        "COM3",
+        "COM4",
+        "COM5",
+        "COM6",
+        "COM7",
+        "COM8",
+        "COM9",
+        "COM\u{b9}",
+        "COM\u{b2}",
+        "COM\u{b3}",
+        "LPT1",
+        "LPT2",
+        "LPT3",
+        "LPT4",
+        "LPT5",
+        "LPT6",
+        "LPT7",
+        "LPT8",
+        "LPT9",
+        "LPT\u{b9}",
+        "LPT\u{b2}",
+        "LPT\u{b3}",
+        "CONIN$",
+        "CONOUT$",
+        "CLOCK$",
+        "CONFIG$",
     ];
     // `CON.txt` is just as reserved as `CON`.
     let stem = name.split('.').next().unwrap_or(name).trim_end();
@@ -108,18 +195,89 @@ pub fn sync_dir(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Truncates through `SetEndOfFile`, which makes NTFS free the clusters at
+/// once. Rust's `File::set_len` goes through `SetFileInformationByHandle`
+/// instead, and the freed space stays invisible to free-space queries until
+/// that handle closes.
+pub fn set_len_now(file: &File, len: u64) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BEGIN, SetEndOfFile, SetFilePointerEx};
+
+    let mut f = file;
+    let at = f.stream_position()?;
+    let h = f.as_raw_handle() as HANDLE;
+    if unsafe { SetFilePointerEx(h, len as i64, std::ptr::null_mut(), FILE_BEGIN) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { SetEndOfFile(h) } == 0 {
+        let e = io::Error::last_os_error();
+        let _ = f.seek(SeekFrom::Start(at));
+        return Err(e);
+    }
+    f.seek(SeekFrom::Start(at))?;
+    Ok(())
+}
+
+pub fn available_space(path: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
+    match fs4::available_space(path) {
+        // GetVolumePathNameW rejects subst drive roots. The resolved directory
+        // gives fs4 the backing volume and preserves its quota-aware result.
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            fs4::available_space(fs::canonicalize(path)?)
+        }
+        result => result,
+    }
+}
+
+/// Compares backing volume GUIDs (DOS share prefixes on network paths).
 pub fn same_filesystem(a: &Path, b: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, VOLUME_NAME_DOS, VOLUME_NAME_GUID,
+    };
+
     let volume = |p: &Path| {
-        fs::canonicalize(p)
-            .ok()
-            .and_then(|p| match p.components().next() {
-                Some(Component::Prefix(prefix)) => {
-                    Some(prefix.as_os_str().to_string_lossy().to_lowercase())
-                }
-                _ => None,
-            })
+        let f = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(p)
+            .ok()?;
+        let path = final_path_with(&f, VOLUME_NAME_GUID)
+            .or_else(|| final_path_with(&f, VOLUME_NAME_DOS))?;
+        volume_prefix(&path)
     };
     volume(a).is_some_and(|v| Some(v) == volume(b))
+}
+
+fn volume_prefix(path: &str) -> Option<String> {
+    match Path::new(path).components().next() {
+        Some(Component::Prefix(prefix)) => {
+            Some(prefix.as_os_str().to_string_lossy().to_lowercase())
+        }
+        _ => None,
+    }
+}
+
+fn final_path_with(file: &File, flags: u32) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let handle = file.as_raw_handle();
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    let len =
+        unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) };
+    if len == 0 || len >= buf.len() as u32 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
 pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
@@ -132,12 +290,82 @@ pub fn create_symlink(link: &Path, target: &Path) -> io::Result<()> {
     fs::write(link, target.to_string_lossy().as_bytes())
 }
 
+/// Makes a real link at `link` to the folder `target`, for tests, which
+/// fails without the rights [`create_symlink`] does without.
+#[cfg(test)]
+pub fn link_folder(link: &Path, target: &Path) -> io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link)
+}
+
 const ERROR_INVALID_FUNCTION: i32 = 1;
 const ERROR_NOT_SUPPORTED: i32 = 50;
 
-/// The punched range shrinks inwards to this, so NTFS doesn't spend writes
-/// zeroing pieces it can't free anyway.
-const PUNCH_ALIGN: u64 = 64 << 10;
+/// NTFS tracks sparse ranges in units of 16 clusters: 64 KiB with the default
+/// 4 KiB clusters, 1 MiB on volumes formatted with 64 KiB ones. `set zero
+/// data` rounds inwards to the unit, so a range must start and end on one to
+/// free anything, and the overlap has to be the same number: a punch that
+/// started later than the unit it kept would leave that unit allocated until
+/// the commit truncates.
+const PUNCH_UNIT_CLUSTERS: u64 = 16;
+
+/// 64 KiB, the unit with the default clusters, for when the volume can't be
+/// asked.
+const PUNCH_UNIT_FALLBACK: u64 = PUNCH_UNIT_CLUSTERS * 4096;
+
+/// The unit NTFS frees sparse ranges in, on the volume holding `path`.
+fn punch_unit(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
+
+    const MAX_WIDE_PATH: usize = 261;
+
+    // `GetDiskFreeSpaceW` wants the volume's root, and every path inside a
+    // volume names the same volume, including one mounted in a folder.
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut root = [0u16; MAX_WIDE_PATH];
+    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), MAX_WIDE_PATH as u32) };
+    if ok == 0 {
+        return PUNCH_UNIT_FALLBACK;
+    }
+    let (mut sectors, mut bytes, mut free, mut total) = (0u32, 0u32, 0u32, 0u32);
+    let ok = unsafe {
+        GetDiskFreeSpaceW(
+            root.as_ptr(),
+            &mut sectors,
+            &mut bytes,
+            &mut free,
+            &mut total,
+        )
+    };
+    let unit = sectors as u64 * bytes as u64 * PUNCH_UNIT_CLUSTERS;
+    // A network stack that answers zeros would round every range away, and
+    // `next_multiple_of` divides by this.
+    if ok == 0 || unit == 0 {
+        return PUNCH_UNIT_FALLBACK;
+    }
+    unit
+}
+
+/// The same, for the archive itself: the volume is taken from its handle,
+/// since the caller has no path to give.
+fn punch_unit_of(file: &File) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
+
+    let Some(path) = final_path_with(file, VOLUME_NAME_DOS) else {
+        return PUNCH_UNIT_FALLBACK;
+    };
+    punch_unit(Path::new(&plain_path(&path)))
+}
+
+/// A path from `GetFinalPathNameByHandleW` without the verbatim prefix the
+/// volume queries don't take everywhere: `\\?\C:\a` is `C:\a`, and
+/// `\\?\UNC\host\share\a` is `\\host\share\a`.
+fn plain_path(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
+    }
+}
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
 /// `Ok(false)` when the filesystem can't (FAT32, exFAT).
@@ -148,8 +376,9 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
         FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
     };
 
-    let start = offset.next_multiple_of(PUNCH_ALIGN);
-    let end = (offset + len) / PUNCH_ALIGN * PUNCH_ALIGN;
+    let unit = punch_unit_of(file).max(4096);
+    let start = offset.next_multiple_of(unit);
+    let end = (offset + len) / unit * unit;
     if start >= end {
         return Ok(true);
     }
@@ -203,8 +432,15 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 
 /// NTFS frees sparse ranges in compression units of 16 clusters: 64 KiB with
 /// the default 4 KiB clusters, 1 MiB on volumes formatted with 64 KiB ones.
-pub fn punch_granule(_dir: &Path) -> u64 {
+pub fn punch_margin(_dir: &Path) -> u64 {
     1 << 20
+}
+
+/// Both ends of a punch round inwards to the unit the volume frees in, so the
+/// next punch reaches the start of the unit the last one kept. Where clusters
+/// are 64 KiB that unit is 1 MiB, which only the commit's truncation can free.
+pub fn punch_overlap(dir: &Path) -> u64 {
+    punch_unit(dir).max(4096)
 }
 
 /// Bytes the file really occupies on disk, which for a sparse file is less
@@ -226,6 +462,301 @@ pub fn allocated_bytes(path: &Path) -> io::Result<u64> {
         }
     }
     Ok((u64::from(high) << 32) | u64::from(low))
+}
+
+/// Whether this system can treat different names as one file on a case-sensitive
+/// filesystem. Moot here, since no folder counts as one.
+pub const NORMALIZES_NAMES: bool = false;
+
+/// Whether `dir` is known to keep apart names that differ only in case. NTFS
+/// can, folder by folder, but that isn't checked, so the answer is no.
+pub fn case_sensitive(_dir: &Path) -> bool {
+    false
+}
+
+/// Whether `dir` is known to ignore case. Unknown filesystems answer false.
+pub fn ignores_case(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        FileCaseSensitiveInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+
+    let Ok(f) = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+    else {
+        return false;
+    };
+    if !f.metadata().is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+
+    let handle = f.as_raw_handle();
+    let mut fs_name = [0u16; 64];
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            handle,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            fs_name.as_mut_ptr(),
+            fs_name.len() as u32,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    let len = fs_name
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(fs_name.len());
+    let fs = String::from_utf16_lossy(&fs_name[..len]);
+    if fs.eq_ignore_ascii_case("FAT")
+        || fs.eq_ignore_ascii_case("FAT32")
+        || fs.eq_ignore_ascii_case("exFAT")
+    {
+        return true;
+    }
+    if !fs.eq_ignore_ascii_case("NTFS") && !fs.eq_ignore_ascii_case("ReFS") {
+        return false;
+    }
+
+    let mut info = FILE_CASE_SENSITIVE_INFO { Flags: 0 };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileCaseSensitiveInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    ok != 0 && info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR == 0
+}
+
+/// The moment a wall-clock time names in the local zone, with the offset in
+/// effect at that date rather than today's.
+pub fn local_time(
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+) -> Option<std::time::SystemTime> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        SystemTimeToFileTime, TzSpecificLocalTimeToSystemTimeEx,
+    };
+
+    let local = SYSTEMTIME {
+        wYear: year,
+        wMonth: month.into(),
+        wDayOfWeek: 0,
+        wDay: day.into(),
+        wHour: hour.into(),
+        wMinute: minute.into(),
+        wSecond: second.into(),
+        wMilliseconds: 0,
+    };
+    let mut utc = SYSTEMTIME::default();
+    // SAFETY: both pointers are to locals. A null zone means the active one.
+    // The Ex variant is the one with dynamic daylight saving settings.
+    if unsafe { TzSpecificLocalTimeToSystemTimeEx(std::ptr::null(), &local, &mut utc) } == 0 {
+        return None;
+    }
+    let mut ticks = FILETIME::default();
+    // SAFETY: both pointers are to locals.
+    if unsafe { SystemTimeToFileTime(&utc, &mut ticks) } == 0 {
+        return None;
+    }
+    crate::fsutil::from_filetime(
+        (u64::from(ticks.dwHighDateTime) << 32) | u64::from(ticks.dwLowDateTime),
+    )
+}
+
+/// How many names the file has on its filesystem.
+pub fn link_count(path: &Path) -> io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let file = File::open(path)?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks.into())
+}
+
+/// A moment as local wall-clock time: year, month, day, hour, minute and
+/// second, as a ZIP entry's MS-DOS time records it.
+pub fn local_parts(t: std::time::SystemTime) -> Option<(u16, u8, u8, u8, u8, u8)> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx,
+    };
+
+    const SECS_FROM_1601_TO_1970: i64 = 11_644_473_600;
+    let secs = crate::fsutil::epoch_secs(t)?.checked_add(SECS_FROM_1601_TO_1970)?;
+    let ticks = u64::try_from(secs).ok()?.checked_mul(10_000_000)?;
+    let ticks = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    let mut local = SYSTEMTIME::default();
+    // SAFETY: every pointer is to a local. A null zone means the active one,
+    // with the daylight saving rules of the date given.
+    unsafe {
+        if FileTimeToSystemTime(&ticks, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTimeEx(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return None;
+        }
+    }
+    Some((
+        local.wYear,
+        u8::try_from(local.wMonth).ok()?,
+        u8::try_from(local.wDay).ok()?,
+        u8::try_from(local.wHour).ok()?,
+        u8::try_from(local.wMinute).ok()?,
+        u8::try_from(local.wSecond.min(59)).ok()?,
+    ))
+}
+
+/// The Unix mode a ZIP entry records for a file. Windows has none, so it
+/// is made up from the type and the read-only attribute, as Info-ZIP does.
+pub fn zip_mode(meta: &fs::Metadata) -> u32 {
+    if meta.file_type().is_symlink() {
+        0o120777
+    } else if meta.is_dir() {
+        0o40755
+    } else if meta.permissions().readonly() {
+        0o100444
+    } else {
+        0o100644
+    }
+}
+
+/// The volume a file is on, to tell a mount point inside a folder. A
+/// volume mounted in a folder is a mount-point reparse point, which
+/// [`special_file`] refuses, so nothing is needed here.
+pub fn device(_meta: &fs::Metadata) -> Option<u64> {
+    None
+}
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+
+/// Why pack can't read this item faithfully, when it is something other
+/// than a plain file, folder or symbolic link. `meta` is the item's own,
+/// not followed. Rust calls every name-surrogate reparse point a link,
+/// junctions and mounted volumes included, and calls other reparse points
+/// files, though opening one without following it reaches its stub rather
+/// than its data. So everything but a real symbolic link is refused here.
+pub fn special_file(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
+    use std::os::windows::fs::MetadataExt;
+    let attrs = meta.file_attributes();
+    if attrs
+        & (FILE_ATTRIBUTE_OFFLINE
+            | FILE_ATTRIBUTE_RECALL_ON_OPEN
+            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+        != 0
+    {
+        return Some(
+            "a cloud placeholder or offline file whose data is not on this disk; make it \
+             available offline first, or move it out of the folder",
+        );
+    }
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+        return None;
+    }
+    match reparse_tag(path) {
+        Some(IO_REPARSE_TAG_SYMLINK) => None,
+        Some(IO_REPARSE_TAG_MOUNT_POINT) => {
+            Some("a junction or a mounted drive, which pack does not follow")
+        }
+        _ => Some(
+            "a reparse point that is not a symbolic link, such as a deduplicated or cloud \
+             file, which pack cannot read faithfully",
+        ),
+    }
+}
+
+/// The reparse tag of the item at `path`, which the directory entry holds.
+fn reparse_tag(path: &Path) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: all zeros is a valid `WIN32_FIND_DATAW`.
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // SAFETY: `wide` is NUL-terminated and `data` is a local the call fills.
+    let find = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+    if find == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: `find` came from `FindFirstFileW` and is closed once.
+    unsafe { FindClose(find) };
+    // `dwReserved0` is the tag when the entry is a reparse point.
+    Some(data.dwReserved0)
+}
+
+/// Renames `from` to `to`, failing with `AlreadyExists` instead of
+/// replacing a file already at `to`: `fs::rename` passes
+/// `MOVEFILE_REPLACE_EXISTING`, this does not.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (f, t) = (wide(from), wide(to));
+    // SAFETY: both strings are NUL-terminated and outlive the call.
+    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// A link target as a ZIP entry stores it, with `/` between components so
+/// it works on every system it is extracted on.
+pub fn zip_link_target(target: &Path) -> Option<String> {
+    target.to_str().map(|t| t.replace('\\', "/"))
+}
+
+/// Folders pack refuses to take as a source, or a source that holds one:
+/// Windows, the programs and their data, and the home folder whole.
+pub fn system_folders() -> Vec<std::path::PathBuf> {
+    let mut all: Vec<std::path::PathBuf> = [
+        "SystemRoot",
+        "windir",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "ProgramData",
+    ]
+    .into_iter()
+    .filter_map(std::env::var_os)
+    .map(std::path::PathBuf::from)
+    .collect();
+    if let Some(home) = std::env::home_dir() {
+        all.push(home.join("AppData"));
+        all.push(home);
+    }
+    all
 }
 
 /// An archive path as UnRAR's C interface takes it: a wide string here.
@@ -255,3 +786,178 @@ impl RarName {
 #[cfg(feature = "rar")]
 #[link(name = "advapi32")]
 unsafe extern "C" {}
+
+/// `s` in the ANSI code page, or `None` when that is the same as UTF-8 or
+/// some character has no exact form there (no best-fit substitutes).
+pub fn ansi_bytes(s: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Globalization::{
+        CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte,
+    };
+
+    // SAFETY: GetACP takes no arguments and only reads a setting.
+    if s.is_ascii() || unsafe { GetACP() } == CP_UTF8 {
+        return None;
+    }
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let len = i32::try_from(wide.len()).ok()?;
+    let mut lossy = 0;
+    // SAFETY: the buffers and their lengths match; a null output asks for the size.
+    let need = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if need <= 0 || lossy != 0 {
+        return None;
+    }
+    let mut out = vec![0u8; need as usize];
+    // SAFETY: as above, with `out` sized from the first call.
+    let n = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            len,
+            out.as_mut_ptr(),
+            need,
+            std::ptr::null(),
+            &mut lossy,
+        )
+    };
+    if n != need || lossy != 0 || out == s.as_bytes() {
+        return None;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::io::Write;
+
+    #[test]
+    fn ansi_bytes_only_differs_from_utf8_outside_ascii() {
+        use windows_sys::Win32::Globalization::GetACP;
+
+        assert_eq!(super::ansi_bytes("plain ascii"), None);
+        let e_acute = super::ansi_bytes("\u{e9}");
+        if let Some(bytes) = &e_acute {
+            assert_ne!(bytes.as_slice(), "\u{e9}".as_bytes());
+        }
+        // SAFETY: GetACP takes no arguments and only reads a setting.
+        if unsafe { GetACP() } == 1252 {
+            assert_eq!(e_acute, Some(vec![0xE9]));
+        }
+    }
+
+    /// The ZIP fallback for names zip 9.5 reads as drive prefixes relies on
+    /// this list being at least as strict as zip's own Windows check.
+    #[test]
+    fn device_names_are_reserved_as_zip_reserves_them() {
+        for name in [
+            "CON",
+            "nul.txt",
+            "COM1",
+            "com\u{b9}",
+            "LPT\u{b3}.log",
+            "CONIN$",
+            "conout$",
+            "CLOCK$",
+            "CONFIG$",
+        ] {
+            assert!(super::name_problem(name).is_some(), "{name} accepted");
+        }
+        for name in ["COM", "COM10", "console", "CLOCK", "LPT0x"] {
+            assert!(super::name_problem(name).is_none(), "{name} refused");
+        }
+    }
+
+    /// `GetFinalPathNameByHandleW` answers verbatim paths, which the volume
+    /// queries below don't take everywhere.
+    #[test]
+    fn verbatim_paths_lose_their_prefix() {
+        assert_eq!(super::plain_path(r"\\?\C:\a\b"), r"C:\a\b");
+        assert_eq!(
+            super::plain_path(r"\\?\UNC\host\share\a"),
+            r"\\host\share\a"
+        );
+        assert_eq!(super::plain_path(r"C:\a"), r"C:\a");
+        assert_eq!(super::plain_path(r"\\host\share\a"), r"\\host\share\a");
+    }
+
+    /// The archive handle stays open for the whole run, so a truncation has
+    /// to show up in free space before that handle closes. Rust's own
+    /// `File::set_len` only makes NTFS release the clusters on close, which
+    /// made the next batch believe the disk was full (#79).
+    #[test]
+    fn truncating_returns_space_before_the_handle_closes() {
+        let dir = std::env::temp_dir().join(format!("hatchzip-set-len-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("archive.bin");
+        let mut file = File::create(&path).unwrap();
+        file.write_all(&vec![0u8; 32 << 20]).unwrap();
+        file.sync_all().unwrap();
+
+        let before = crate::fsutil::available_space(&dir).unwrap();
+        super::set_len_now(&file, 0).unwrap();
+        let after = crate::fsutil::available_space(&dir).unwrap();
+
+        drop(file);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            after >= before + (16 << 20),
+            "free space stayed at {before} (now {after}) until the handle closed"
+        );
+    }
+
+    #[test]
+    fn ignores_case_matches_folder_behavior() {
+        let tmp = tempfile::tempdir().unwrap();
+        let upper = tmp.path().join("Probe.txt");
+        fs::write(&upper, b"x").unwrap();
+        assert_eq!(
+            super::ignores_case(tmp.path()),
+            tmp.path().join("probe.txt").exists()
+        );
+    }
+
+    #[test]
+    fn same_filesystem_identifies_volume_even_while_archive_is_locked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("archive.bin");
+        let out = tmp.path().join("out");
+        fs::write(&archive, b"data").unwrap();
+        fs::create_dir(&out).unwrap();
+
+        assert!(super::same_filesystem(&archive, &out));
+        let _lock = super::open_exclusive(&archive).unwrap();
+        assert!(super::same_filesystem(&archive, &out));
+        assert!(!super::same_filesystem(
+            &archive,
+            &tmp.path().join("missing")
+        ));
+    }
+
+    #[test]
+    fn volume_prefix_distinguishes_volume_guids_and_unc_shares() {
+        let a = super::volume_prefix(r"\\?\Volume{AAAA}\a");
+        assert!(a.is_some());
+        assert_eq!(a, super::volume_prefix(r"\\?\Volume{aaaa}\b"));
+        assert_ne!(a, super::volume_prefix(r"\\?\Volume{bbbb}\a"));
+
+        let share = super::volume_prefix(r"\\?\UNC\Host\Share\a");
+        assert!(share.is_some());
+        assert_eq!(share, super::volume_prefix(r"\\?\UNC\host\share\b"));
+        assert_ne!(share, super::volume_prefix(r"\\?\UNC\host\other\a"));
+
+        assert_eq!(super::volume_prefix(r"relative\path"), None);
+    }
+}
