@@ -1,5 +1,7 @@
 package com.cronoszip.app.ui.components
 
+import android.view.Gravity
+import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,7 +47,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +58,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.ui.theme.CronosBlue
@@ -64,6 +72,11 @@ import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
+
+fun onAccentColor(): Color {
+    val avg = (CronosBlue.luminance() + CronosCyan.luminance()) * 0.5f
+    return if (avg > 0.45f) Color(0xFF0A0D14) else Color.White
+}
 
 @Composable
 fun GlassCard(
@@ -146,7 +159,8 @@ fun CronosBottomSheet(
     contentPadding: PaddingValues = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetShape = RoundedCornerShape(28.dp)
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
         AppPrefs.amoled -> Color(0xFF101218)
@@ -155,13 +169,30 @@ fun CronosBottomSheet(
     val sheetRim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         SolidSurfaceRim
     } else {
-        glow.copy(alpha = 0.22f)
+        glow.copy(alpha = 0.24f)
     }
 
     Dialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
+        val view = LocalView.current
+        SideEffect {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                )
+                window.setGravity(Gravity.BOTTOM)
+                window.setDimAmount(0f)
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -170,13 +201,17 @@ fun CronosBottomSheet(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onDismissRequest,
-                ),
+                )
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = 10.dp, end = 10.dp, top = 24.dp, bottom = 12.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 540.dp)
+                    .heightIn(max = maxSheetHeight)
                     .clip(sheetShape)
                     .background(sheetBg)
                     .border(0.8.dp, sheetRim, sheetShape)
@@ -185,8 +220,6 @@ fun CronosBottomSheet(
                         indication = null,
                         onClick = {},
                     )
-                    .navigationBarsPadding()
-                    .imePadding()
                     .padding(contentPadding),
             ) {
                 Box(
@@ -196,7 +229,7 @@ fun CronosBottomSheet(
                         .width(38.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.22f)),
+                        .background(Color.White.copy(alpha = 0.24f)),
                 )
                 content()
             }
@@ -213,6 +246,7 @@ fun PrimaryButton(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val fgColor = if (enabled) onAccentColor() else TextSecondary
     Row(
         modifier = modifier
             .heightIn(min = 50.dp)
@@ -236,14 +270,14 @@ fun PrimaryButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) Color.White else TextSecondary,
+                tint = fgColor,
                 modifier = Modifier.size(19.dp),
             )
             Spacer(Modifier.width(8.dp))
         }
         Text(
             text = text,
-            color = if (enabled) Color.White else TextSecondary,
+            color = fgColor,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
