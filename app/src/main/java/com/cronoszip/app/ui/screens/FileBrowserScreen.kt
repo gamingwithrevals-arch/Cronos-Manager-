@@ -2,6 +2,7 @@ package com.cronoszip.app.ui.screens
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -73,11 +74,10 @@ import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
 
 private const val ARCHIVE_FOOTER =
-    "Showing folders & archives: ZIP, 7Z, TAR, TAR.GZ, TGZ, RAR, split .001+ sets."
+    "Showing folders & archives: ZIP, 7Z, TAR, TAR.GZ, TGZ, RAR, PKG, split .001+ sets."
 private const val FOLDER_FOOTER =
     "The archive shrinks in place; output can live anywhere on the same volume."
 
-/** Compact frosted-glass picker matching the Browse screen. */
 @Composable
 fun FileBrowserScreen(
     viewModel: CronosViewModel,
@@ -89,6 +89,10 @@ fun FileBrowserScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var granted by remember { mutableStateOf(hasStorageAccess(context)) }
     val browser by viewModel.browser.collectAsState()
+
+    BackHandler(enabled = granted && browser.parent != null) {
+        viewModel.browserUp()
+    }
 
     val legacyPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -175,6 +179,7 @@ fun FileBrowserScreen(
                 )
                 else -> CompactFolderList(
                     mode = mode,
+                    current = browser.current,
                     parent = browser.parent,
                     entries = browser.items,
                     onNavigate = { viewModel.navigateBrowser(it) },
@@ -277,6 +282,7 @@ private fun RootChips(
 @Composable
 private fun CompactFolderList(
     mode: BrowserMode,
+    current: String,
     parent: String?,
     entries: List<FileItem>,
     onNavigate: (String) -> Unit,
@@ -284,6 +290,10 @@ private fun CompactFolderList(
 ) {
     val listState = rememberLazyListState()
     val totalRows = entries.size + (if (parent != null) 1 else 0)
+
+    LaunchedEffect(current) {
+        listState.scrollToItem(0)
+    }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
