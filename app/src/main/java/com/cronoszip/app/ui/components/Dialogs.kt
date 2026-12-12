@@ -12,28 +12,35 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import com.cronoszip.app.ui.screens.liquidGlass
+import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.ui.theme.CronosBlue
+import com.cronoszip.app.ui.theme.SolidSurface
+import com.cronoszip.app.ui.theme.SolidSurfaceRim
 
-/**
- * Dialog and action-menu surface. It uses the same liquid-glass panel as the rest of the app.
- * A dark base sits under the glass so text stays readable over the screen behind it, and a soft
- * accent rim frames it. Pure Material You shows a solid container instead.
- */
 @Composable
 fun SolidDialogCard(
     modifier: Modifier = Modifier,
     glow: Color = CronosBlue,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(26.dp)
+    val bg = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        AppPrefs.amoled -> Color(0xFF111319)
+        else -> Color(0xFF151B28)
+    }
+    val rim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        SolidSurfaceRim
+    } else {
+        glow.copy(alpha = 0.28f)
+    }
     Column(
         modifier = modifier
             .widthIn(max = 380.dp)
             .clip(shape)
-            .background(Color(0xE6071324))
-            .liquidGlass(28.dp)
-            .border(1.dp, glow.copy(alpha = 0.45f), shape)
+            .background(bg)
+            .border(0.8.dp, rim, shape)
             .padding(20.dp),
         content = content,
     )
