@@ -2,21 +2,25 @@ package com.cronoszip.app.ui.screens
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -48,11 +53,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -61,17 +70,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.DeviceStorageSpace
 import com.cronoszip.app.data.FileOperations
 import com.cronoszip.app.data.PrivilegedFileAccess
 import com.cronoszip.app.data.ShizukuHelper
+import com.cronoszip.app.data.StorageAnalyzerCache
 import com.cronoszip.app.data.StorageBreakdown
 import com.cronoszip.app.data.StorageCategoryStat
-import com.cronoszip.app.data.analyzeStorage
 import com.cronoszip.app.data.buildRenamePreview
+import com.cronoszip.app.data.deepAnalyzeStorage
+import com.cronoszip.app.data.findDuplicateFiles
+import com.cronoszip.app.data.hasUsageStatsPermission
+import com.cronoszip.app.data.quickAnalyzeStorage
+import com.cronoszip.app.data.readDeviceStorageSpace
 import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.Danger
 import com.cronoszip.app.ui.theme.GlassWhite
@@ -85,6 +101,59 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@Composable
+fun StorageUsageRing(
+    fraction: Float,
+    size: Dp = 104.dp,
+    strokeWidth: Dp = 11.dp,
+) {
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    val animatedFraction by animateFloatAsState(
+        targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "storageRing",
+    )
+    val ringBrush = remember { Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)) }
+    val percent = (animatedFraction * 100f).roundToInt()
+    Box(Modifier.size(size), Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val strokePx = strokeWidth.toPx()
+            val inset = strokePx / 2f
+            val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
+            drawArc(
+                Color.White.copy(alpha = 0.10f),
+                -90f,
+                360f,
+                false,
+                Offset(inset, inset),
+                arcSize,
+                style = Stroke(strokePx, cap = StrokeCap.Round),
+            )
+            if (animatedFraction > 0f) {
+                drawArc(
+                    ringBrush,
+                    -90f,
+                    360f * animatedFraction,
+                    false,
+                    Offset(inset, inset),
+                    arcSize,
+                    style = Stroke(strokePx, cap = StrokeCap.Round),
+                )
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "$percent%",
+                style = if (size >= 100.dp) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
+            Text("Used", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        }
+    }
+}
 
 @Composable
 fun BatchRenameDialog(
@@ -244,7 +313,6 @@ fun BatchRenameDialog(
         }
     }
 }
-
 private fun categoryAccent(key: String): Color = when (key) {
     "images" -> Color(0xFFE94F7A)
     "videos" -> Color(0xFF9B5DE5)
@@ -272,11 +340,20 @@ private fun CategoryStackedBar(
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(11.dp)
+            .height(8.dp)
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.10f)),
+            .background(Color.White.copy(alpha = 0.08f)),
     ) {
         val usedWidth = size.width * usedFraction
+        if (nonZero.isEmpty()) {
+            if (usedWidth > 0f) {
+                drawRect(
+                    brush = Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)),
+                    size = Size(usedWidth, size.height),
+                )
+            }
+            return@Canvas
+        }
         var x = 0f
         nonZero.forEach { stat ->
             val slice = usedWidth * (stat.bytes.toFloat() / sumCat.toFloat())
@@ -294,8 +371,51 @@ private fun CategoryStackedBar(
 }
 
 @Composable
+private fun AnalyzerTabPill(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) {
+                    Brush.horizontalGradient(
+                        listOf(CronosBlue.copy(alpha = 0.36f), CronosCyan.copy(alpha = 0.20f)),
+                    )
+                } else {
+                    Brush.horizontalGradient(
+                        listOf(GlassWhite.copy(alpha = 0.08f), GlassWhite.copy(alpha = 0.03f)),
+                    )
+                },
+            )
+            .border(
+                1.dp,
+                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) TextPrimary else TextSecondary,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 fun StorageAnalyzerDialog(
     rootPath: String,
+    initialSpace: DeviceStorageSpace? = null,
     onOpenFolder: (String) -> Unit,
     onOpenCategory: (String) -> Unit = {},
     onOpenApps: () -> Unit = {},
@@ -305,15 +425,34 @@ fun StorageAnalyzerDialog(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var tab by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var report by remember { mutableStateOf<StorageBreakdown?>(null) }
-    var scanStatus by remember { mutableStateOf("Checking storage stats...") }
     var refreshTick by remember { mutableIntStateOf(0) }
+    var forceRefresh by remember { mutableStateOf(false) }
+
+    val initialCached = remember(rootPath) {
+        StorageAnalyzerCache.getValidReport(rootPath, hasUsageStatsPermission(context))
+    }
+    var space by remember(rootPath) {
+        mutableStateOf(initialSpace ?: readDeviceStorageSpace(context, rootPath))
+    }
+    var report by remember(rootPath) { mutableStateOf(initialCached) }
+    var indexedFiles by remember(rootPath) {
+        mutableStateOf(StorageAnalyzerCache.getValidFiles(rootPath))
+    }
+    var duplicates by remember(rootPath) {
+        mutableStateOf(StorageAnalyzerCache.getValidDuplicates(rootPath))
+    }
+    var duplicatesLoading by remember { mutableStateOf(false) }
+    var duplicateStatus by remember { mutableStateOf("Checking duplicates…") }
+    var deepScanning by remember { mutableStateOf(initialCached?.deepScanned != true) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME && report?.hasUsageAccess == false) {
-                refreshTick++
+                if (hasUsageStatsPermission(context)) {
+                    StorageAnalyzerCache.invalidate()
+                    forceRefresh = true
+                    refreshTick++
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -321,12 +460,47 @@ fun StorageAnalyzerDialog(
     }
 
     LaunchedEffect(rootPath, refreshTick) {
-        loading = true
-        report = analyzeStorage(root = File(rootPath), context = context) { status ->
-            withContext(Dispatchers.Main) { scanStatus = status }
+        val force = forceRefresh
+        forceRefresh = false
+        val rootFile = File(rootPath)
+        val freshSpace = withContext(Dispatchers.IO) { readDeviceStorageSpace(context, rootPath) }
+        space = freshSpace
+        if (force || report == null) {
+            report = quickAnalyzeStorage(context, rootFile)
         }
-        loading = false
+        val needDeep = force || report?.deepScanned != true || indexedFiles == null
+        if (needDeep) {
+            deepScanning = true
+            val (deepReport, files) = deepAnalyzeStorage(context, rootFile, forceRefresh = force)
+            report = deepReport
+            indexedFiles = files
+            deepScanning = false
+        } else {
+            deepScanning = false
+        }
     }
+
+    LaunchedEffect(tab, indexedFiles, refreshTick) {
+        if (tab != 3) return@LaunchedEffect
+        val files = indexedFiles ?: return@LaunchedEffect
+        val cachedDup = StorageAnalyzerCache.getValidDuplicates(rootPath)
+        if (cachedDup != null) {
+            duplicates = cachedDup
+            duplicatesLoading = false
+            return@LaunchedEffect
+        }
+        duplicatesLoading = true
+        duplicateStatus = "Checking duplicate files…"
+        duplicates = findDuplicateFiles(rootPath, files) { status ->
+            withContext(Dispatchers.Main) { duplicateStatus = status }
+        }
+        duplicatesLoading = false
+    }
+
+    val displayTotal = report?.totalDeviceBytes?.takeIf { it > 0L } ?: space.total
+    val displayUsed = report?.usedDeviceBytes?.takeIf { displayTotal > 0L } ?: space.used
+    val displayFree = report?.freeDeviceBytes?.takeIf { displayTotal > 0L } ?: space.free
+    val displayFraction = if (displayTotal <= 0L) 0f else (displayUsed.toDouble() / displayTotal.toDouble()).toFloat().coerceIn(0f, 1f)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -336,71 +510,104 @@ fun StorageAnalyzerDialog(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
             glow = CronosCyan,
         ) {
-            Text("Storage details", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-            val data = report
-            if (data != null && data.totalDeviceBytes > 0L) {
-                val pct = ((data.usedDeviceBytes.toDouble() / data.totalDeviceBytes.toDouble()) * 100.0)
-                    .roundToInt()
-                    .coerceIn(0, 100)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    Text(
-                        text = "$pct%",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "used",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary,
-                        modifier = Modifier.padding(bottom = 3.dp).weight(1f),
-                    )
-                    Text(
-                        text = "${formatBytes(data.usedDeviceBytes)} / ${formatBytes(data.totalDeviceBytes)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                CategoryStackedBar(
-                    categories = data.categories,
-                    usedBytes = data.usedDeviceBytes,
-                    totalBytes = data.totalDeviceBytes,
-                )
-            } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = data?.let { "Scanned ${formatBytes(it.totalScannedBytes)}" } ?: scanStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CronosCyan,
+                    text = "Storage details",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
                 )
-            }
-            Spacer(Modifier.height(12.dp))
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                item { GlassChip("Overview", selected = tab == 0) { tab = 0 } }
-                item { GlassChip("Folders", selected = tab == 1) { tab = 1 } }
-                item { GlassChip("Large", selected = tab == 2) { tab = 2 } }
-                item { GlassChip("Duplicates", selected = tab == 3) { tab = 3 } }
+                IconButton(
+                    onClick = {
+                        StorageAnalyzerCache.invalidate()
+                        duplicates = null
+                        indexedFiles = null
+                        forceRefresh = true
+                        refreshTick++
+                    },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh storage", tint = CronosCyan, modifier = Modifier.size(19.dp))
+                }
             }
             Spacer(Modifier.height(10.dp))
 
-            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 380.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StorageUsageRing(fraction = displayFraction, size = 94.dp, strokeWidth = 10.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Internal Storage",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (displayTotal > 0L) "${formatBytes(displayUsed)} / ${formatBytes(displayTotal)}" else "Storage info unavailable",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    CategoryStackedBar(
+                        categories = report?.categories.orEmpty(),
+                        usedBytes = displayUsed,
+                        totalBytes = displayTotal,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(CronosBlue))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Used", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                        Text(formatBytes(displayUsed), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Free", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                        Text(formatBytes(displayFree), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AnalyzerTabPill("Overview", selected = tab == 0, modifier = Modifier.weight(1f)) { tab = 0 }
+                AnalyzerTabPill("Folders", selected = tab == 1, modifier = Modifier.weight(0.92f)) { tab = 1 }
+                AnalyzerTabPill("Large", selected = tab == 2, modifier = Modifier.weight(0.82f)) { tab = 2 }
+                AnalyzerTabPill("Duplicates", selected = tab == 3, modifier = Modifier.weight(1.1f)) { tab = 3 }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            val data = report
+            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 340.dp)) {
                 when {
-                    loading || data == null -> Column(
+                    data == null -> Column(
                         modifier = Modifier.fillMaxWidth().height(180.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.5.dp)
                         Spacer(Modifier.height(10.dp))
-                        Text(scanStatus, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        Text("Loading storage stats…", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     }
                     tab == 0 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         data.categories.forEach { stat ->
@@ -496,7 +703,11 @@ fun StorageAnalyzerDialog(
                         }
                     }
                     tab == 1 -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (data.folderSizes.isEmpty()) {
+                        if (deepScanning && data.folderSizes.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                            }
+                        } else if (data.folderSizes.isEmpty()) {
                             Text("No subfolders found here.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         } else {
                             data.folderSizes.forEach { (name, size) ->
@@ -530,7 +741,11 @@ fun StorageAnalyzerDialog(
                         }
                     }
                     tab == 2 -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (data.largeFiles.isEmpty()) {
+                        if (deepScanning && data.largeFiles.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                            }
+                        } else if (data.largeFiles.isEmpty()) {
                             Text("No files over 100 MB found.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         } else {
                             data.largeFiles.forEach { file ->
@@ -561,6 +776,7 @@ fun StorageAnalyzerDialog(
                                     }
                                     IconButton(
                                         onClick = {
+                                            StorageAnalyzerCache.invalidate()
                                             onDismiss()
                                             onDeleteFiles(listOf(file.absolutePath))
                                         },
@@ -572,41 +788,59 @@ fun StorageAnalyzerDialog(
                             }
                         }
                     }
-                    else -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (data.duplicateGroups.isEmpty()) {
-                            Text("No exact duplicates found.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                        } else {
-                            data.duplicateGroups.forEach { group ->
-                                val sample = group.first()
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(GlassWhite.copy(alpha = 0.05f))
-                                        .padding(10.dp),
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "${group.size} copies · ${formatBytes(sample.length())}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Warning,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        GlassChip("Keep 1") {
-                                            onDismiss()
-                                            onDeleteFiles(group.drop(1).map { it.absolutePath })
+                    else -> {
+                        val dupList = duplicates
+                        when {
+                            deepScanning || duplicatesLoading || dupList == null -> Column(
+                                modifier = Modifier.fillMaxWidth().height(160.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = if (deepScanning) "Indexing files…" else duplicateStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            dupList.isEmpty() -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                                Text("No exact duplicates found.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                            else -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                                dupList.forEach { group ->
+                                    val sample = group.first()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(GlassWhite.copy(alpha = 0.05f))
+                                            .padding(10.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "${group.size} copies · ${formatBytes(sample.length())}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Warning,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            GlassChip("Keep 1") {
+                                                StorageAnalyzerCache.invalidate()
+                                                onDismiss()
+                                                onDeleteFiles(group.drop(1).map { it.absolutePath })
+                                            }
                                         }
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    group.forEach { dup ->
-                                        Text(
-                                            text = dup.name,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        group.forEach { dup ->
+                                            Text(
+                                                text = dup.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
                                     }
                                 }
                             }
