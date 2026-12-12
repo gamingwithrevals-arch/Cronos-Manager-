@@ -1,24 +1,19 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, name_problem,
-    open_existing_no_follow, path_len, same_filesystem, sync_dir,
+    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
+    link_count, local_parts, local_time, name_problem, open_existing_no_follow,
+    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
+    unlock_folder, zip_link_target, zip_mode,
 };
 
-/// Android still caps a path at `PATH_MAX` bytes; `.hatchzip-part` is added
-/// to a file's path while it is written.
 pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
-
-/// Android storage is usually FUSE (emulated storage) or an SD card, where
-/// `syncfs` is not dependable. Each file and folder is flushed instead.
 pub const SYNC_EACH_FILE: bool = true;
+pub const NORMALIZES_NAMES: bool = false;
 
-/// FUSE-backed shared storage often has no `flock`, returning `ENOSYS`
-/// (function not implemented). The lock is advisory, so carry on without it
-/// there instead of failing the whole extraction.
 pub fn open_exclusive(path: &Path) -> io::Result<File> {
     let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
     match file.try_lock() {
@@ -36,13 +31,18 @@ pub fn open_exclusive(path: &Path) -> io::Result<File> {
     }
 }
 
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    super::unix::rename_no_replace_fallback(from, to)
+}
+
+pub fn special_file(_path: &Path, _meta: &fs::Metadata) -> Option<&'static str> {
+    None
+}
+
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     File::open(output)?.sync_all()
 }
 
-/// Frees `len` bytes at `offset` without changing the file's length. FUSE
-/// and FAT/exFAT refuse this, which simply disables streaming for `.tar.gz`
-/// archives on those volumes.
 pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     if len == 0 {
         return Ok(true);
@@ -66,26 +66,60 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
 
 const BTRFS_MAGIC: i64 = 0x9123_683E;
 const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
+const MSDOS_MAGIC: u32 = 0x4D44;
+const EXFAT_MAGIC: u32 = 0x2011_BAB0;
 
-/// The most of a punched range the filesystem may keep allocated at each end.
-/// exFAT and FUSE storage free whole clusters; 256 KiB covers the usual SD
-/// card cluster sizes with room to spare.
-pub fn punch_granule(dir: &Path) -> u64 {
-    let Ok(f) = File::open(dir) else {
-        return 128 << 20;
-    };
+fn filesystem(dir: &Path) -> Option<(i64, u64)> {
+    let f = File::open(dir).ok()?;
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return 128 << 20;
+        return None;
     }
-    match st.f_type as i64 {
-        BTRFS_MAGIC => 128 << 20,
-        ZFS_MAGIC => 16 << 20,
-        _ => (st.f_bsize as u64).max(256 << 10),
+    Some((st.f_type as i64, st.f_bsize as u64))
+}
+
+pub fn punch_margin(dir: &Path) -> u64 {
+    match filesystem(dir) {
+        Some((BTRFS_MAGIC, _)) => 128 << 20,
+        Some((ZFS_MAGIC, _)) => 16 << 20,
+        Some((_, block)) => block.max(256 << 10),
+        None => 128 << 20,
     }
 }
 
-/// An archive path as UnRAR's C interface takes it: a narrow string here.
+pub fn punch_overlap(dir: &Path) -> u64 {
+    match filesystem(dir) {
+        Some((ZFS_MAGIC, _)) => punch_margin(dir),
+        Some((_, block)) => block.max(4096),
+        None => 64 << 10,
+    }
+}
+
+pub fn case_sensitive(_dir: &Path) -> bool {
+    false
+}
+
+pub fn ignores_case(dir: &Path) -> bool {
+    let s = dir.to_string_lossy();
+    if s.starts_with("/storage/") || s.starts_with("/sdcard") {
+        return true;
+    }
+    matches!(
+        filesystem(dir).map(|(fs, _)| fs as u32),
+        Some(MSDOS_MAGIC | EXFAT_MAGIC)
+    )
+}
+
+pub fn system_folders() -> Vec<PathBuf> {
+    [
+        "/", "/apex", "/bin", "/dev", "/etc", "/odm", "/oem", "/proc", "/product", "/sbin",
+        "/sys", "/system", "/system_ext", "/vendor",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
 #[cfg(feature = "rar")]
 pub struct RarName(std::ffi::CString);
 
