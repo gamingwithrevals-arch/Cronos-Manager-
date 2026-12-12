@@ -1,3 +1,7 @@
+//! What the engine needs from an archive format: the archive split into
+//! units, byte ranges that can be truncated away once every file in them is
+//! safely on disk, and a way to decode one unit.
+
 mod pkg;
 #[cfg(feature = "rar")]
 mod rar;
@@ -27,14 +31,31 @@ use storage::{Storage, Tail};
 use targz::Event;
 use targz::Profile;
 
+/// An archive that is one compressed stream, decodable only from the front:
+/// everything it holds is inside one decode pass, so instead of units
+/// extracted from the end, the whole archive is one unit extracted front to
+/// back, and the engine frees the compressed bytes behind the decoder. See
+/// `targz` and `tarxz`.
 pub trait SolidStream: Send + Sync {
+    /// What a scan measured about the output: see [`targz::Profile`].
     fn profile(&self) -> &targz::Profile;
+    /// Walks the archive from `from`, or from its start. The walk depends
+    /// on nothing but the archive, so the box outlives the cloneable
+    /// handle it came from.
     fn walk(&self, from: Option<&Resume>) -> Result<Box<dyn SolidWalker>>;
 }
 
+/// The walk a [`SolidStream`] produces: the tar's events and, at the
+/// [`Event::Point`] ones, how decoding can restart.
 pub trait SolidWalker {
+    /// The next event. `Data` is at most `max` bytes, borrowed until the
+    /// next call.
     fn next(&mut self, max: usize) -> Result<Event<'_>>;
+    /// The resume point at the `Point` event just returned. Its `unit` is
+    /// left for the engine to fill in.
     fn point(&self) -> Result<Resume>;
+    /// The archive byte a resume point here would restart in. Cheap: for
+    /// measuring only.
     fn point_byte(&self) -> Option<u64>;
 }
 
@@ -42,7 +63,10 @@ pub trait SolidWalker {
 pub enum Kind {
     File,
     Dir,
+    /// The link target is the item's data.
     Symlink,
+    /// Hard links point at an earlier entry, which is extracted later than
+    /// the link when going from the end, so they are made at the very end.
     HardLink(PathBuf),
 }
 
@@ -57,12 +81,18 @@ pub struct Item {
 
 #[derive(Clone)]
 pub struct Unit {
+    /// Where the unit's bytes begin. Once it is committed the archive is
+    /// truncated to this offset.
     pub start: u64,
+    /// The format's own handle for the unit: a ZIP entry index, a 7z block.
     pub key: usize,
     pub items: Vec<Item>,
+    /// Decoding it needs the archive's password.
     pub encrypted: bool,
 }
 
+/// The archive is encrypted and nothing can be read without its password.
+/// Front ends look for this error to ask for one.
 #[derive(Debug)]
 pub struct PasswordNeeded;
 
@@ -74,6 +104,7 @@ impl std::fmt::Display for PasswordNeeded {
 
 impl std::error::Error for PasswordNeeded {}
 
+/// The password doesn't open the archive.
 #[derive(Debug)]
 pub struct WrongPassword;
 
@@ -85,6 +116,8 @@ impl std::fmt::Display for WrongPassword {
 
 impl std::error::Error for WrongPassword {}
 
+/// The archive is damaged, found while opening it and before anything was
+/// touched. Front ends look for this error to report damage as such.
 #[derive(Debug)]
 pub struct Damaged(pub anyhow::Error);
 
@@ -96,6 +129,10 @@ impl std::fmt::Display for Damaged {
 
 impl std::error::Error for Damaged {}
 
+/// The archive is valid but uses something this build does not extract: an
+/// unknown or unprovided check, an unknown filter, several xz streams, or a
+/// dictionary too large to hold. Front ends report it as unsupported, never
+/// as damage.
 #[derive(Debug)]
 pub struct Unsupported(pub anyhow::Error);
 
@@ -107,11 +144,18 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
+/// The format name of RAR archives in the journal.
 pub const RAR: &str = "rar";
 pub const PKG: &str = "pkg";
+
+/// The format name of native split ZIPs (`.z01`, ..., `.zip`) in the journal.
 pub const SPLIT_ZIP: &str = zip::SPLIT;
+
+/// Whether this build extracts RAR archives. Builds without UnRAR refuse
+/// them before anything is touched.
 pub const RAR_SUPPORTED: bool = cfg!(feature = "rar");
 
+/// Why a build without UnRAR refuses a RAR archive.
 pub fn no_rar() -> anyhow::Error {
     anyhow::anyhow!(
         "this build of HatchZip does not include RAR support, and the archive was not \
@@ -120,14 +164,23 @@ pub fn no_rar() -> anyhow::Error {
     )
 }
 
+/// How the password of an encrypted archive is proven before anything is
+/// touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordCheck {
+    /// Decode the start of the smallest encrypted unit: a wrong password
+    /// fails at once, or within the first blocks.
     Sample,
+    /// The headers hold a check value for the password, so
+    /// [`Format::prove_password`] answers without decoding anything.
     Headers,
+    /// Only the checksum at the end of a file can tell, so the smallest
+    /// encrypted unit is decoded whole, writing nothing.
     WholeUnit,
 }
 
 impl Unit {
+    /// Saturates instead of wrapping: sizes come straight from the archive.
     pub fn size(&self) -> u64 {
         self.items
             .iter()
@@ -136,20 +189,34 @@ impl Unit {
 }
 
 pub trait Format: Send + Sync {
+    /// A worker decodes units on one thread. `threads` is a hint for codecs
+    /// that can decode a single stream on several cores.
     fn worker(&self, threads: u32) -> Result<Box<dyn Worker + '_>>;
 
+    /// For a unit holding one file whose data [`resumable`] can decode from
+    /// the middle: where that data lies. Such units can free their archive
+    /// bytes while they are extracted instead of only once they are done.
     fn stream(&self, _unit: &Unit) -> Result<Option<Stream>> {
         Ok(None)
     }
 
+    /// For an archive that is one compressed stream, decodable only from the
+    /// front: its single unit, extracted front to back while the bytes behind
+    /// the decoder are freed.
     fn solid(&self) -> Option<&dyn SolidStream> {
         None
     }
 
+    /// The decoder finds a unit only by reading everything before it, and
+    /// one handle can't be shared between threads. A batch is then decoded
+    /// on one thread by one worker, lowest unit first, so the worker can
+    /// walk forward instead of starting over for every unit.
     fn serial(&self) -> bool {
         false
     }
 
+    /// Why the archive can't be extracted in place, if it can't: it can
+    /// still be extracted while it is kept.
     fn refuses_in_place(&self) -> Option<String> {
         None
     }
@@ -158,8 +225,13 @@ pub trait Format: Send + Sync {
         PasswordCheck::Sample
     }
 
+    /// Finds out which of the encodings a password may have is right, for
+    /// the workers made afterwards, from `unit`, writing nothing. A unit of
+    /// more than `limit` bytes is not decoded for that.
     fn settle_password(&self, _unit: &Unit, _limit: u64) {}
 
+    /// Proves the password from the headers alone; only called when
+    /// [`password_check`](Self::password_check) says it can.
     fn prove_password(&self) -> Result<()> {
         Ok(())
     }
@@ -168,18 +240,24 @@ pub trait Format: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Stored,
+    /// Raw deflate, as ZIP stores it.
     Deflate,
 }
 
 #[derive(Clone, Debug)]
 pub struct Stream {
+    /// Where the file's data begins. The headers before it stay untouched
+    /// until the unit is committed, so the archive still parses on resume.
     pub data_start: u64,
+    /// Length of the data in the archive.
     pub packed: u64,
     pub codec: Codec,
+    /// CRC-32 of the output, if the format records one.
     pub crc: Option<u32>,
 }
 
 pub trait Worker {
+    /// Decodes `unit`, handing each item to `sink` in order.
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()>;
 }
 
@@ -191,9 +269,15 @@ pub struct Opened {
     pub name: &'static str,
     pub format: Box<dyn Format>,
     pub units: Vec<Unit>,
+    /// Everything from here to the end is saved before anything is reclaimed.
     pub tail_start: u64,
 }
 
+/// Parses the archive. `resume` carries the format recorded by an earlier
+/// run, the tail it saved and its resume point, which a compressed tar is
+/// read from; a fresh run sniffs the format instead. The password is only
+/// needed for encrypted archives; whether it is right is found out when a
+/// unit is decoded (see `Job::check_password`).
 pub fn open(
     storage: &Arc<Storage>,
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
@@ -221,12 +305,25 @@ pub fn open(
     }
 }
 
+/// What turns the first `keep` bytes of a half-extracted archive back into an
+/// archive any tool opens.
 pub struct NewIndex {
+    /// Written at `keep`.
     pub append: Vec<u8>,
+    /// Written over bytes below `keep`: the 7z start header, which has to
+    /// point at the new header.
     pub patches: Vec<(u64, Vec<u8>)>,
+    /// `append` is a new last volume of its own, created at the last
+    /// recorded part's path, which the extraction deleted, instead of being
+    /// written at `keep`: a native split ZIP whose `.zip` is gone.
     pub new_last: bool,
 }
 
+/// Lists the entries of a [`SolidStream`]'s walk from `from` once to the
+/// end, and measures how the output runs ahead of the decoded bytes, which
+/// the space check needs. Damage found here, in the pass that runs before
+/// anything is touched and again from the resume point of a resumed run,
+/// stops the run.
 fn scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item>, Profile)> {
     let from_byte = from.map_or(0, |r| r.bit / 8);
     let mut w = solid.walk(from)?;
@@ -268,6 +365,9 @@ fn scan(solid: &dyn SolidStream, from: Option<&Resume>) -> Result<(Vec<Item>, Pr
     Ok((items, p))
 }
 
+/// Builds the [`NewIndex`] for the entries that start below `keep`, from
+/// the tail an earlier run saved. `hard_links` are tar links already cut off
+/// whose targets are still in the archive.
 pub fn rebuild_index(
     format: &str,
     storage: &Storage,
@@ -286,13 +386,12 @@ pub fn rebuild_index(
     let (append, patches) = match format {
         "zip" => (zip::rebuild_index(&tail, keep)?, Vec::new()),
         "tar" => (tar::closing(hard_links)?, Vec::new()),
+        PKG => bail!("partially extracted PS4 PKG archives cannot be restored. Resume extraction to finish"),
         "7z" => {
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;
             (header, vec![(0, start)])
         }
-        PKG => bail!(
-            "partially extracted PS4 PKG archives cannot be restored. Resume extraction to finish"
-        ),
+        // No index: the last volume left only needs its end header back.
         #[cfg(feature = "rar")]
         RAR => (rar::closing(storage, keep)?, Vec::new()),
         #[cfg(not(feature = "rar"))]
@@ -307,6 +406,9 @@ pub fn rebuild_index(
 }
 
 fn sniff(storage: &Storage) -> Result<&'static str> {
+    // Named `.z01` and opened with its `.zip`: the first segment of a native
+    // split ZIP. Its index is in the last segment, in a form only `zip`'s
+    // split reader takes.
     if storage.parts().len() > 1 && storage::is_split_zip(storage.primary()) {
         return Ok(zip::SPLIT);
     }
@@ -331,6 +433,7 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         .unwrap_or_default()
         .to_string_lossy();
     if starts(b"\x1F\x8B") {
+        // Look inside: a plain .gz of one file is not an archive.
         let named = named_with(&name, &[".tar.gz", ".tgz", ".taz"]);
         if gzip_holds_tar(storage)? || named {
             return Ok(targz::NAME);
@@ -341,6 +444,8 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         );
     }
     if starts(b"\xFD7zXZ\x00") {
+        // A .xz only ever comes as a compressed tar here; anything else is
+        // refused once the stream opens.
         return Ok(tarxz::NAME);
     }
     if starts(b"BZh") {
@@ -361,6 +466,7 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
             }
             Ok((first, n))
         })()
+        // A volume that can't be read is not damage in the stream.
         .map_err(|e| {
             if e.downcast_ref::<std::io::Error>().is_some() {
                 e
@@ -371,6 +477,8 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         .context(
             "checking the bzip2 archive (nothing was changed); if it is damaged, download it again",
         )?;
+        // Like a .tar.gz, a stream that doesn't start with a ustar header is
+        // still taken as a tar when its own name says so.
         let named = named_with(&name, &[".tar.bz2", ".tbz2", ".tbz"]);
         if is_tar(&first.0[..first.1]) || named {
             return Ok(tarbz2::NAME);
@@ -384,6 +492,9 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         magic == 0xFD2F_B528 || (magic & 0xFFFF_FFF0) == 0x184D_2A50
     };
     if zstd_magic {
+        // Look inside, as for gzip: a plain .zst of one file is not an
+        // archive. pzstd puts a skippable frame first, so the magic alone
+        // does not say where the first real frame is.
         if named_with(&name, &[".tar.zst", ".tzst"]) || tarzst::holds_tar(storage)? {
             return Ok(tarzst::NAME);
         }
@@ -405,9 +516,13 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     if lower.ends_with(".pkg") || lower.contains(".pkg.") {
         return Ok(PKG);
     }
+    // Anything else gets a ZIP parse: self-extracting archives put an
+    // executable in front, so the signature isn't at the start.
     Ok("zip")
 }
 
+/// The file's own name ends with one of `exts`, alone or before a numeric
+/// split suffix such as `.001`. The folders it sits in don't count.
 fn named_with(name: &str, exts: &[&str]) -> bool {
     let name = name.to_ascii_lowercase();
     let base = match name.rsplit_once('.') {
@@ -417,6 +532,7 @@ fn named_with(name: &str, exts: &[&str]) -> bool {
     exts.iter().any(|e| base.ends_with(e))
 }
 
+/// Whether the gzip stream `storage` opens with a tar header.
 fn gzip_holds_tar(storage: &Storage) -> Result<bool> {
     let mut gz = resumable::Gzip::new(
         storage.reader(None),
@@ -437,6 +553,7 @@ fn gzip_holds_tar(storage: &Storage) -> Result<bool> {
     Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
 }
 
+/// Whether the bzip2 stream `storage` opens with a tar header.
 fn bzip2_holds_tar(storage: &Storage) -> Result<bool> {
     let mut bz = tarbz2::Bzip2::new(
         storage.reader(None),
@@ -454,6 +571,8 @@ fn bzip2_holds_tar(storage: &Storage) -> Result<bool> {
     Ok(first[..n].len() >= 263 && &first[257..262] == b"ustar")
 }
 
+/// Whether a ZIP's end record sits in its last 64 KiB, which every archive
+/// this crate can open has.
 fn zip_has_an_index(path: &Path) -> bool {
     const MAX: u64 = 22 + 0xFFFF;
     let Ok(storage) = Storage::open(path, false) else {
@@ -476,6 +595,8 @@ fn zip_has_an_index(path: &Path) -> bool {
     has(b"PK\x05\x06") || has(b"PK\x06\x06")
 }
 
+/// The format `path` holds, from its signature, or `None` when it is not a
+/// file this build can extract. Links and folders are not considered.
 pub fn detect(path: &Path) -> Option<&'static str> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
@@ -523,6 +644,13 @@ pub fn detect(path: &Path) -> Option<&'static str> {
     None
 }
 
+/// The format `path` holds if its name claims an archive format and its
+/// signature agrees. Both matter: `.jar`, `.docx`, `.pk3` and `.apk` are
+/// ZIPs, and `.ova` and `.gem` are tars, and none of them should be offered.
+///
+/// A `.z01` that starts like the first segment of a native split ZIP is
+/// [`SPLIT_ZIP`]. That says nothing about the rest of the set, which
+/// [`crate::session::nested_offer`] checks before offering it.
 pub fn nested_kind(path: &Path) -> Option<&'static str> {
     if storage::is_split_zip(path) {
         return starts_like_split_zip(path).then_some(SPLIT_ZIP);
@@ -563,6 +691,10 @@ pub fn nested_kind(path: &Path) -> Option<&'static str> {
     (detect(path)? == expected).then_some(expected)
 }
 
+/// Whether the file at `path` starts the way the split reader takes a first
+/// segment: the split marker `zip -s` writes, or the marker of a split that
+/// needed one segment, then a local header; or a local header straight
+/// away. `detect` never names such a file, as the marker is no signature.
 fn starts_like_split_zip(path: &Path) -> bool {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
         return false;
@@ -588,6 +720,11 @@ fn read_up_to(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// Gives every hard link the size of the file it points to. Links are
+/// copied where the filesystem can't hard link, so the space check counts
+/// them at that size, and the file may come after the link in the archive,
+/// so this waits for the whole listing. Shared by tar, compressed tar and
+/// [`crate::listing`], so all three count links alike.
 pub(crate) fn size_links<'a>(items: impl IntoIterator<Item = &'a mut Item>) {
     let mut items: Vec<&mut Item> = items.into_iter().collect();
     let files: std::collections::HashMap<PathBuf, u64> = items
@@ -602,6 +739,9 @@ pub(crate) fn size_links<'a>(items: impl IntoIterator<Item = &'a mut Item>) {
     }
 }
 
+/// Turns an archive member name into a relative path that can't leave the
+/// output folder. Leading slashes are dropped, as tar does; `..`, NUL bytes
+/// and drive letters are refused.
 pub fn safe_path(name: &str) -> Option<PathBuf> {
     if name.contains('\0') {
         return None;
@@ -611,6 +751,9 @@ pub fn safe_path(name: &str) -> Option<PathBuf> {
         match part {
             "" | "." => {}
             ".." => return None,
+            // A leading `C:` names a drive. Any other `:` is left to
+            // `platform::name_problem`, as it is a normal name character
+            // outside Windows, like in `10:30.txt`.
             p if out.as_os_str().is_empty()
                 && p.len() == 2
                 && p.as_bytes()[0].is_ascii_alphabetic()
@@ -625,6 +768,8 @@ pub fn safe_path(name: &str) -> Option<PathBuf> {
     (clean && !out.as_os_str().is_empty()).then_some(out)
 }
 
+/// Unix permission bits as 7-Zip and Info-ZIP store them in the high half of
+/// the Windows attributes.
 fn unix_mode_from_attributes(attrs: u32) -> Option<u32> {
     (attrs & 0x8000 != 0).then_some(attrs >> 16)
 }
