@@ -29,6 +29,12 @@ data class LanProgress(
         }
 }
 
+private data class RemoteTreeNode(
+    val entry: RemoteEntry,
+    val children: List<RemoteTreeNode>,
+    val totalBytes: Long,
+)
+
 object LanTransfer {
     private val cancelled = AtomicBoolean(false)
 
@@ -48,21 +54,22 @@ object LanTransfer {
     ): Int {
         cancelled.set(false)
         destinationDir.mkdirs()
-        val totalBytes = entries.sumOf { remoteSize(remote, it) }
+        val trees = entries.map { buildRemoteTree(remote, it) }
+        val totalBytes = trees.sumOf { it.totalBytes }
         val tracker = SpeedTracker(
             title = if (move) "Moving to phone" else "Receiving",
             totalBytes = totalBytes,
-            totalItems = entries.size,
+            totalItems = trees.size,
             onProgress = onProgress,
         )
 
         var done = 0
-        for (entry in entries) {
+        for (node in trees) {
             checkCancel()
-            tracker.currentFile = entry.name
+            tracker.currentFile = node.entry.name
             tracker.emit(force = true)
-            downloadTree(remote, entry, destinationDir, tracker)
-            if (move) deleteRemote(remote, entry)
+            downloadNode(remote, node, destinationDir, tracker)
+            if (move) deleteNode(remote, node)
             done++
             tracker.doneItems = done
             tracker.emit(force = true)
@@ -88,7 +95,8 @@ object LanTransfer {
         tracker.currentFile = local.name
         tracker.emit(force = true)
 
-        uploadTree(remote, local, remoteDir, tracker)
+        val existingTop = runCatching { remote.list(remoteDir).map { it.name }.toSet() }.getOrDefault(emptySet())
+        uploadTree(remote, local, remoteDir, existingTop, tracker)
         if (move && !local.deleteRecursively()) {
             throw IOException("Sent, but the original could not be removed.")
         }
@@ -96,18 +104,30 @@ object LanTransfer {
         tracker.emit(force = true)
     }
 
-    private fun downloadTree(
+    private fun buildRemoteTree(remote: FtpRemote, entry: RemoteEntry): RemoteTreeNode {
+        checkCancel()
+        if (!entry.directory) {
+            return RemoteTreeNode(entry, emptyList(), entry.size.coerceAtLeast(0L))
+        }
+        val children = runCatching { remote.list(entry.path) }
+            .getOrDefault(emptyList())
+            .map { buildRemoteTree(remote, it) }
+        return RemoteTreeNode(entry, children, children.sumOf { it.totalBytes })
+    }
+
+    private fun downloadNode(
         remote: FtpRemote,
-        entry: RemoteEntry,
+        node: RemoteTreeNode,
         destinationDir: File,
         tracker: SpeedTracker,
     ): File {
         checkCancel()
+        val entry = node.entry
         val target = uniqueLocal(destinationDir, entry.name)
         if (entry.directory) {
             target.mkdirs()
-            for (child in remote.list(entry.path)) {
-                downloadTree(remote, child, target, tracker)
+            for (child in node.children) {
+                downloadNode(remote, child, target, tracker)
             }
         } else {
             tracker.currentFile = entry.name
@@ -122,14 +142,16 @@ object LanTransfer {
         remote: FtpRemote,
         local: File,
         remoteDir: String,
+        existingNames: Set<String>?,
         tracker: SpeedTracker,
     ): String {
         checkCancel()
-        val target = remoteJoin(remoteDir, uniqueRemoteName(remote, remoteDir, local.name))
+        val finalName = if (existingNames != null) uniqueName(existingNames, local.name) else local.name
+        val target = remoteJoin(remoteDir, finalName)
         if (local.isDirectory) {
             remote.mkdir(target)
             local.listFiles()?.sortedBy { it.name }?.forEach { child ->
-                uploadTree(remote, child, target, tracker)
+                uploadTree(remote, child, target, null, tracker)
             }
         } else {
             tracker.currentFile = local.name
@@ -140,21 +162,14 @@ object LanTransfer {
         return target
     }
 
-    private fun deleteRemote(remote: FtpRemote, entry: RemoteEntry) {
+    private fun deleteNode(remote: FtpRemote, node: RemoteTreeNode) {
         checkCancel()
-        if (entry.directory) {
-            for (child in remote.list(entry.path)) deleteRemote(remote, child)
-            remote.removeDirectory(entry.path)
+        if (node.entry.directory) {
+            for (child in node.children) deleteNode(remote, child)
+            remote.removeDirectory(node.entry.path)
         } else {
-            remote.delete(entry.path)
+            remote.delete(node.entry.path)
         }
-    }
-
-    private fun remoteSize(remote: FtpRemote, entry: RemoteEntry): Long {
-        if (!entry.directory) return entry.size.coerceAtLeast(0L)
-        return runCatching {
-            remote.list(entry.path).sumOf { remoteSize(remote, it) }
-        }.getOrDefault(0L)
     }
 
     private fun localSize(file: File): Long {
@@ -166,7 +181,6 @@ object LanTransfer {
         if (cancelled.get()) throw IOException("Transfer cancelled.")
     }
 
-    /** Keeps extension intact: "game.zip" -> "game (2).zip". */
     private fun uniqueLocal(dir: File, name: String): File {
         var candidate = File(dir, name)
         if (!candidate.exists()) return candidate
@@ -181,8 +195,7 @@ object LanTransfer {
         return candidate
     }
 
-    private fun uniqueRemoteName(remote: FtpRemote, dir: String, name: String): String {
-        val taken = remote.list(dir).map { it.name }.toSet()
+    private fun uniqueName(taken: Set<String>, name: String): String {
         if (name !in taken) return name
         val dot = name.lastIndexOf('.')
         val base = if (dot > 0) name.substring(0, dot) else name
@@ -201,8 +214,9 @@ object LanTransfer {
         var currentFile: String = ""
         var doneBytes: Long = 0L
         var doneItems: Int = 0
-        private val startedAt = System.nanoTime()
-        private var lastEmitMs = 0L
+        private var lastEmitNs = System.nanoTime()
+        private var lastSampleBytes = 0L
+        private var smoothedSpeed = 0.0
 
         fun addBytes(chunk: Long) {
             doneBytes += chunk
@@ -210,18 +224,25 @@ object LanTransfer {
         }
 
         fun emit(force: Boolean) {
-            val now = System.currentTimeMillis()
-            if (!force && now - lastEmitMs < 120L) return
-            lastEmitMs = now
-            val elapsedSec = ((System.nanoTime() - startedAt) / 1_000_000_000.0).coerceAtLeast(0.05)
-            val speed = doneBytes / elapsedSec
+            val nowNs = System.nanoTime()
+            val deltaNs = nowNs - lastEmitNs
+            if (!force && deltaNs < 120_000_000L) return
+            if (deltaNs >= 120_000_000L) {
+                val deltaBytes = doneBytes - lastSampleBytes
+                if (deltaBytes >= 0L) {
+                    val instant = deltaBytes * 1_000_000_000.0 / deltaNs.toDouble()
+                    smoothedSpeed = if (smoothedSpeed <= 0.0) instant else smoothedSpeed * 0.65 + instant * 0.35
+                }
+                lastEmitNs = nowNs
+                lastSampleBytes = doneBytes
+            }
             onProgress(
                 LanProgress(
                     title = title,
                     currentFile = currentFile,
                     doneBytes = doneBytes,
                     totalBytes = totalBytes,
-                    speedBytesPerSec = speed,
+                    speedBytesPerSec = smoothedSpeed,
                     doneItems = doneItems,
                     totalItems = totalItems,
                 ),
