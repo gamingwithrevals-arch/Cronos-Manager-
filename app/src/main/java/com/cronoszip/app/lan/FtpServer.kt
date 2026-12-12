@@ -1,6 +1,5 @@
 package com.cronoszip.app.lan
 
-import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.Closeable
@@ -22,9 +21,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 1 MB transfer buffer + 2 MB TCP socket window for 60-70+ MB/s LAN speeds. */
 const val TRANSFER_BUFFER = 1024 * 1024
-const val SOCKET_BUFFER = 2 * 1024 * 1024
+const val SOCKET_BUFFER = 4 * 1024 * 1024
 
 class FtpServer(
     private val root: File,
@@ -74,6 +72,7 @@ private class FtpSession(
 ) {
     private val reader = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
     private val writer = BufferedWriter(OutputStreamWriter(control.getOutputStream(), Charsets.UTF_8))
+    private val dateFormat = SimpleDateFormat("MMM dd HH:mm", Locale.US)
     private var loggedIn = false
     private var cwd = "/"
     private var passive: ServerSocket? = null
@@ -94,7 +93,6 @@ private class FtpSession(
                 if (!handle(command, argument)) break
             }
         } catch (_: Exception) {
-            // Client disconnected or timed out.
         } finally {
             closePassive()
             runCatching { control.close() }
@@ -200,12 +198,12 @@ private class FtpSession(
             return
         }
         val sorted = children.sortedBy { it.name.lowercase(Locale.ROOT) }
-        val text = buildString {
+        val text = StringBuilder(sorted.size * 72).apply {
             for (child in sorted) {
                 if (child.name.endsWith(".cronos-part")) continue
                 append(if (namesOnly) child.name else unixLine(child)).append("\r\n")
             }
-        }
+        }.toString()
         data("Opening data connection for the listing", "Listing sent") { socket ->
             val output = socket.getOutputStream()
             output.write(text.toByteArray(Charsets.UTF_8))
@@ -239,7 +237,7 @@ private class FtpSession(
         val part = File(file.parentFile, "${file.name}.cronos-part")
         data("Ready to receive ${file.name}", "Upload complete") { socket ->
             try {
-                BufferedOutputStream(FileOutputStream(part), TRANSFER_BUFFER).use { output ->
+                FileOutputStream(part).use { output ->
                     pump(socket.getInputStream(), output)
                 }
                 if (file.exists()) file.delete()
@@ -257,7 +255,7 @@ private class FtpSession(
     private fun openPassive() {
         closePassive()
         val server = ServerSocket(0)
-        server.receiveBufferSize = SOCKET_BUFFER
+        runCatching { server.receiveBufferSize = SOCKET_BUFFER }
         server.soTimeout = 15_000
         passive = server
         val address = (control.localAddress as? Inet4Address)?.address ?: ByteArray(4)
@@ -285,8 +283,8 @@ private class FtpSession(
                     socket.soTimeout = 180_000
                     socket.tcpNoDelay = true
                     socket.keepAlive = true
-                    socket.sendBufferSize = SOCKET_BUFFER
-                    socket.receiveBufferSize = SOCKET_BUFFER
+                    runCatching { socket.sendBufferSize = SOCKET_BUFFER }
+                    runCatching { socket.receiveBufferSize = SOCKET_BUFFER }
                     transfer(socket)
                 }
             }
@@ -339,7 +337,7 @@ private class FtpSession(
         val type = if (file.isDirectory) "d" else "-"
         val perms = if (file.isDirectory) "rwxr-xr-x" else "rw-r--r--"
         val size = if (file.isDirectory) 4096L else file.length()
-        val date = SimpleDateFormat("MMM dd HH:mm", Locale.US).format(Date(file.lastModified()))
+        val date = dateFormat.format(Date(file.lastModified()))
         return "$type$perms 1 owner group ${size.toString().padStart(12)} $date ${file.name}"
     }
 
