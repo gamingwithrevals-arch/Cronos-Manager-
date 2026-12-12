@@ -451,8 +451,9 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 PlanBar(check.plan.free, check.plan.needed, check.plan.keepFree, false)
                 Spacer(Modifier.height(14.dp))
                 SpaceRow("Free now", formatBytes(check.plan.free))
-                SpaceRow("Required at peak", formatBytes(check.plan.required))
-                SpaceRow("Kept free", formatBytes(check.plan.keepFree))
+                SpaceRow("Archive peak needed", formatBytes(check.plan.needed))
+                SpaceRow("Kept free (reserve)", formatBytes(check.plan.keepFree))
+                SpaceRow("Total free required", formatBytes(check.plan.required))
                 SpaceRow("Still needed", formatBytes((check.plan.required - check.plan.free).coerceAtLeast(0L)), true)
                 if (check.plan.inPlaceNeeds > check.plan.normalNeeds) {
                     Spacer(Modifier.height(8.dp))
