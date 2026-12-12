@@ -18,7 +18,7 @@ pub fn available_space(path: &Path) -> Result<u64> {
         return Ok(free);
     }
     let probe = existing_ancestor(path);
-    fs4::available_space(&probe)
+    platform::available_space(&probe)
         .with_context(|| format!("reading free space of {}", probe.display()))
 }
 
@@ -26,20 +26,31 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
     platform::same_filesystem(&existing_ancestor(a), &existing_ancestor(b))
 }
 
-/// Whether two absolute paths name the same location. Windows and macOS
-/// file systems ignore case by default, so a path typed in another case is
-/// still the same one there.
+/// A name as a filesystem that folds names may see it: decomposed, with full
+/// case folding (`ß` and `SS`, `ſ` and `s`, `ﬁ` and `fi`, the Kelvin sign and
+/// `k`), and decomposed again, since folding can produce new combinations.
+/// Two names with the same key may be one file on APFS, HFS+, NTFS, or an
+/// ext4, f2fs or tmpfs folder with the casefold flag. It errs towards
+/// matching: a pair that only some filesystems fold still matches, so it is
+/// refused wherever names aren't known to be kept apart.
+pub fn fold_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let folded: String = name
+        .nfd()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect();
+    folded.nfd().collect()
+}
+
+/// Whether two absolute paths name the same location.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    if cfg!(any(windows, target_os = "macos")) {
-        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-    } else {
-        a == b
-    }
+    platform::path_key(a) == platform::path_key(b)
 }
 
 /// The output folder may not exist yet, so ask about the nearest parent that
 /// does.
-fn existing_ancestor(path: &Path) -> PathBuf {
+pub fn existing_ancestor(path: &Path) -> PathBuf {
     let mut p = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     while !p.exists() {
         if !p.pop() {
@@ -187,32 +198,21 @@ fn punch_probe(path: &Path) -> Probe {
     }
 }
 
-/// ZIP stores local wall-clock time with no zone. We read it as UTC, which is
-/// what most cross-platform extractors settle on.
+/// ZIP stores local wall-clock time with no zone. It is read in the local
+/// zone, as unzip, 7-Zip, bsdtar, Windows Explorer and macOS Archive Utility
+/// do.
 pub fn zip_time(dt: zip::DateTime) -> Option<SystemTime> {
-    let (y, m, d) = (
-        i64::from(dt.year()),
-        i64::from(dt.month()),
-        i64::from(dt.day()),
-    );
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    if !(1..=12).contains(&dt.month()) || !(1..=31).contains(&dt.day()) {
         return None;
     }
-    // Howard Hinnant's days_from_civil.
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days * 86_400
-        + i64::from(dt.hour()) * 3600
-        + i64::from(dt.minute()) * 60
-        + i64::from(dt.second());
-    u64::try_from(secs)
-        .ok()
-        .map(|s| UNIX_EPOCH + Duration::from_secs(s))
+    platform::local_time(
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+    )
 }
 
 /// Seconds from 1970, negative before it.
@@ -239,9 +239,63 @@ pub fn from_epoch_secs(secs: i64) -> Option<SystemTime> {
     }
 }
 
+/// The time a Windows FILETIME names: 100 ns ticks since 1601, with 0 for
+/// unset. `None` for that, or when the system can't represent the time.
+pub fn from_filetime(ticks: u64) -> Option<SystemTime> {
+    const TICKS_PER_SEC: u64 = 10_000_000;
+    const SECS_FROM_1601_TO_1970: i64 = 11_644_473_600;
+    if ticks == 0 {
+        return None;
+    }
+    let secs = i64::try_from(ticks / TICKS_PER_SEC).ok()? - SECS_FROM_1601_TO_1970;
+    let nanos = (ticks % TICKS_PER_SEC) * 100;
+    from_epoch_secs(secs)?.checked_add(Duration::from_nanos(nanos))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_fold_as_filesystems_fold_them() {
+        let same = |a: &str, b: &str| fold_name(a) == fold_name(b);
+        assert!(same("Makefile", "makefile"));
+        assert!(same("stra\u{df}e", "STRASSE"));
+        assert!(same("\u{17f}", "S"));
+        assert!(same("\u{3c3}", "\u{3c2}"));
+        assert!(same("\u{fb01}", "FI"));
+        assert!(same("\u{212a}", "k"));
+        assert!(same("caf\u{e9}", "CAFE\u{301}"));
+        assert!(!same("a", "b"));
+        assert!(!same("\u{65e5}", "\u{4e2d}"));
+    }
+
+    /// Only that the conversion works on this system at all: whatever the
+    /// zone here, a local time is within 14 hours of the same clock reading
+    /// in UTC, so reading it as UTC would pass too. The offsets are tested
+    /// end to end, where a test can set the zone, which is not on Windows.
+    #[test]
+    fn zip_times_are_read_in_a_time_zone() {
+        let noon = UNIX_EPOCH + Duration::from_secs(1_592_222_400); // 2020-06-15 12:00:00 UTC
+        let dt = zip::DateTime::from_date_and_time(2020, 6, 15, 12, 0, 0).unwrap();
+        let t = zip_time(dt).unwrap();
+        let apart = t.duration_since(noon).or_else(|_| noon.duration_since(t));
+        assert!(apart.unwrap() <= Duration::from_secs(14 * 3600));
+    }
+
+    #[test]
+    fn filetimes_count_from_1601() {
+        assert_eq!(from_filetime(0), None);
+        assert_eq!(from_filetime(116_444_736_000_000_000), Some(UNIX_EPOCH));
+        assert_eq!(
+            from_filetime(116_444_736_000_000_001),
+            Some(UNIX_EPOCH + Duration::from_nanos(100))
+        );
+        assert_eq!(
+            from_filetime(116_444_735_990_000_000),
+            UNIX_EPOCH.checked_sub(Duration::from_secs(1))
+        );
+    }
 
     /// A resume point keeps a time before 1970, as a .tar.gz stores it.
     #[test]
@@ -308,10 +362,10 @@ mod tests {
             assert!(platform::punch_hole(&f, from, to - from).unwrap());
             f.sync_all().unwrap();
             let after = platform::allocated_bytes(&path).unwrap();
-            let granule = platform::punch_granule(&dir);
+            let margin = platform::punch_margin(&dir);
             eprintln!("allocated before {before}, after {after}");
             assert!(
-                after + (to - from) - 2 * granule <= before,
+                after + (to - from) - 2 * margin <= before,
                 "allocation went from {before} to {after}"
             );
             let got = fs::read(&path).unwrap();
