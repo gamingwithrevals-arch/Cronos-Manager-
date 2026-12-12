@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.ui.theme.CronosBlue
@@ -64,52 +68,32 @@ import com.cronoszip.app.ui.theme.Warning
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: RoundedCornerShape = RoundedCornerShape(24.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(22.dp),
     glow: Color = CronosBlue,
-    contentPadding: PaddingValues = PaddingValues(18.dp),
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val surfaceModifier = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
             .clip(shape)
             .background(SolidSurface)
-            .border(1.dp, SolidSurfaceRim, shape)
+            .border(0.8.dp, SolidSurfaceRim, shape)
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF0D0F14).copy(alpha = 0.90f))
+            .background(Color(0xFF0C0E13))
             .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.16f),
-                        Color.White.copy(alpha = 0.04f),
-                        glow.copy(alpha = 0.24f),
-                    ),
-                ),
+                width = 0.8.dp,
+                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.09f) else glow.copy(alpha = 0.24f),
                 shape = shape,
             )
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF0A0D14).copy(alpha = 0.36f))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.12f),
-                        Color.White.copy(alpha = 0.04f),
-                    ),
-                ),
-            )
+            .background(Color(0xFF111622))
             .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.28f),
-                        Color.White.copy(alpha = 0.07f),
-                        glow.copy(alpha = 0.28f),
-                    ),
-                ),
+                width = 0.8.dp,
+                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.10f) else glow.copy(alpha = 0.24f),
                 shape = shape,
             )
     }
@@ -130,34 +114,21 @@ fun GlassModalCard(
     contentPadding: PaddingValues = PaddingValues(20.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val surfaceModifier = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
-        Modifier
+    val surfaceModifier = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
             .clip(shape)
             .background(SolidSurface)
-            .border(1.dp, SolidSurfaceRim, shape)
-    } else {
-        Modifier
+            .border(0.8.dp, SolidSurfaceRim, shape)
+
+        AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF0E1117).copy(alpha = 0.94f))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.09f),
-                        Color.White.copy(alpha = 0.02f),
-                    ),
-                ),
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.26f),
-                        Color.White.copy(alpha = 0.06f),
-                        glow.copy(alpha = 0.34f),
-                    ),
-                ),
-                shape = shape,
-            )
+            .background(Color(0xFF111319))
+            .border(1.dp, glow.copy(alpha = 0.26f), shape)
+
+        else -> Modifier
+            .clip(shape)
+            .background(Color(0xFF151B28))
+            .border(1.dp, glow.copy(alpha = 0.28f), shape)
     }
 
     Column(
@@ -169,6 +140,71 @@ fun GlassModalCard(
 }
 
 @Composable
+fun CronosBottomSheet(
+    onDismissRequest: () -> Unit,
+    glow: Color = CronosCyan,
+    contentPadding: PaddingValues = PaddingValues(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 18.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    val sheetBg = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        AppPrefs.amoled -> Color(0xFF101218)
+        else -> Color(0xFF141A26)
+    }
+    val sheetRim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        SolidSurfaceRim
+    } else {
+        glow.copy(alpha = 0.22f)
+    }
+
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismissRequest,
+                ),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .clip(sheetShape)
+                    .background(sheetBg)
+                    .border(0.8.dp, sheetRim, sheetShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(contentPadding),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(bottom = 12.dp)
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f)),
+                )
+                content()
+            }
+        }
+    }
+}
+
+@Composable
 fun PrimaryButton(
     text: String,
     modifier: Modifier = Modifier,
@@ -176,23 +212,23 @@ fun PrimaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = modifier
-            .heightIn(min = 52.dp)
+            .heightIn(min = 50.dp)
             .clip(shape)
             .background(
                 if (enabled) {
                     Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
                 } else {
                     Brush.horizontalGradient(
-                        listOf(Color.White.copy(alpha = 0.09f), Color.White.copy(alpha = 0.05f)),
+                        listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.05f)),
                     )
                 },
             )
-            .border(1.dp, Color.White.copy(alpha = if (enabled) 0.32f else 0.08f), shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 13.dp),
+            .border(0.8.dp, Color.White.copy(alpha = if (enabled) 0.22f else 0.07f), shape)
+            .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -201,14 +237,14 @@ fun PrimaryButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (enabled) Color.White else TextSecondary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
-            Spacer(Modifier.width(9.dp))
+            Spacer(Modifier.width(8.dp))
         }
         Text(
             text = text,
             color = if (enabled) Color.White else TextSecondary,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -224,21 +260,15 @@ fun SecondaryButton(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(shape)
             .background(GlassWhite.copy(alpha = 0.07f))
-            .border(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f)),
-                ),
-                shape,
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 11.dp),
+            .border(0.8.dp, Color.White.copy(alpha = 0.12f), shape)
+            .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -247,7 +277,7 @@ fun SecondaryButton(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (enabled) TextPrimary else TextSecondary,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))
         }
@@ -274,29 +304,21 @@ fun GlassChip(
         modifier = modifier
             .clip(shape)
             .background(
-                if (selected) {
-                    Brush.horizontalGradient(
-                        listOf(CronosBlue.copy(alpha = 0.36f), CronosCyan.copy(alpha = 0.20f)),
-                    )
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(GlassWhite.copy(alpha = 0.08f), GlassWhite.copy(alpha = 0.03f)),
-                    )
-                },
+                if (selected) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.06f),
             )
             .border(
-                1.dp,
-                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                0.8.dp,
+                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.11f),
                 shape,
             )
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(onClick = onClick)
+                    Modifier.bounceClick(pressedScale = 0.94f, onClick = onClick)
                 } else {
                     Modifier
                 },
             )
-            .padding(horizontal = 13.dp, vertical = 6.dp),
+            .padding(horizontal = 13.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -304,6 +326,7 @@ fun GlassChip(
             color = if (selected) TextPrimary else TextSecondary,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
         )
     }
 }
@@ -319,7 +342,7 @@ fun ScreenHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(horizontal = 2.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) {
@@ -355,18 +378,18 @@ fun ScreenHeader(
 fun BackCircle(onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .size(42.dp)
+            .size(40.dp)
             .clip(CircleShape)
             .background(GlassWhite.copy(alpha = 0.08f))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-            .clickable(onClick = onClick),
+            .border(0.8.dp, Color.White.copy(alpha = 0.13f), CircleShape)
+            .bounceClick(pressedScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
             contentDescription = "Back",
             tint = TextPrimary,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(19.dp),
         )
     }
 }
@@ -381,10 +404,10 @@ fun StatTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(GlassWhite.copy(alpha = 0.06f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(GlassWhite.copy(alpha = 0.05f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 13.dp, vertical = 11.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
@@ -425,8 +448,9 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? 
         Text(
             text = text.uppercase(),
             style = MaterialTheme.typography.labelSmall,
-            color = TextSecondary,
-            letterSpacing = 1.5.sp,
+            color = TextSecondary.copy(alpha = 0.85f),
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.2.sp,
             modifier = Modifier.weight(1f),
         )
         if (trailing != null) {
@@ -434,6 +458,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? 
                 text = trailing,
                 style = MaterialTheme.typography.labelSmall,
                 color = CronosCyan,
+                fontWeight = FontWeight.SemiBold,
             )
         }
     }
@@ -449,7 +474,7 @@ fun PlanBar(
 ) {
     val required = (needed + keepFree).coerceAtLeast(1L)
     val scale = maxOf(maxOf(free, required), 1L).toFloat()
-    Canvas(modifier = modifier.fillMaxWidth().height(14.dp)) {
+    Canvas(modifier = modifier.fillMaxWidth().height(12.dp)) {
         val radius = size.height / 2f
         drawRoundRect(
             color = Color.White.copy(alpha = 0.08f),
@@ -457,29 +482,32 @@ fun PlanBar(
         )
         val needWidth = size.width * (needed.toFloat() / scale)
         val keepWidth = size.width * (keepFree.toFloat() / scale)
-        drawRoundRect(
-            brush = if (fits) {
-                Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
-            } else {
-                Brush.horizontalGradient(listOf(Danger.copy(alpha = 0.85f), Warning))
-            },
-            size = Size(needWidth.coerceAtLeast(0f), size.height),
-            cornerRadius = CornerRadius(radius),
-        )
-        if (keepWidth > 0f) {
+        if (needWidth > 0f) {
             drawRoundRect(
-                color = Warning.copy(alpha = 0.55f),
-                topLeft = Offset(needWidth, 0f),
-                size = Size(keepWidth, size.height),
+                brush = if (fits) {
+                    Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+                } else {
+                    Brush.horizontalGradient(listOf(Danger.copy(alpha = 0.90f), Warning))
+                },
+                size = Size(needWidth.coerceAtLeast(0f), size.height),
+                cornerRadius = CornerRadius(radius),
+            )
+        }
+        if (keepWidth > 0f) {
+            val gap = if (needWidth > 0f) 2.dp.toPx() else 0f
+            drawRoundRect(
+                color = Warning.copy(alpha = 0.62f),
+                topLeft = Offset((needWidth + gap).coerceAtMost(size.width), 0f),
+                size = Size((keepWidth - gap).coerceAtLeast(0f), size.height),
                 cornerRadius = CornerRadius(radius),
             )
         }
         val freeX = (size.width * (free.toFloat() / scale)).coerceIn(0f, size.width)
         drawLine(
-            color = Color.White.copy(alpha = 0.85f),
+            color = Color.White.copy(alpha = 0.90f),
             start = Offset(freeX, 0f),
             end = Offset(freeX, size.height),
-            strokeWidth = 1.5.dp.toPx(),
+            strokeWidth = 1.8.dp.toPx(),
         )
     }
 }
@@ -492,7 +520,7 @@ fun ProgressRing(
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val stroke = 14.dp.toPx()
+            val stroke = 12.dp.toPx()
             val inset = stroke / 2f
             val arcSize = Size(size.width - stroke, size.height - stroke)
             drawArc(
@@ -505,15 +533,6 @@ fun ProgressRing(
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
             val sweep = 360f * progress.coerceIn(0f, 1f)
-            drawArc(
-                color = CronosBlue.copy(alpha = 0.25f),
-                startAngle = -90f,
-                sweepAngle = sweep,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = stroke * 2.1f, cap = StrokeCap.Round),
-            )
             drawArc(
                 brush = Brush.sweepGradient(
                     colors = listOf(CronosBlue, CronosCyan, Color.White, CronosBlue),
@@ -540,22 +559,22 @@ fun CheckingOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.66f))
+            .background(Color.Black.copy(alpha = 0.62f))
             .clickable(interactionSource = interaction, indication = null, onClick = {}),
         contentAlignment = Alignment.Center,
     ) {
-        GlassModalCard(modifier = Modifier.widthIn(max = 330.dp)) {
+        GlassModalCard(modifier = Modifier.widthIn(max = 320.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(34.dp),
                     color = CronosCyan,
                     strokeWidth = 3.dp,
                     trackColor = Color.White.copy(alpha = 0.08f),
                 )
-                Spacer(Modifier.width(16.dp))
+                Spacer(Modifier.width(15.dp))
                 Column {
                     Text(message, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
             }
@@ -573,8 +592,8 @@ fun StatusPill(
         modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.38f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .border(0.8.dp, color.copy(alpha = 0.34f), RoundedCornerShape(50))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Spacer(Modifier.size(6.dp).clip(CircleShape).background(color))
@@ -583,6 +602,7 @@ fun StatusPill(
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
+            fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
     }

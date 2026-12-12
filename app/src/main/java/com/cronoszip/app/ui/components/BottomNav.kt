@@ -1,8 +1,9 @@
 package com.cronoszip.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,10 +25,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -42,7 +43,6 @@ import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 
-/** The four main tabs of Cronos Manager. */
 enum class MainTab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Rounded.Home),
     Browse("Browse", Icons.Rounded.Folder),
@@ -57,37 +57,28 @@ fun BottomNav(
     hasActiveTasks: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(30.dp)
-    val barSurface = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
-            .clip(shape)
-            .background(SolidSurface)
-            .border(1.dp, SolidSurfaceRim, shape)
-
-        AppPrefs.amoled -> Modifier
-            .clip(shape)
-            .background(Color(0xFF0E1016).copy(alpha = 0.94f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
-
-        else -> Modifier
-            .clip(shape)
-            .background(Color(0xFF0A0D14).copy(alpha = 0.56f))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f)),
-                ),
-            )
-            .border(1.dp, Color.White.copy(alpha = 0.22f), shape)
+    val shape = RoundedCornerShape(32.dp)
+    val bgColor = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        AppPrefs.amoled -> Color(0xFF0E1016)
+        else -> Color(0xFF121723)
+    }
+    val borderColor = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        SolidSurfaceRim
+    } else {
+        Color.White.copy(alpha = 0.11f)
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .then(barSurface)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
+            .padding(horizontal = 18.dp, vertical = 8.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(0.8.dp, borderColor, shape)
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MainTab.entries.forEach { tab ->
@@ -110,20 +101,23 @@ private fun BottomNavItem(
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    val pillShape = RoundedCornerShape(22.dp)
+    val pillShape = RoundedCornerShape(24.dp)
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) CronosBlue.copy(alpha = 0.22f) else Color.Transparent,
+        animationSpec = tween(160),
+        label = "tabPill",
+    )
+    val tintColor by animateColorAsState(
+        targetValue = if (selected) CronosCyan else TextSecondary,
+        animationSpec = tween(160),
+        label = "tabTint",
+    )
+
     Column(
         modifier = modifier
             .clip(pillShape)
-            .then(
-                if (selected) {
-                    Modifier
-                        .background(CronosBlue.copy(alpha = 0.24f))
-                        .border(1.dp, CronosCyan.copy(alpha = 0.35f), pillShape)
-                } else {
-                    Modifier
-                },
-            )
-            .clickable(onClick = onClick)
+            .background(pillColor)
+            .bounceClick(pressedScale = 0.94f, onClick = onClick)
             .padding(vertical = 7.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -131,20 +125,20 @@ private fun BottomNavItem(
             Icon(
                 imageVector = tab.icon,
                 contentDescription = tab.label,
-                tint = if (selected) CronosCyan else TextSecondary,
-                modifier = Modifier.size(22.dp),
+                tint = tintColor,
+                modifier = Modifier.size(21.dp),
             )
             if (showBadge) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .size(8.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
                         .background(Success),
                 )
             }
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = tab.label,
             style = MaterialTheme.typography.labelSmall,
