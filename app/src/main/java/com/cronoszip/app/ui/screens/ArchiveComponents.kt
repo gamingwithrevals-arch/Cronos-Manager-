@@ -18,6 +18,8 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -36,16 +38,18 @@ import androidx.compose.ui.unit.sp
 import com.cronoszip.app.data.EntryData
 import com.cronoszip.app.data.PlanData
 import com.cronoszip.app.ui.components.GlassChip
+import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
+import com.cronoszip.app.ui.theme.Danger
 import com.cronoszip.app.ui.theme.GlassWhite
 import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
+import com.cronoszip.app.util.prettyFormat
 
-/** A rounded, translucent panel used for every card on the archive screen. */
 fun Modifier.archiveSurface(radius: Dp = 22.dp): Modifier = this
     .clip(RoundedCornerShape(radius))
     .background(GlassWhite.copy(alpha = 0.05f))
@@ -84,6 +88,7 @@ fun ArchiveStatBox(label: String, value: String, modifier: Modifier = Modifier, 
 
 @Composable
 fun ArchiveHeroCard(name: String, format: String, entries: Int, packed: Long, unpacked: Long) {
+    val fmtLabel = if (format.isBlank()) "ARCHIVE" else prettyFormat(format)
     Column(modifier = Modifier.fillMaxWidth().archiveSurface(24.dp).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -101,11 +106,11 @@ fun ArchiveHeroCard(name: String, format: String, entries: Int, packed: Long, un
                     text = name,
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
+                    overflow = TextOverflow.MiddleEllipsis,
                 )
                 Text(
-                    text = "${format.uppercase()} · $entries entries",
+                    text = "$fmtLabel · $entries ${if (entries == 1) "entry" else "entries"}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )
@@ -120,14 +125,26 @@ fun ArchiveHeroCard(name: String, format: String, entries: Int, packed: Long, un
 }
 
 @Composable
-fun ArchivePlanCard(plan: PlanData?) {
+fun ArchivePlanCard(
+    plan: PlanData?,
+    refreshing: Boolean = false,
+    inPlaceRefusal: String? = null,
+) {
     Column(modifier = Modifier.fillMaxWidth().archiveSurface(24.dp).padding(16.dp)) {
         if (plan == null) {
-            Text(
-                text = "Checking the space this archive needs…",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextSecondary,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = CronosCyan,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Checking the space this archive needs…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+            }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -136,23 +153,76 @@ fun ArchivePlanCard(plan: PlanData?) {
                     color = TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
+                if (refreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        color = CronosCyan,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text(
                     text = if (plan.fits) "Fits" else "Not enough room",
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (plan.fits) Success else Warning,
+                    color = if (plan.fits) Success else Danger,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
+            PlanBar(
+                free = plan.free,
+                needed = plan.needed,
+                keepFree = plan.keepFree,
+                fits = plan.fits,
+            )
+            Spacer(Modifier.height(10.dp))
             ArchivePlanLine("Free now", formatBytes(plan.free))
-            ArchivePlanLine("Required at peak", formatBytes(plan.required))
-            ArchivePlanLine("Kept free", formatBytes(plan.keepFree))
-            ArchivePlanLine("Free when finished", formatBytes(plan.freeAfter), highlight = plan.fits)
+            ArchivePlanLine("Archive peak needed", formatBytes(plan.needed))
+            ArchivePlanLine("Kept free (reserve)", formatBytes(plan.keepFree))
+            ArchivePlanLine("Total free required", formatBytes(plan.required))
+            if (plan.fits) {
+                ArchivePlanLine("Free when finished", formatBytes(plan.freeAfter), valueColor = Success)
+            } else {
+                ArchivePlanLine(
+                    "Still needed",
+                    formatBytes((plan.required - plan.free).coerceAtLeast(0L)),
+                    valueColor = Danger,
+                )
+            }
+
+            val note = when {
+                inPlaceRefusal != null && !plan.keepArchive ->
+                    "$inPlaceRefusal Enable "Keep the archive" below to extract."
+                plan.archiveKeptWhole ->
+                    "Compressed tar streams stay whole until finished, so standard extraction space is needed."
+                !plan.reclaims ->
+                    "Destination is on another volume, so standard extraction space is needed."
+                plan.solidBlockBound ->
+                    "A solid block is larger than free space; space is freed once that block finishes."
+                else -> null
+            }
+            if (note != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Warning.copy(alpha = 0.08f))
+                        .border(1.dp, Warning.copy(alpha = 0.20f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = Warning, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(text = note, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun ArchivePlanLine(label: String, value: String, highlight: Boolean = false) {
+private fun ArchivePlanLine(label: String, value: String, valueColor: Color = TextPrimary) {
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(
             text = label,
@@ -163,7 +233,7 @@ private fun ArchivePlanLine(label: String, value: String, highlight: Boolean = f
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
-            color = if (highlight) Success else TextPrimary,
+            color = valueColor,
             fontWeight = FontWeight.SemiBold,
         )
     }

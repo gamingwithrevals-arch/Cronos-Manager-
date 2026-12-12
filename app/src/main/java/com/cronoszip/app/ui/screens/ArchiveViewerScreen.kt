@@ -1,13 +1,16 @@
 package com.cronoszip.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,14 +42,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.cronoszip.app.data.ArchiveConfig
-import com.cronoszip.app.data.ArchiveRepository
-import com.cronoszip.app.data.EngineException
-import com.cronoszip.app.data.ListData
 import com.cronoszip.app.service.etaText
 import com.cronoszip.app.ui.components.BackCircle
 import com.cronoszip.app.ui.components.GlassChip
@@ -58,10 +58,7 @@ import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.viewmodel.CronosViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
-/** Most entries the expanded list draws. Bigger archives show the first ones with a note. */
 private const val ARCHIVE_MAX_SHOWN = 300
 
 private data class DuplicateOption(val mode: String, val label: String)
@@ -83,38 +80,34 @@ fun ArchiveViewerScreen(
     onChooseFolder: () -> Unit,
     onDone: () -> Unit,
 ) {
-    val repository = remember { ArchiveRepository() }
     val extraction by viewModel.extraction.collectAsState()
-    val check = viewModel.currentCheck
+    val detailsState by viewModel.details.collectAsState()
+    val activeCheck = viewModel.currentCheck?.takeIf { it.archive == path }
     val options = viewModel.options
-    var listing by remember(path) { mutableStateOf<ListData?>(null) }
-    var loadError by remember(path) { mutableStateOf<String?>(null) }
     var expanded by remember(path) { mutableStateOf(false) }
     var query by remember(path) { mutableStateOf("") }
     var started by remember(path) { mutableStateOf(viewModel.extraction.value.running) }
     var showConflictDialog by remember(path) { mutableStateOf(false) }
     var extracted by remember(path) { mutableStateOf<Set<String>>(emptySet()) }
     var latestExtracted by remember(path) { mutableStateOf<String?>(null) }
+
+    val listing = detailsState.list?.takeIf { it.archive == path }
+    val loadError = if (listing == null) detailsState.error else null
     val entries = listing?.entries.orEmpty()
 
+    BackHandler(enabled = query.isNotBlank()) {
+        query = ""
+    }
+
     LaunchedEffect(path) {
-        if (listing == null) {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { repository.list(ArchiveConfig(archive = path)) }
-            }
-            result
-                .onSuccess { listing = it }
-                .onFailure { failure ->
-                    loadError = if (failure is EngineException && failure.code == "PASSWORD_NEEDED") {
-                        "This archive is password protected. Enter the password to continue."
-                    } else {
-                        failure.message ?: "The archive could not be read."
-                    }
-                }
-        }
-        // Only run initial check if this archive isn't already loaded (preserves chosen destination folder)
         if (viewModel.currentCheck?.archive != path) {
             viewModel.checkArchive(path)
+        }
+    }
+
+    LaunchedEffect(activeCheck?.archive, activeCheck?.encrypted) {
+        if (activeCheck != null && listing == null && !detailsState.loading) {
+            viewModel.openDetails()
         }
     }
 
@@ -146,7 +139,8 @@ fun ArchiveViewerScreen(
     val paused = started && extraction.paused && !extraction.running
     val finished = started && extraction.success && !extraction.running
     val failure = if (started && !extraction.running && !extraction.success) extraction.errorMessage else null
-    val canStart = check != null && check.plan.fits && !viewModel.isChecking && !running
+    val blockedInPlace = activeCheck?.inPlaceRefusal != null && !options.keepArchive
+    val canStart = activeCheck != null && activeCheck.plan.fits && !blockedInPlace && !viewModel.isChecking && !running
     val shown = remember(entries, query) {
         entries
             .filter { query.isBlank() || it.path.contains(query, ignoreCase = true) }
@@ -174,7 +168,7 @@ fun ArchiveViewerScreen(
                     letterSpacing = 1.4.sp,
                 )
                 Text(
-                    text = listing?.displayName ?: archiveNameOf(path),
+                    text = listing?.displayName ?: activeCheck?.displayName ?: archiveNameOf(path),
                     style = MaterialTheme.typography.headlineSmall,
                     color = TextPrimary,
                     maxLines = 1,
@@ -191,11 +185,11 @@ fun ArchiveViewerScreen(
         ) {
             Spacer(Modifier.height(12.dp))
             ArchiveHeroCard(
-                name = listing?.displayName ?: archiveNameOf(path),
-                format = listing?.format.orEmpty(),
-                entries = listing?.entryCount ?: 0,
-                packed = listing?.archiveSize ?: 0L,
-                unpacked = listing?.totalSize ?: 0L,
+                name = listing?.displayName ?: activeCheck?.displayName ?: archiveNameOf(path),
+                format = listing?.format ?: activeCheck?.format.orEmpty(),
+                entries = listing?.entryCount ?: activeCheck?.entryCount ?: 0,
+                packed = listing?.archiveSize ?: activeCheck?.archiveSize ?: 0L,
+                unpacked = listing?.totalSize ?: activeCheck?.uncompressedSize ?: 0L,
             )
             loadError?.let {
                 Spacer(Modifier.height(10.dp))
@@ -220,14 +214,22 @@ fun ArchiveViewerScreen(
                 )
             }
             ArchiveSectionLabel("Space plan")
-            ArchivePlanCard(plan = check?.plan)
+            ArchivePlanCard(
+                plan = activeCheck?.plan,
+                refreshing = viewModel.isRefreshingPlan,
+                inPlaceRefusal = activeCheck?.inPlaceRefusal,
+            )
             ArchiveSectionLabel("Destination")
-            ArchiveDestinationCard(output = check?.output.orEmpty(), enabled = !running, onChange = onChooseFolder)
+            ArchiveDestinationCard(
+                output = activeCheck?.output.orEmpty(),
+                enabled = !running && activeCheck != null,
+                onChange = onChooseFolder,
+            )
             ArchiveSectionLabel("Options")
             ArchiveOptionsCard(
                 keepArchive = options.keepArchive,
                 keepFreeBytes = options.keepFree,
-                enabled = !running,
+                enabled = !running && activeCheck != null && activeCheck.resuming != true,
                 onKeepArchive = { viewModel.updateOptions(options.copy(keepArchive = it)) },
                 onKeepFree = { viewModel.updateOptions(options.copy(keepFree = it)) },
             )
@@ -261,8 +263,9 @@ fun ArchiveViewerScreen(
                     modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val count = listing?.entryCount ?: activeCheck?.entryCount ?: entries.size
                     Text(
-                        text = "${entries.size} files and folders",
+                        text = "$count ${if (count == 1) "file or folder" else "files and folders"}",
                         style = MaterialTheme.typography.titleSmall,
                         color = TextPrimary,
                         modifier = Modifier.weight(1f),
@@ -310,9 +313,15 @@ fun ArchiveViewerScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(20.dp))
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.08f)),
+        )
         Spacer(Modifier.height(10.dp))
         when {
             finished -> PrimaryButton(
@@ -335,7 +344,11 @@ fun ArchiveViewerScreen(
                 },
             )
             else -> PrimaryButton(
-                text = "Extract this archive",
+                text = when {
+                    blockedInPlace -> "Enable Keep archive first"
+                    options.keepArchive -> "Extract and keep archive"
+                    else -> "Extract this archive"
+                },
                 icon = Icons.Rounded.Upload,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = canStart,

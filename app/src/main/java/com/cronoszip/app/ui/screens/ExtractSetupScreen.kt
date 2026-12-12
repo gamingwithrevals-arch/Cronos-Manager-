@@ -388,8 +388,9 @@ private fun SpacePlanCard(check: CheckData, refreshing: Boolean) {
         PlanBar(free = plan.free, needed = plan.needed, keepFree = plan.keepFree, fits = plan.fits)
         Spacer(Modifier.height(12.dp))
         SpaceRow("Free now", formatBytes(plan.free))
-        SpaceRow("Required at peak", formatBytes(plan.required))
-        SpaceRow("Kept free", formatBytes(plan.keepFree))
+        SpaceRow("Archive peak needed", formatBytes(plan.needed))
+        SpaceRow("Kept free (reserve)", formatBytes(plan.keepFree))
+        SpaceRow("Total free required", formatBytes(plan.required))
         if (plan.fits) {
             SpaceRow("Free when finished", formatBytes(plan.freeAfter), color = Success)
         } else {
