@@ -208,7 +208,7 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     Downloads("Downloads", emptySet(), "No recent files found in Downloads."),
     Compress(
         "Archives",
-        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "bz2", "tbz2", "zst", "pkg"),
+        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "txz", "bz2", "tbz2", "tbz", "zst", "tzst", "z01", "pkg"),
         "No supported archives found in internal storage.",
     ),
 }

@@ -74,7 +74,7 @@ import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
 
 private const val ARCHIVE_FOOTER =
-    "Showing folders & archives: ZIP, 7Z, TAR, TAR.GZ, TGZ, RAR, PKG, split .001+ sets."
+    "Showing folders & archives: ZIP, 7Z, TAR, TAR.GZ, TAR.XZ, TAR.ZST, TAR.BZ2, RAR, PKG, .z01 & .001+ sets."
 private const val FOLDER_FOOTER =
     "The archive shrinks in place; output can live anywhere on the same volume."
 
