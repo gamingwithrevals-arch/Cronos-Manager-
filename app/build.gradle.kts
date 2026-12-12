@@ -10,17 +10,19 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // A separate package from CronosZip, so both apps can be installed side by side.
         applicationId = "com.gamingwithrevals.chronosmanager"
         minSdk = 26
         targetSdk = 35
-        // Monotonic, time-based code so every build installs over the previous one.
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()
         versionName = System.getenv("CRONOSZIP_VERSION_NAME") ?: "0.3.6"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
+    }
+
+    androidResources {
+        localeFilters += listOf("en")
     }
 
     signingConfigs {
@@ -67,7 +69,14 @@ android {
             useLegacyPackaging = false
         }
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+            )
         }
     }
 }
@@ -92,7 +101,6 @@ dependencies {
     implementation(libs.rikka.shizuku.api)
     implementation(libs.rikka.shizuku.provider)
 
-    // Built-in video and music player (Media3 ExoPlayer, pure Kotlin/Java: no native build).
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
 
