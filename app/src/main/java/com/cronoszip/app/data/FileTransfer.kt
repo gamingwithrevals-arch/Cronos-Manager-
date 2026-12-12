@@ -18,10 +18,6 @@ enum class TransferKind { Copy, Move, Delete }
 
 enum class ConflictPolicy { Merge, Replace, Skip, KeepBoth }
 
-/**
- * Copy, move and delete for real file paths, with byte progress, cancel, atomic .cronos-part
- * writes, and safe conflict handling. Moves try a fast rename first.
- */
 object FileTransfer {
     private const val BUFFER_SIZE = 1024 * 1024
 
@@ -37,7 +33,6 @@ object FileTransfer {
         var items = 0
     }
 
-    /** Names of the items in [paths] that already exist inside [destDir]. */
     fun conflicts(paths: List<String>, destDir: File): List<String> =
         paths.map { File(it).name }.filter { File(destDir, it).exists() }
 
@@ -62,6 +57,15 @@ object FileTransfer {
             requestedSources.any { PrivilegedFileAccess.supports(it.absolutePath) } ||
             (requestedDestination != null && PrivilegedFileAccess.supports(requestedDestination.absolutePath))
         ) {
+            if (kind != TransferKind.Delete && requestedDestination != null) {
+                val d = requestedDestination.absoluteFile.toPath().normalize()
+                requestedSources.forEach { src ->
+                    val s = src.absoluteFile.toPath().normalize()
+                    if (d == s || d.startsWith(s)) {
+                        throw IllegalArgumentException("A folder cannot be copied or moved into itself.")
+                    }
+                }
+            }
             val title = when (kind) {
                 TransferKind.Copy -> "Copying"
                 TransferKind.Move -> "Moving"
@@ -93,9 +97,11 @@ object FileTransfer {
             if (!dest.isDirectory) throw IllegalStateException("The destination folder does not exist.")
             val d = dest.absoluteFile.toPath().normalize()
             sources.forEach { src ->
-                val s = src.absoluteFile.toPath().normalize()
-                if (d == s || d.startsWith(s)) {
-                    throw IllegalArgumentException("A folder cannot be copied or moved into itself.")
+                if (src.isDirectory) {
+                    val s = src.absoluteFile.toPath().normalize()
+                    if (d == s || d.startsWith(s)) {
+                        throw IllegalArgumentException("A folder cannot be copied or moved into itself.")
+                    }
                 }
             }
         }
@@ -140,23 +146,26 @@ object FileTransfer {
         step: () -> Unit,
     ) {
         val existing = File(dest, src.name)
-        val target: File
-        if (!existing.exists()) {
-            target = existing
+        val sameItem = existing.absoluteFile.toPath().normalize() == src.absoluteFile.toPath().normalize()
+        val target: File = if (!existing.exists()) {
+            existing
+        } else if (sameItem) {
+            if (move) return
+            uniqueTarget(dest, src.name)
         } else {
             when (policy) {
                 ConflictPolicy.Skip -> return
                 ConflictPolicy.Replace -> {
                     deleteTree(existing, countBytes = false, tally = tally, step = step)
-                    target = existing
+                    existing
                 }
                 ConflictPolicy.Merge -> {
                     if (src.isDirectory != existing.isDirectory) {
                         deleteTree(existing, countBytes = false, tally = tally, step = step)
                     }
-                    target = existing
+                    existing
                 }
-                ConflictPolicy.KeepBoth -> target = uniqueTarget(dest, src.name)
+                ConflictPolicy.KeepBoth -> uniqueTarget(dest, src.name)
             }
         }
         if (move && !target.exists() && src.renameTo(target)) {
