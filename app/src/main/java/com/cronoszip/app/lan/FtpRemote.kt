@@ -1,7 +1,5 @@
 package com.cronoszip.app.lan
 
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
@@ -9,7 +7,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.SocketFactory
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPReply
@@ -30,6 +31,31 @@ fun remoteParent(path: String): String {
     return if (parent.isEmpty()) "/" else parent
 }
 
+private class FastSocketFactory : SocketFactory() {
+    private val delegate = getDefault()
+
+    private fun tune(socket: Socket): Socket = socket.apply {
+        runCatching { tcpNoDelay = true }
+        runCatching { keepAlive = true }
+        runCatching { sendBufferSize = SOCKET_BUFFER }
+        runCatching { receiveBufferSize = SOCKET_BUFFER }
+    }
+
+    override fun createSocket(): Socket = tune(Socket())
+
+    override fun createSocket(host: String, port: Int): Socket =
+        tune(delegate.createSocket(host, port))
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+        tune(delegate.createSocket(host, port))
+
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+        tune(delegate.createSocket(address, port, localAddress, localPort))
+}
+
 class FtpRemote(
     private val host: String,
     private val port: Int,
@@ -37,6 +63,7 @@ class FtpRemote(
     private var client: FTPClient = newClient()
 
     private fun newClient(): FTPClient = FTPClient().apply {
+        socketFactory = FastSocketFactory()
         connectTimeout = 10_000
         defaultTimeout = 60_000
         controlEncoding = "UTF-8"
@@ -49,6 +76,7 @@ class FtpRemote(
             client = newClient()
             try {
                 client.connect(host, port)
+                client.soTimeout = 180_000
                 client.setTcpNoDelay(true)
                 client.setKeepAlive(true)
                 if (!FTPReply.isPositiveCompletion(client.replyCode)) {
@@ -113,7 +141,7 @@ class FtpRemote(
             ?: throw IOException("Could not read $remotePath")
         try {
             input.use { source ->
-                BufferedOutputStream(FileOutputStream(part), TRANSFER_BUFFER).use { out ->
+                FileOutputStream(part).use { out ->
                     copy(source, out, cancelled, onChunk)
                 }
             }
@@ -141,7 +169,7 @@ class FtpRemote(
             ?: throw IOException("Could not write $remotePath")
         try {
             output.use { target ->
-                BufferedInputStream(FileInputStream(source), TRANSFER_BUFFER).use { input ->
+                FileInputStream(source).use { input ->
                     copy(input, target, cancelled, onChunk)
                 }
             }
