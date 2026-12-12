@@ -1,5 +1,6 @@
 package com.cronoszip.app.ui.components
 
+import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
@@ -59,7 +60,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.ThemeMode
 import com.cronoszip.app.ui.theme.CronosBlue
@@ -160,7 +160,7 @@ fun CronosBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetShape = RoundedCornerShape(28.dp)
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
         AppPrefs.amoled -> Color(0xFF101218)
@@ -176,35 +176,31 @@ fun CronosBottomSheet(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            decorFitsSystemWindows = true,
         ),
     ) {
         val view = LocalView.current
         SideEffect {
             val window = (view.parent as? DialogWindowProvider)?.window
             if (window != null) {
-                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                window.setDimAmount(0.62f)
+                window.setGravity(Gravity.BOTTOM)
                 window.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
                 )
-                window.setGravity(Gravity.BOTTOM)
-                window.setDimAmount(0f)
             }
         }
 
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.56f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismissRequest,
-                )
+                .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(start = 10.dp, end = 10.dp, top = 24.dp, bottom = 12.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = 18.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Column(
@@ -215,11 +211,6 @@ fun CronosBottomSheet(
                     .clip(sheetShape)
                     .background(sheetBg)
                     .border(0.8.dp, sheetRim, sheetShape)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
                     .padding(contentPadding),
             ) {
                 Box(
