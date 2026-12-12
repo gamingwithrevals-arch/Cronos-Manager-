@@ -1,5 +1,8 @@
 package com.cronoszip.app.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,10 +16,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.InsertDriveFile
@@ -29,8 +35,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,16 +46,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.cronoszip.app.data.FileOperations
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.FileOperations
 import com.cronoszip.app.data.PrivilegedFileAccess
 import com.cronoszip.app.data.ShizukuHelper
 import com.cronoszip.app.data.StorageBreakdown
+import com.cronoszip.app.data.StorageCategoryStat
 import com.cronoszip.app.data.analyzeStorage
 import com.cronoszip.app.data.buildRenamePreview
 import com.cronoszip.app.ui.components.GlassChip
@@ -63,6 +81,7 @@ import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,7 +93,9 @@ fun BatchRenameDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val files = remember(paths) { paths.map { File(it) }.filter { it.exists() } }
+    val files = remember(paths) {
+        paths.map { File(it) }.filter { it.exists() || PrivilegedFileAccess.supports(it.absolutePath) }
+    }
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
     var findText by remember { mutableStateOf("") }
@@ -224,53 +245,257 @@ fun BatchRenameDialog(
     }
 }
 
+private fun categoryAccent(key: String): Color = when (key) {
+    "images" -> Color(0xFFE94F7A)
+    "videos" -> Color(0xFF9B5DE5)
+    "apks" -> Color(0xFF4ADE80)
+    "archives" -> Color(0xFF38BDF8)
+    "documents" -> Color(0xFFFBBF24)
+    "audio" -> Color(0xFFFB923C)
+    "apps" -> Color(0xFF2DD4BF)
+    "system" -> Color(0xFF7C83B8)
+    "other" -> Color(0xFF60A5FA)
+    else -> Color(0xFF94A3B8)
+}
+
+@Composable
+private fun CategoryStackedBar(
+    categories: List<StorageCategoryStat>,
+    usedBytes: Long,
+    totalBytes: Long,
+) {
+    val safeTotal = totalBytes.coerceAtLeast(usedBytes).coerceAtLeast(1L)
+    val usedFraction = (usedBytes.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+    val nonZero = categories.filter { it.bytes > 0L }
+    val sumCat = nonZero.sumOf { it.bytes }.coerceAtLeast(1L)
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(11.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.10f)),
+    ) {
+        val usedWidth = size.width * usedFraction
+        var x = 0f
+        nonZero.forEach { stat ->
+            val slice = usedWidth * (stat.bytes.toFloat() / sumCat.toFloat())
+            val w = slice.coerceAtMost(usedWidth - x)
+            if (w > 0f) {
+                drawRect(
+                    color = categoryAccent(stat.key),
+                    topLeft = Offset(x, 0f),
+                    size = Size(w, size.height),
+                )
+                x += w
+            }
+        }
+    }
+}
+
 @Composable
 fun StorageAnalyzerDialog(
     rootPath: String,
     onOpenFolder: (String) -> Unit,
+    onOpenCategory: (String) -> Unit = {},
+    onOpenApps: () -> Unit = {},
     onDeleteFiles: (List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var tab by remember { mutableStateOf(0) }
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var tab by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var report by remember { mutableStateOf<StorageBreakdown?>(null) }
-    var scanStatus by remember { mutableStateOf("Checking storage root...") }
+    var scanStatus by remember { mutableStateOf("Checking storage stats...") }
+    var refreshTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(rootPath) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && report?.hasUsageAccess == false) {
+                refreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(rootPath, refreshTick) {
         loading = true
-        report = analyzeStorage(File(rootPath)) { status ->
+        report = analyzeStorage(root = File(rootPath), context = context) { status ->
             withContext(Dispatchers.Main) { scanStatus = status }
         }
         loading = false
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        GlassModalCard(glow = CronosCyan) {
-            Text("Storage analyzer", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Text(
-                text = report?.let { "Scanned ${formatBytes(it.totalScannedBytes)}" } ?: scanStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = CronosCyan,
-            )
-            Spacer(Modifier.height(10.dp))
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        GlassModalCard(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            glow = CronosCyan,
+        ) {
+            Text("Storage details", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            val data = report
+            if (data != null && data.totalDeviceBytes > 0L) {
+                val pct = ((data.usedDeviceBytes.toDouble() / data.totalDeviceBytes.toDouble()) * 100.0)
+                    .roundToInt()
+                    .coerceIn(0, 100)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "used",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(bottom = 3.dp).weight(1f),
+                    )
+                    Text(
+                        text = "${formatBytes(data.usedDeviceBytes)} / ${formatBytes(data.totalDeviceBytes)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                CategoryStackedBar(
+                    categories = data.categories,
+                    usedBytes = data.usedDeviceBytes,
+                    totalBytes = data.totalDeviceBytes,
+                )
+            } else {
+                Text(
+                    text = data?.let { "Scanned ${formatBytes(it.totalScannedBytes)}" } ?: scanStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CronosCyan,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                GlassChip("Folders", selected = tab == 0) { tab = 0 }
-                GlassChip("Large", selected = tab == 1) { tab = 1 }
-                GlassChip("Duplicates", selected = tab == 2) { tab = 2 }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item { GlassChip("Overview", selected = tab == 0) { tab = 0 } }
+                item { GlassChip("Folders", selected = tab == 1) { tab = 1 } }
+                item { GlassChip("Large", selected = tab == 2) { tab = 2 } }
+                item { GlassChip("Duplicates", selected = tab == 3) { tab = 3 } }
             }
             Spacer(Modifier.height(10.dp))
 
-            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 360.dp)) {
-                val data = report
+            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 380.dp)) {
                 when {
-                    loading || data == null -> Box(
-                        modifier = Modifier.fillMaxWidth().height(160.dp),
-                        contentAlignment = Alignment.Center,
+                    loading || data == null -> Column(
+                        modifier = Modifier.fillMaxWidth().height(180.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                        CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.5.dp)
+                        Spacer(Modifier.height(10.dp))
+                        Text(scanStatus, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     }
                     tab == 0 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        data.categories.forEach { stat ->
+                            val tappable = stat.browseCategory != null || stat.isApps || stat.isOther
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(GlassWhite.copy(alpha = 0.04f))
+                                    .then(
+                                        if (tappable) {
+                                            Modifier.clickable {
+                                                when {
+                                                    stat.browseCategory != null -> {
+                                                        onDismiss()
+                                                        onOpenCategory(stat.browseCategory)
+                                                    }
+                                                    stat.isApps -> {
+                                                        onDismiss()
+                                                        onOpenApps()
+                                                    }
+                                                    stat.isOther -> tab = 1
+                                                }
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(categoryAccent(stat.key)),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = stat.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = formatBytes(stat.bytes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (tappable) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (!data.hasUsageAccess) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(CronosCyan.copy(alpha = 0.12f))
+                                    .clickable {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Grant Usage Access for exact App & data sizes",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    color = CronosCyan,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(Icons.Rounded.ChevronRight, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                    tab == 1 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (data.folderSizes.isEmpty()) {
                             Text("No subfolders found here.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         } else {
@@ -304,7 +529,7 @@ fun StorageAnalyzerDialog(
                             }
                         }
                     }
-                    tab == 1 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    tab == 2 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (data.largeFiles.isEmpty()) {
                             Text("No files over 100 MB found.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         } else {
