@@ -181,14 +181,39 @@ import com.cronoszip.app.util.isArchive
 import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
 private object ExtractionHint {
     var applied: String? = null
+}
+
+private object FolderSizeCache {
+    private data class Entry(val modified: Long, val measuredAt: Long, val bytes: Long)
+    private const val TTL_MS = 45_000L
+    private val cache = ConcurrentHashMap<String, Entry>()
+
+    fun cached(path: String, modified: Long): Long? {
+        val hit = cache[path] ?: return null
+        val fresh = hit.modified == modified && (System.currentTimeMillis() - hit.measuredAt) < TTL_MS
+        return if (fresh) hit.bytes else null
+    }
+
+    fun measure(path: String, modified: Long): Long {
+        cached(path, modified)?.let { return it }
+        val computed = FileTools.folderSize(File(path))
+        cache[path] = Entry(modified, System.currentTimeMillis(), computed)
+        return computed
+    }
+
+    fun clear() {
+        cache.clear()
+    }
 }
 
 private val TEXT_EDITOR_EXTENSIONS = setOf(
@@ -395,13 +420,42 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
     val result: Result<List<FileItem>> = withContext(Dispatchers.IO) {
         if (SafStorage.isSaf(path)) mountResult(context, path, opts) else localResult(path, opts)
     }
-    result
-        .onSuccess { data.entries = it }
-        .onFailure { failure ->
-            data.entries = emptyList()
-            data.error = failure.message ?: "This folder cannot be read."
-        }
+    val loaded = result.getOrElse { failure ->
+        data.entries = emptyList()
+        data.error = failure.message ?: "This folder cannot be read."
+        data.loading = false
+        return
+    }
+    if (opts.sort != SortMode.Size || SafStorage.isSaf(path) || loaded.none { it.directory }) {
+        data.entries = loaded
+        data.loading = false
+        return
+    }
+    val initial = loaded.map { item ->
+        if (!item.directory) item
+        else FolderSizeCache.cached(item.path, item.modified)?.let { item.copy(size = it) } ?: item
+    }
+    data.entries = FileSort.sort(initial, opts.sort, opts.descending)
     data.loading = false
+
+    val needsMeasure = initial.any { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
+    if (needsMeasure) {
+        val sized = withContext(Dispatchers.IO) {
+            val out = ArrayList<FileItem>(initial.size)
+            for (item in initial) {
+                if (!isActive) return@withContext null
+                if (item.directory) {
+                    out.add(item.copy(size = FolderSizeCache.measure(item.path, item.modified)))
+                } else {
+                    out.add(item)
+                }
+            }
+            FileSort.sort(out, opts.sort, opts.descending)
+        }
+        if (sized != null) {
+            data.entries = sized
+        }
+    }
 }
 
 private fun pathSuggestionsFor(typed: String): List<String> {
@@ -999,6 +1053,7 @@ fun FileManagerScreen(
         }
     }
 
+    LaunchedEffect(refresh) { if (refresh > 0) FolderSizeCache.clear() }
     LaunchedEffect(paneA.path, paneA.category, refresh, optsA) { loadPane(context, paneA, dataA, optsA) }
     LaunchedEffect(paneB.path, paneB.category, refresh, optsB) { loadPane(context, paneB, dataB, optsB) }
     LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) { refresh++ }
@@ -1564,6 +1619,16 @@ fun FileManagerScreen(
     }
 
     if (showSortSheet) {
+        val ascLabel = when (sortMode) {
+            SortMode.Size -> "Smallest first"
+            SortMode.Date -> "Oldest first"
+            else -> "Ascending (A→Z)"
+        }
+        val descLabel = when (sortMode) {
+            SortMode.Size -> "Largest first"
+            SortMode.Date -> "Newest first"
+            else -> "Descending (Z→A)"
+        }
         CronosBottomSheet(onDismissRequest = { showSortSheet = false }, glow = CronosCyan) {
             Text("Sort files", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
@@ -1576,7 +1641,10 @@ fun FileManagerScreen(
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (picked) CronosBlue.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
                         .clickable {
-                            sortMode = mode
+                            if (sortMode != mode) {
+                                sortMode = mode
+                                descending = mode == SortMode.Size || mode == SortMode.Date
+                            }
                             showSortSheet = false
                         }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1597,7 +1665,7 @@ fun FileManagerScreen(
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassChip(
-                    text = "Ascending (A→Z)",
+                    text = ascLabel,
                     selected = !descending,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -1605,7 +1673,7 @@ fun FileManagerScreen(
                     showSortSheet = false
                 }
                 GlassChip(
-                    text = "Descending (Z→A)",
+                    text = descLabel,
                     selected = descending,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -1811,6 +1879,7 @@ private fun PaneView(
                                 compact = compact,
                                 subtitle = when {
                                     category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
+                                    item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
                                     item.directory -> "Folder"
                                     compact -> formatBytes(item.size)
                                     else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"

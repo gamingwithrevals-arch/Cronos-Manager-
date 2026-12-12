@@ -222,8 +222,8 @@ fun DashboardScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(top = 8.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(top = 4.dp, bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 DashHeader()
 
@@ -231,7 +231,7 @@ fun DashboardScreen(
 
                 GlassCard(
                     modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
-                    contentPadding = PaddingValues(if (compact) 14.dp else 16.dp),
+                    contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 14.dp, vertical = 12.dp),
                 ) {
                     DashStorageSummary(space = space, compact = compact)
                 }
@@ -253,13 +253,12 @@ fun DashboardScreen(
                     }
                 }
 
-                Spacer(Modifier.height(2.dp))
                 SectionLabel("Quick Access")
 
                 quickAccessCards.chunked(2).forEach { pair ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         pair.forEach { item ->
                             BentoPrimaryCard(spec = item, modifier = Modifier.weight(1f))
@@ -269,7 +268,7 @@ fun DashboardScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     quickMediaRow.take(3).forEach { item ->
                         MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
@@ -278,7 +277,7 @@ fun DashboardScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     quickMediaRow.drop(3).forEach { item ->
                         MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
@@ -365,17 +364,17 @@ fun DashboardScreen(
 @Composable
 private fun DashHeader() {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(13.dp))
+                .size(36.dp)
+                .clip(RoundedCornerShape(11.dp))
                 .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.FolderOpen, null, tint = onAccentColor(), modifier = Modifier.size(21.dp))
+            Icon(Icons.Rounded.FolderOpen, null, tint = onAccentColor(), modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -474,9 +473,9 @@ private fun BentoPrimaryCard(
 ) {
     GlassCard(
         modifier = modifier.bounceClick(pressedScale = 0.96f, onClick = spec.onClick),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         glow = spec.color,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -484,22 +483,22 @@ private fun BentoPrimaryCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(spec.color.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(19.dp))
             }
             Spacer(Modifier.weight(1f))
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
                 tint = TextSecondary.copy(alpha = 0.55f),
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
             text = spec.title,
             style = MaterialTheme.typography.titleSmall,
@@ -508,7 +507,6 @@ private fun BentoPrimaryCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.height(2.dp))
         Text(
             text = spec.subtitle,
             style = MaterialTheme.typography.labelSmall,
@@ -526,21 +524,21 @@ private fun MiniCategoryTile(
 ) {
     GlassCard(
         modifier = modifier.bounceClick(pressedScale = 0.95f, onClick = spec.onClick),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         glow = spec.color,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(spec.color.copy(alpha = 0.17f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(23.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
             }
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = spec.title,
                 style = MaterialTheme.typography.labelMedium,
@@ -777,8 +775,8 @@ private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
 private fun DashStorageSummary(space: DeviceStorageSpace?, compact: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!compact) {
-            StorageUsageRing(space?.usedFraction ?: 0f)
-            Spacer(Modifier.width(16.dp))
+            StorageUsageRing(fraction = space?.usedFraction ?: 0f, size = 84.dp, strokeWidth = 9.dp)
+            Spacer(Modifier.width(14.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
