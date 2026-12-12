@@ -10,7 +10,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,13 +69,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -89,12 +84,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronoszip.app.data.AppPrefs
+import com.cronoszip.app.data.DeviceStorageSpace
 import com.cronoszip.app.data.FileItem
 import com.cronoszip.app.data.FileScan
 import com.cronoszip.app.data.FileSort
 import com.cronoszip.app.data.SafStorage
 import com.cronoszip.app.data.SafTree
 import com.cronoszip.app.data.SortMode
+import com.cronoszip.app.data.StorageAnalyzerCache
+import com.cronoszip.app.data.deepAnalyzeStorage
+import com.cronoszip.app.data.quickAnalyzeStorage
+import com.cronoszip.app.data.readDeviceStorageSpace
 import com.cronoszip.app.ui.components.BackCircle
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.PrimaryButton
@@ -114,7 +114,6 @@ import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.isArchive
 import com.cronoszip.app.util.requestAllFilesAccess
 import java.io.File
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -148,7 +147,7 @@ fun DashboardScreen(
     val compact = configuration.screenWidthDp < 360
     val rootPath = remember { dashStorageRoot().absolutePath }
     var granted by remember { mutableStateOf(dashHasAllFilesAccess()) }
-    var space by remember { mutableStateOf<VolumeSpace?>(null) }
+    var space by remember { mutableStateOf<DeviceStorageSpace?>(null) }
     var externalDrives by remember { mutableStateOf<List<ExternalDrive>>(emptyList()) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var showSearch by remember { mutableStateOf(false) }
@@ -168,10 +167,15 @@ fun DashboardScreen(
 
     LaunchedEffect(rootPath, refreshTick) {
         val (loadedSpace, loadedDrives) = withContext(Dispatchers.IO) {
-            volumeSpace(rootPath) to detectExternalDrives(context)
+            readDeviceStorageSpace(context, rootPath) to detectExternalDrives(context)
         }
         space = loadedSpace
         externalDrives = loadedDrives
+        if (granted) {
+            val rootFile = File(rootPath)
+            runCatching { quickAnalyzeStorage(context, rootFile) }
+            runCatching { deepAnalyzeStorage(context, rootFile) }
+        }
     }
 
     val categories = listOf(
@@ -286,6 +290,7 @@ fun DashboardScreen(
         if (showStorageAnalyzer) {
             StorageAnalyzerDialog(
                 rootPath = rootPath,
+                initialSpace = space,
                 onOpenFolder = { folder ->
                     showStorageAnalyzer = false
                     onOpenBrowse(null, folder)
@@ -301,6 +306,7 @@ fun DashboardScreen(
                 onDeleteFiles = { targets ->
                     dashboardScope.launch(Dispatchers.IO) {
                         targets.forEach { target -> runCatching { File(target).deleteRecursively() } }
+                        StorageAnalyzerCache.invalidate()
                         withContext(Dispatchers.Main) { refreshTick += 1 }
                     }
                 },
@@ -309,7 +315,6 @@ fun DashboardScreen(
         }
     }
 }
-
 @Composable
 private fun DashboardSearchOverlay(
     rootPath: String,
@@ -596,10 +601,10 @@ private fun DashHeader(onSearch: () -> Unit) {
 }
 
 @Composable
-private fun DashStorageSummary(space: VolumeSpace?, compact: Boolean) {
+private fun DashStorageSummary(space: DeviceStorageSpace?, compact: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!compact) {
-            DashUsageRing(space?.usedFraction ?: 0f)
+            StorageUsageRing(space?.usedFraction ?: 0f)
             Spacer(Modifier.width(18.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -611,42 +616,6 @@ private fun DashStorageSummary(space: VolumeSpace?, compact: Boolean) {
             Spacer(Modifier.height(10.dp))
             DashLegendRow(CronosBlue, "Used", space?.let { formatBytes(it.used) } ?: "—")
             DashLegendRow(Color.White.copy(alpha = 0.35f), "Free", space?.let { formatBytes(it.free) } ?: "—")
-        }
-    }
-}
-
-@Composable
-private fun DashUsageRing(fraction: Float) {
-    var started by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { started = true }
-    val animatedFraction by animateFloatAsState(
-        targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-        label = "storageRing",
-    )
-    val ringBrush = remember { Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)) }
-    val percent = (animatedFraction * 100).roundToInt()
-    Box(Modifier.size(104.dp), Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val strokePx = 11.dp.toPx()
-            val inset = strokePx / 2f
-            val arcSize = Size(size.width - strokePx, size.height - strokePx)
-            drawArc(Color.White.copy(alpha = 0.10f), -90f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(strokePx, cap = StrokeCap.Round))
-            if (animatedFraction > 0f) {
-                drawArc(
-                    ringBrush,
-                    -90f,
-                    360f * animatedFraction,
-                    false,
-                    Offset(inset, inset),
-                    arcSize,
-                    style = Stroke(strokePx, cap = StrokeCap.Round),
-                )
-            }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("$percent%", style = MaterialTheme.typography.headlineSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
-            Text("Used", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         }
     }
 }
