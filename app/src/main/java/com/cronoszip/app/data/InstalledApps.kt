@@ -10,15 +10,21 @@ import android.os.Build
 import android.os.Environment
 import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 
-/** One installed app. [sourcePaths] lists the base APK first, then any split APKs. */
 data class InstalledApp(
     val packageName: String,
     val label: String,
@@ -33,35 +39,66 @@ data class InstalledApp(
     val isSplit: Boolean get() = sourcePaths.size > 1
 }
 
-/** A finished backup: the file written, how many APK files went into it, and the bytes copied. */
 data class AppExtraction(val folder: String, val files: Int, val bytes: Long)
 
-/**
- * Lists installed apps and backs them up. The APK paths come from PackageManager, which unrooted
- * apps may read. Only APK files are copied; app data is not readable without root.
- */
 object InstalledApps {
     private const val OUTPUT_FOLDER = "Chronos Apps"
-    private const val BUFFER_SIZE = 256 * 1024
+    private const val BUFFER_SIZE = 1024 * 1024
+    private const val CACHE_TTL_MS = 30_000L
     private val iconCache = object : LruCache<String, Bitmap>(128) {}
+
+    @Volatile
+    private var cachedList: List<InstalledApp>? = null
+
+    @Volatile
+    private var cachedAt: Long = 0L
+
+    fun cachedOrNull(): List<InstalledApp>? =
+        cachedList?.takeIf { System.currentTimeMillis() - cachedAt < CACHE_TTL_MS }
 
     fun list(context: Context): List<InstalledApp> {
         val pm = context.packageManager
-        val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val packages = queryPackages(pm)
+        return packages.mapNotNull { toApp(pm, it) }
+            .sortedBy { it.label.lowercase() }
+            .also {
+                cachedList = it
+                cachedAt = System.currentTimeMillis()
+            }
+    }
+
+    suspend fun listAsync(context: Context, forceRefresh: Boolean = false): List<InstalledApp> =
+        withContext(Dispatchers.IO) {
+            if (!forceRefresh) {
+                cachedOrNull()?.let { return@withContext it }
+            }
+            val pm = context.packageManager
+            val packages = queryPackages(pm)
+            if (packages.isEmpty()) return@withContext emptyList()
+            val chunkSize = (packages.size / 4).coerceAtLeast(32)
+            val result = coroutineScope {
+                packages.chunked(chunkSize).map { chunk ->
+                    async(Dispatchers.IO) { chunk.mapNotNull { toApp(pm, it) } }
+                }.awaitAll().flatten().sortedBy { it.label.lowercase() }
+            }
+            cachedList = result
+            cachedAt = System.currentTimeMillis()
+            result
+        }
+
+    private fun queryPackages(pm: PackageManager): List<PackageInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
         } else {
             @Suppress("DEPRECATION")
             pm.getInstalledPackages(0)
         }
 
-        return packages.mapNotNull { toApp(pm, it) }
-            .sortedBy { it.label.lowercase() }
-    }
-
     private fun toApp(pm: PackageManager, pkg: PackageInfo): InstalledApp? {
         val info: ApplicationInfo = pkg.applicationInfo ?: return null
         val source: String = info.sourceDir ?: return null
-        val paths = mutableListOf(source)
+        val paths = ArrayList<String>(1 + (info.splitSourceDirs?.size ?: 0))
+        paths.add(source)
         info.splitSourceDirs?.forEach { paths.add(it) }
 
         val isSystemApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -85,11 +122,6 @@ object InstalledApps {
     private fun versionCodeOf(pkg: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkg.longVersionCode else pkg.versionCode.toLong()
 
-    /**
-     * Writes the backup into Downloads/Chronos Apps. A single APK becomes `<Name>_<Version>.apk`.
-     * An app with split APKs becomes `<Name>_<Version>.apks`, a ZIP holding base.apk and every split.
-     * A partly written file is deleted if the backup fails. [onBytes] reports (copied, total).
-     */
     fun extract(app: InstalledApp, onBytes: (Long, Long) -> Unit): Result<AppExtraction> {
         val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), OUTPUT_FOLDER)
         val extension = if (app.isSplit) "apks" else "apk"
@@ -120,7 +152,8 @@ object InstalledApps {
     }
 
     private fun writeBundle(paths: List<String>, output: File, buffer: ByteArray, report: (Int) -> Unit) {
-        ZipOutputStream(FileOutputStream(output).buffered()).use { zip ->
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(output), BUFFER_SIZE)).use { zip ->
+            zip.setLevel(Deflater.NO_COMPRESSION)
             paths.forEachIndexed { index, path ->
                 val source = File(path)
                 val entryName = if (index == 0) "base.apk" else source.name
@@ -146,14 +179,12 @@ object InstalledApps {
         }
     }
 
-    /** `<Name>_<Version>` with characters that are unsafe in file names replaced by underscores. */
     private fun baseName(app: InstalledApp): String {
         val label = app.label.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { app.packageName }
         val version = app.versionName.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { "unknown" }
         return "${label}_$version"
     }
 
-    /** The app icon drawn into a square bitmap of [px] pixels, or null when it can't be read. */
     fun icon(context: Context, packageName: String, px: Int): Bitmap? {
         val cacheKey = "$packageName:$px"
         iconCache.get(cacheKey)?.let { return it }
@@ -177,13 +208,12 @@ object InstalledApps {
         }
 
         val bitmap = try {
-            drawable.toBitmap(px, px)
+            drawable.toBitmap(px, px, Bitmap.Config.ARGB_8888)
         } catch (_: Exception) {
             return null
         }
 
-        val cached = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        iconCache.put(cacheKey, cached)
-        return cached
+        iconCache.put(cacheKey, bitmap)
+        return bitmap
     }
 }
