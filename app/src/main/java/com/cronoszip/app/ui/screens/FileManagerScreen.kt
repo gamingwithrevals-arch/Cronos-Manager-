@@ -209,7 +209,7 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     Downloads("Downloads", emptySet(), "No recent files found in Downloads."),
     Compress(
         "Archives",
-        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "bz2", "tbz2", "zst"),
+        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "bz2", "tbz2", "zst", "pkg"),
         "No supported archives found in internal storage.",
     ),
 }
@@ -282,18 +282,17 @@ private fun treeIdOf(uri: Uri): String? {
     return if (index >= 0 && index + 1 < segments.size) segments[index + 1] else null
 }
 
-private fun treeUriOf(uri: Uri): Uri? {
-    val id = treeIdOf(uri) ?: return null
-    val authority = uri.authority ?: return null
-    return DocumentsContract.buildTreeDocumentUri(authority, id)
-}
+private fun treeUriOf(uri: Uri): Uri? = SafTree.treeUriOf(uri)
 
 private fun upTargetOf(pane: PaneState): String? {
     val path = pane.path
     if (SafStorage.isSaf(path)) {
-        val previous = pane.history.lastOrNull() ?: return null
-        if (!SafStorage.isSaf(previous)) return null
-        return if (treeIdOf(Uri.parse(previous)) == treeIdOf(Uri.parse(path))) previous else null
+        val uri = Uri.parse(path)
+        val previous = pane.history.lastOrNull()
+        if (previous != null && SafStorage.isSaf(previous) && treeIdOf(Uri.parse(previous)) == treeIdOf(uri)) {
+            return previous
+        }
+        return SafTree.parentDocumentUri(uri)?.toString()
     }
     if (path == internalRoot()) return null
     if (!insideRoot(path) && !PrivilegedFileAccess.canUseElevatedAccess()) return null
@@ -308,7 +307,9 @@ private fun PaneState.openFolder(target: String) {
 
 private fun PaneState.goUp(): Boolean {
     val target = upTargetOf(this) ?: return false
-    if (SafStorage.isSaf(path) && history.isNotEmpty()) history.removeAt(history.lastIndex)
+    if (SafStorage.isSaf(path) && history.lastOrNull() == target) {
+        history.removeAt(history.lastIndex)
+    }
     category = null
     path = target
     return true
@@ -330,24 +331,18 @@ private fun unreadableMessage(path: String): String =
         "This folder cannot be read."
     }
 
-private fun mountLabelOf(context: Context, treeUri: Uri): String {
-    val authority = treeUri.authority
-    if (authority != null) {
-        val label = runCatching {
-            val pm = context.packageManager
-            val provider = pm.resolveContentProvider(authority, 0)
-            val appInfo = provider?.applicationInfo ?: return@runCatching null
-            pm.getApplicationLabel(appInfo).toString()
-        }.getOrNull()
-        if (!label.isNullOrBlank()) return label
-    }
-    return SafStorage.displayName(context, treeUri) ?: "Storage"
-}
+private fun mountLabelOf(context: Context, treeUri: Uri): String = FileScan.mountLabel(context, treeUri)
 
 private fun pathTitle(context: Context, path: String): String {
     if (!SafStorage.isSaf(path)) return path
-    val tree = treeUriOf(Uri.parse(path)) ?: return "Storage"
-    return mountLabelOf(context, tree)
+    val uri = Uri.parse(path)
+    val tree = treeUriOf(uri) ?: return "Storage"
+    val label = mountLabelOf(context, tree)
+    val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull().orEmpty()
+    val treeId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull().orEmpty()
+    if (docId.isBlank() || docId == treeId) return label
+    val tail = docId.removePrefix(treeId).trimStart('/', ':')
+    return if (tail.isNotBlank()) "$label / $tail" else label
 }
 
 private fun localResult(path: String, opts: ListOptions): Result<List<FileItem>> {
@@ -448,7 +443,20 @@ private fun copyOne(
     val destMounted = SafStorage.isSaf(dest)
     if (!SafStorage.isSaf(src)) {
         if (destMounted) {
-            SafTree.copyToTree(context, File(src), Uri.parse(dest), policy, move = move).getOrThrow()
+            val localSrc = File(src)
+            if (PrivilegedFileAccess.supports(src) && !localSrc.canRead()) {
+                val staging = File(context.cacheDir, "priv-transfer-${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    PrivilegedFileAccess.transfer(TransferKind.Copy, src, staging.absolutePath, ConflictPolicy.Replace).getOrThrow()
+                    val staged = File(staging, localSrc.name)
+                    SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false).getOrThrow()
+                    if (move) PrivilegedFileAccess.delete(src).getOrThrow()
+                } finally {
+                    staging.deleteRecursively()
+                }
+            } else {
+                SafTree.copyToTree(context, localSrc, Uri.parse(dest), policy, move = move).getOrThrow()
+            }
         } else {
             val kind = if (move) TransferKind.Move else TransferKind.Copy
             FileTransfer.run(kind, listOf(src), File(dest), policy) { _ -> }.getOrThrow()
@@ -459,14 +467,17 @@ private fun copyOne(
         val tree = treeUriOf(srcUri) ?: throw IllegalStateException("Could not reach the mounted storage.")
         val docId = DocumentsContract.getDocumentId(srcUri)
         if (destMounted) {
-            val staging = File(context.cacheDir, "mount-transfer").apply { mkdirs() }
-            val staged = SafTree.copyFromTree(
-                context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = move,
-            ).getOrThrow()
+            val staging = File(context.cacheDir, "mount-transfer-${System.nanoTime()}").apply { mkdirs() }
             try {
-                SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = true).getOrThrow()
+                val staged = SafTree.copyFromTree(
+                    context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false,
+                ).getOrThrow()
+                SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false).getOrThrow()
+                if (move) {
+                    SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
+                }
             } finally {
-                staged.deleteRecursively()
+                staging.deleteRecursively()
             }
         } else {
             SafTree.copyFromTree(
@@ -485,8 +496,10 @@ private fun deleteAll(context: Context, paths: List<String>, onProgress: (Transf
             FileTransfer.run(TransferKind.Delete, local, null) { p -> onProgress(p) }.getOrThrow()
         }
         mounted.forEachIndexed { index, path ->
+            val uri = Uri.parse(path)
             onProgress(TransferProgress("Deleting", displayNameOf(context, path), 0L, 0L, index, mounted.size))
-            SafTree.delete(context, Uri.parse(path)).getOrThrow()
+            SafTree.delete(context, uri, SafTree.parentDocumentUri(uri)).getOrThrow()
+            onProgress(TransferProgress("Deleting", displayNameOf(context, path), 0L, 0L, index + 1, mounted.size))
         }
         paths.size
     }
@@ -518,6 +531,7 @@ private fun performTransfer(
             onProgress(TransferProgress(title, name, 0L, 0L, index, paths.size))
             if (policy == ConflictPolicy.Skip && name in existingNames) return@forEachIndexed
             copyOne(context, src, dest, policy, move = cut).getOrThrow()
+            onProgress(TransferProgress(title, name, 0L, 0L, index + 1, paths.size))
         }
         paths.size
     }
@@ -859,7 +873,7 @@ fun FileManagerScreen(
             successMessage = { count -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}." },
             cancelledMessage = "Cancelled.",
             onFinished = {
-                if (cut && sel.clipboard?.paths == paths) sel.clipboard = null
+                if (sel.clipboard?.paths == paths) sel.clipboard = null
             },
         )
     }
@@ -871,8 +885,15 @@ fun FileManagerScreen(
             return
         }
         val phoneOnly = paths.none { SafStorage.isSaf(it) } && !SafStorage.isSaf(dest)
-        if (phoneOnly && paths.all { File(it).parent == dest }) {
-            message = "Those items are already in this folder."
+        val samePhoneDir = phoneOnly && paths.all { File(it).parent == dest }
+        val sameSafDir = SafStorage.isSaf(dest) &&
+            paths.all { SafStorage.isSaf(it) && SafTree.parentDocumentUri(Uri.parse(it))?.toString() == dest }
+        if (samePhoneDir || sameSafDir) {
+            if (cut) {
+                message = "Those items are already in this folder."
+                return
+            }
+            runTransfer(paths, false, dest, ConflictPolicy.KeepBoth)
             return
         }
         scope.launch {
@@ -978,7 +999,7 @@ fun FileManagerScreen(
         }
     }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, mounts, activeMount) {
         val typed = query.trim()
         searchResults = emptyList()
         suggestions = emptyList()
@@ -991,7 +1012,12 @@ fun FileManagerScreen(
             suggestions = withContext(Dispatchers.IO) { pathSuggestionsFor(typed) }
         } else {
             searching = true
-            FileScan.find(File(root)) { f -> f.name.contains(typed, ignoreCase = true) }
+            FileScan.findEverywhere(
+                context = context,
+                localRoots = listOf(File(root)),
+                mountUris = mounts,
+                priorityMountUri = activeMount,
+            ) { name -> name.contains(typed, ignoreCase = true) }
                 .collect { searchResults = FileSort.sort(it, sortMode, descending) }
             searching = false
         }
@@ -1146,8 +1172,19 @@ fun FileManagerScreen(
                         searchOpen = false
                     },
                     onPickItem = { item ->
-                        if (item.directory) navigate(activePane, item.path)
-                        else {
+                        if (item.directory) {
+                            navigate(activePane, item.path)
+                        } else if (SafStorage.isSaf(item.path)) {
+                            val uri = Uri.parse(item.path)
+                            val parent = SafTree.parentDocumentUri(uri)?.toString()
+                                ?: treeUriOf(uri)?.let { SafTree.rootDocumentUri(it).toString() }
+                            if (parent != null) {
+                                navigate(activePane, parent)
+                                message = "Found ${item.name}."
+                            } else {
+                                handleOpenFile(item)
+                            }
+                        } else {
                             navigate(activePane, File(item.path).parent.orEmpty())
                             message = "Found ${item.name}."
                         }
@@ -1278,7 +1315,7 @@ fun FileManagerScreen(
                         val archives = sel.selected.filter { isLocalArchive(it) }
                         when {
                             sel.selected.isEmpty() -> message = "Tap items to select them first."
-                            archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar) on phone storage to extract."
+                            archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar, pkg) on phone storage to extract."
                             archives.any { needsPrivilegedStage(it) } -> message = "Tap a protected archive directly or copy it to internal storage first."
                             batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
                             else -> {
@@ -1856,6 +1893,7 @@ private fun SearchPanel(
     onPickItem: (FileItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val typed = query.trim()
     Column(modifier = modifier.glassSurface(18.dp).padding(10.dp)) {
         if (typed.startsWith("/")) {
@@ -1872,7 +1910,7 @@ private fun SearchPanel(
         } else {
             Text(
                 text = when {
-                    searching && results.isEmpty() -> "Searching internal storage…"
+                    searching && results.isEmpty() -> "Searching internal, external & app storage…"
                     searching -> "${pluralMatches(results.size)} so far…"
                     results.isEmpty() -> "No matches for \"$typed\""
                     else -> pluralMatches(results.size)
@@ -1883,6 +1921,7 @@ private fun SearchPanel(
             Spacer(Modifier.height(6.dp))
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(results, key = { it.path }) { item ->
+                    val location = remember(item.path) { FileScan.searchSubtitle(context, item) }
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPickItem(item) }.padding(horizontal = 6.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1891,7 +1930,7 @@ private fun SearchPanel(
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(item.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(File(item.path).parent.orEmpty(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(location, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1951,7 +1990,7 @@ private fun SearchBar(
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, color = TextPrimary),
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) Text("Search or type / for path…", color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (query.isEmpty()) Text("Search all storages or type / for path…", color = TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     inner()
                 }
             },
@@ -2138,6 +2177,11 @@ private fun SelectionDock(
     onDelete: () -> Unit,
     onDone: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
+    fun trigger(action: () -> Unit) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        action()
+    }
     Column(Modifier.fillMaxWidth().glassSurface(22.dp).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$count selected", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
@@ -2145,19 +2189,19 @@ private fun SelectionDock(
         }
         Spacer(Modifier.height(8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { GlassChip("Select all", onClick = onSelectAll) }
+            item { GlassChip("Select all") { trigger(onSelectAll) } }
             if (split) {
-                item { GlassChip("Copy to $sideLabel", selected = count > 0, onClick = onCopy) }
-                item { GlassChip("Move to $sideLabel", onClick = onMove) }
+                item { GlassChip("Copy to $sideLabel", selected = count > 0) { trigger(onCopy) } }
+                item { GlassChip("Move to $sideLabel", selected = count > 0) { trigger(onMove) } }
             } else {
-                item { GlassChip("Copy", selected = count > 0, onClick = onCopy) }
-                item { GlassChip("Move", onClick = onMove) }
+                item { GlassChip("Copy", selected = count > 0) { trigger(onCopy) } }
+                item { GlassChip("Move", selected = count > 0) { trigger(onMove) } }
             }
-            item { GlassChip("Rename", selected = count > 0, onClick = onBatchRename) }
-            item { GlassChip("Share", onClick = onShare) }
-            item { GlassChip("Pack", selected = count > 0, onClick = onZip) }
-            item { GlassChip("Extract", selected = archiveCount > 0, onClick = onExtract) }
-            item { GlassChip("Delete", onClick = onDelete) }
+            item { GlassChip("Rename", selected = count > 0) { trigger(onBatchRename) } }
+            item { GlassChip("Share") { trigger(onShare) } }
+            item { GlassChip("Pack", selected = count > 0) { trigger(onZip) } }
+            item { GlassChip("Extract", selected = archiveCount > 0) { trigger(onExtract) } }
+            item { GlassChip("Delete") { trigger(onDelete) } }
         }
     }
 }
