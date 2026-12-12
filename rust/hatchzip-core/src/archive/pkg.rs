@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ const XTS_SECTOR_SIZE: u64 = 0x1000;
 const DEFAULT_FPKG_PASSCODE: &[u8; 32] = b"00000000000000000000000000000000";
 
 const ENTRY_ID_KEYS: u32 = 0x0010;
+const ENTRY_ID_IMAGE_KEY: u32 = 0x0020;
 const ENTRY_ID_NAME_TABLE: u32 = 0x0200;
 
 const PFS_MODE_SIGNED: u16 = 0x0001;
@@ -34,6 +36,330 @@ const S_IFMT: u16 = 0o170000;
 const S_IFDIR: u16 = 0o040000;
 const S_IFREG: u16 = 0o100000;
 
+struct RsaCrtKey {
+    p: [u8; 128],
+    q: [u8; 128],
+    dp: [u8; 128],
+    dq: [u8; 128],
+    qinv: [u8; 128],
+}
+
+const FAKE_KEYSET: RsaCrtKey = RsaCrtKey {
+    p: [
+        0xFE, 0xF6, 0xBF, 0x1D, 0x69, 0xAB, 0x16, 0x25, 0x08, 0x47, 0x55, 0x6B, 0x86, 0xE4, 0x35,
+        0x88, 0x72, 0x2A, 0xB1, 0x3D, 0xF8, 0xB6, 0x44, 0xCA, 0xB3, 0xAB, 0x19, 0xD1, 0x04, 0x24,
+        0x28, 0x0A, 0x74, 0x55, 0xB8, 0x15, 0x45, 0x09, 0xCC, 0x13, 0x1C, 0xF2, 0xBA, 0x37, 0xA9,
+        0x03, 0x90, 0x8F, 0x02, 0x10, 0xFF, 0x25, 0x79, 0x86, 0xCC, 0x18, 0x50, 0x9A, 0x10, 0x5F,
+        0x5B, 0x4C, 0x1C, 0x4E, 0xB0, 0xA7, 0xE3, 0x59, 0xB1, 0x2D, 0xA0, 0xC6, 0xB0, 0x20, 0x2C,
+        0x21, 0x33, 0x12, 0xB3, 0xAF, 0x72, 0x34, 0x83, 0xCD, 0x52, 0x2F, 0xAF, 0x0F, 0x20, 0x5A,
+        0x1B, 0xC0, 0xE2, 0xA3, 0x76, 0x34, 0x0F, 0xD7, 0xFC, 0xC1, 0x41, 0xC9, 0xF9, 0x79, 0x40,
+        0x17, 0x42, 0x21, 0x3E, 0x9D, 0xFD, 0xC7, 0xC1, 0x50, 0xDE, 0x44, 0x5A, 0xC9, 0x31, 0x89,
+        0x6A, 0x78, 0x05, 0xBE, 0x65, 0xB4, 0xE8, 0x2D,
+    ],
+    q: [
+        0xC7, 0x9E, 0x47, 0x58, 0x00, 0x7D, 0x62, 0x82, 0xB0, 0xD2, 0x22, 0x81, 0xD4, 0xA8, 0x97,
+        0x1B, 0x79, 0x0C, 0x3A, 0xB0, 0xD7, 0xC9, 0x30, 0xE3, 0xC3, 0x53, 0x8E, 0x57, 0xEF, 0xF0,
+        0x9B, 0x9F, 0xB3, 0x90, 0x52, 0xC6, 0x94, 0x22, 0x36, 0xAA, 0xE6, 0x4A, 0x5F, 0x72, 0x1D,
+        0x70, 0xE8, 0x76, 0x58, 0xC8, 0xB2, 0x91, 0xCE, 0x9C, 0xC3, 0xE9, 0x09, 0x7F, 0x2E, 0x47,
+        0x97, 0xCC, 0x90, 0x39, 0x15, 0x35, 0x31, 0xDE, 0x1F, 0x0C, 0x8C, 0x0D, 0xC1, 0xC2, 0x92,
+        0xBE, 0x97, 0xBF, 0x2F, 0x91, 0xA1, 0x8C, 0x7D, 0x50, 0xA8, 0x21, 0x2F, 0xD7, 0xA2, 0x9A,
+        0x7E, 0xB5, 0xA7, 0x2A, 0x90, 0x02, 0xD9, 0xF3, 0x3D, 0xD1, 0xEB, 0xB8, 0xE0, 0x5A, 0x79,
+        0x9E, 0x7D, 0x8D, 0xCA, 0x18, 0x6D, 0xBD, 0x9E, 0xA1, 0x80, 0x28, 0x6B, 0x2A, 0xFE, 0x51,
+        0x24, 0x9B, 0x6F, 0x4D, 0x84, 0x77, 0x80, 0x23,
+    ],
+    dp: [
+        0x6D, 0x48, 0xE0, 0x54, 0x40, 0x25, 0xC8, 0x41, 0x29, 0x52, 0x42, 0x27, 0xEB, 0xD2, 0xC7,
+        0xAB, 0x6B, 0x9C, 0x27, 0x0A, 0xB4, 0x1F, 0x94, 0x4E, 0xFA, 0x42, 0x1D, 0xB7, 0xBC, 0xB9,
+        0xAE, 0xBC, 0x04, 0x6F, 0x75, 0x8F, 0x10, 0x5F, 0x89, 0xAC, 0xAB, 0x9C, 0xD2, 0xFA, 0xE6,
+        0xA4, 0x13, 0x83, 0x68, 0xD4, 0x56, 0x38, 0xFE, 0xE5, 0x2B, 0x78, 0x44, 0x9C, 0x34, 0xE6,
+        0x5A, 0xA0, 0xBE, 0x05, 0x70, 0xAD, 0x15, 0xC3, 0x2D, 0x31, 0xAC, 0x97, 0x5D, 0x88, 0xFC,
+        0xC1, 0x62, 0x3D, 0xE2, 0xED, 0x11, 0xDB, 0xB6, 0x9E, 0xFC, 0x5A, 0x5A, 0x03, 0xF6, 0xCF,
+        0x08, 0xD4, 0x5D, 0x90, 0xC9, 0x2A, 0xB9, 0x9B, 0xCF, 0xC8, 0x1A, 0x65, 0xF3, 0x5B, 0xE8,
+        0x7F, 0xCF, 0xA5, 0xA6, 0x4C, 0x5C, 0x2A, 0x12, 0x0F, 0x92, 0xA5, 0xE3, 0xF0, 0x17, 0x1E,
+        0x9A, 0x97, 0x45, 0x86, 0xFD, 0xDB, 0x54, 0x25,
+    ],
+    dq: [
+        0x2A, 0x51, 0xCE, 0x02, 0x44, 0x28, 0x50, 0xE8, 0x30, 0x20, 0x7C, 0x9C, 0x55, 0xBF, 0x60,
+        0x39, 0xBC, 0xD1, 0xF0, 0xE7, 0x68, 0xF8, 0x08, 0x5B, 0x61, 0x1F, 0xA7, 0xBF, 0xD0, 0xE8,
+        0x8B, 0xB5, 0xB1, 0xD5, 0xD9, 0x16, 0xAC, 0x75, 0x0C, 0x6D, 0xF2, 0xE0, 0xB5, 0x97, 0x75,
+        0xD2, 0x68, 0x16, 0x1F, 0x00, 0x7D, 0x8B, 0x17, 0xE8, 0x78, 0x48, 0x41, 0x71, 0x2B, 0x18,
+        0x96, 0x80, 0x11, 0xDB, 0x68, 0x39, 0x9C, 0xD6, 0xE0, 0x72, 0x42, 0x86, 0xF0, 0x1B, 0x16,
+        0x0D, 0x3E, 0x12, 0x94, 0x3D, 0x25, 0xA8, 0xA9, 0x30, 0x9E, 0x54, 0x5A, 0xD6, 0x36, 0x6C,
+        0xD6, 0x8C, 0x20, 0x62, 0x8F, 0xA1, 0x6B, 0x1F, 0x7C, 0x6D, 0xB2, 0xB1, 0xC1, 0x2E, 0xAD,
+        0x36, 0x02, 0x9C, 0x3A, 0xCA, 0x2F, 0x09, 0xD2, 0x45, 0x9E, 0xEB, 0xF2, 0xBC, 0x6C, 0xAA,
+        0x3B, 0x3E, 0x90, 0xBC, 0x38, 0x67, 0x35, 0x4D,
+    ],
+    qinv: [
+        0x0B, 0x67, 0x1C, 0x0D, 0x6C, 0x57, 0xD3, 0xE7, 0x05, 0x65, 0x94, 0x31, 0x56, 0x55, 0xFD,
+        0x28, 0x08, 0xFA, 0x05, 0x8A, 0xCC, 0x55, 0x39, 0x61, 0x97, 0x63, 0xA0, 0x16, 0x27, 0x3D,
+        0xED, 0xC1, 0x16, 0x40, 0x2A, 0x12, 0xEA, 0x6F, 0xD9, 0xD8, 0x58, 0x56, 0xA8, 0x56, 0x8B,
+        0x0D, 0x38, 0x5E, 0x1E, 0x80, 0x3B, 0x5F, 0x40, 0x80, 0x6F, 0x62, 0x4F, 0x28, 0xA2, 0x69,
+        0xF3, 0xD3, 0xF7, 0xFD, 0xB2, 0xC3, 0x52, 0x43, 0x20, 0x92, 0x9D, 0x97, 0x8D, 0xA0, 0x15,
+        0x07, 0x15, 0x6E, 0xA4, 0x0D, 0x56, 0xD3, 0x37, 0x1A, 0xC4, 0x9E, 0xDF, 0x02, 0x49, 0xB8,
+        0x0A, 0x84, 0x62, 0xF5, 0xFA, 0xB9, 0x3F, 0xA4, 0x09, 0x76, 0xCC, 0xAA, 0xB9, 0x9B, 0xA6,
+        0x4F, 0xC1, 0x6A, 0x64, 0xCE, 0xD8, 0x77, 0xAB, 0x4B, 0xF9, 0xA0, 0xAE, 0xDA, 0xF1, 0x67,
+        0x87, 0x7C, 0x98, 0x5C, 0x7E, 0xB8, 0x73, 0xF5,
+    ],
+};
+
+const PKG_DERIVED_KEY3_KEYSET: RsaCrtKey = RsaCrtKey {
+    p: [
+        0xF9, 0x67, 0xAD, 0x99, 0x12, 0x31, 0x0C, 0x56, 0xA2, 0x2E, 0x16, 0x1C, 0x46, 0xB3, 0x4D,
+        0x5B, 0x43, 0xBE, 0x42, 0xA2, 0xF6, 0x86, 0x96, 0x80, 0x42, 0xC3, 0xC7, 0x3F, 0xC3, 0x42,
+        0xF5, 0x87, 0x49, 0x33, 0x9F, 0x07, 0x5D, 0x6E, 0x2C, 0x04, 0xFD, 0xE3, 0xE1, 0xB2, 0xAE,
+        0x0A, 0x0C, 0xF0, 0xC7, 0xA6, 0x1C, 0xA1, 0x63, 0x50, 0xC8, 0x09, 0x9C, 0x51, 0x24, 0x52,
+        0x6C, 0x5E, 0x5E, 0xBD, 0x1E, 0x27, 0x06, 0xBB, 0xBC, 0x9E, 0x94, 0xE1, 0x35, 0xD4, 0x6D,
+        0xB3, 0xCB, 0x3C, 0x68, 0xDD, 0x68, 0xB3, 0xFE, 0x6C, 0xCB, 0x8D, 0x82, 0x20, 0x76, 0x23,
+        0x63, 0xB7, 0xE9, 0x68, 0x10, 0x01, 0x4E, 0xDC, 0xBA, 0x27, 0x5D, 0x01, 0xC1, 0x2D, 0x80,
+        0x5E, 0x2B, 0xAF, 0x82, 0x6B, 0xD8, 0x84, 0xB6, 0x10, 0x52, 0x86, 0xA7, 0x89, 0x8E, 0xAE,
+        0x9A, 0xE2, 0x89, 0xC6, 0xF7, 0xD5, 0x87, 0xFB,
+    ],
+    q: [
+        0xD7, 0xA1, 0x0F, 0x9A, 0x8B, 0xF2, 0xC9, 0x11, 0x95, 0x32, 0x9A, 0x8C, 0xF0, 0xD9, 0x40,
+        0x47, 0xF5, 0x68, 0xA0, 0x0D, 0xBD, 0xC1, 0xFC, 0x43, 0x2F, 0x65, 0xF9, 0xC3, 0x61, 0x0F,
+        0x25, 0x77, 0x54, 0xAD, 0xD7, 0x58, 0xAC, 0x84, 0x40, 0x60, 0x8D, 0x3F, 0xF3, 0x65, 0x89,
+        0x75, 0xB5, 0xC6, 0x2C, 0x51, 0x1A, 0x2F, 0x1F, 0x22, 0xE4, 0x43, 0x11, 0x54, 0xBE, 0xC9,
+        0xB4, 0xC7, 0xB5, 0x1B, 0x05, 0x0B, 0xBC, 0x56, 0x9A, 0xCD, 0x4A, 0xD9, 0x73, 0x68, 0x5E,
+        0x5C, 0xFB, 0x92, 0xB7, 0x8B, 0x0D, 0xFF, 0xF5, 0x07, 0xCA, 0xB4, 0xC8, 0x9B, 0x96, 0x3C,
+        0x07, 0x9E, 0x3E, 0x6B, 0x2A, 0x11, 0xF2, 0x8A, 0xB1, 0x8A, 0xD7, 0x2E, 0x1B, 0xA5, 0x53,
+        0x24, 0x06, 0xED, 0x50, 0xB8, 0x90, 0x67, 0xB1, 0xE2, 0x41, 0xC6, 0x92, 0x01, 0xEE, 0x10,
+        0xF0, 0x61, 0xBB, 0xFB, 0xB2, 0x7D, 0x4A, 0x73,
+    ],
+    dp: [
+        0x52, 0xCC, 0x2D, 0xA0, 0x9C, 0x9E, 0x75, 0xE7, 0x28, 0xEE, 0x3D, 0xDE, 0xE3, 0x45, 0xD1,
+        0x4F, 0x94, 0x1C, 0xCC, 0xC8, 0x87, 0x29, 0x45, 0x3B, 0x8D, 0x6E, 0xAB, 0x6E, 0x2A, 0xA7,
+        0xC7, 0x15, 0x43, 0xA3, 0x04, 0x8F, 0x90, 0x5F, 0xEB, 0xF3, 0x38, 0x4A, 0x77, 0xFA, 0x36,
+        0xB7, 0x15, 0x76, 0xB6, 0x01, 0x1A, 0x8E, 0x25, 0x87, 0x82, 0xF1, 0x55, 0xD8, 0xC6, 0x43,
+        0x2A, 0xC0, 0xE5, 0x98, 0xC9, 0x32, 0xD1, 0x94, 0x6F, 0xD9, 0x01, 0xBA, 0x06, 0x81, 0xE0,
+        0x6D, 0x88, 0xF2, 0x24, 0x2A, 0x25, 0x01, 0x64, 0x5C, 0xBF, 0xF2, 0xD9, 0x99, 0x67, 0x3E,
+        0xF6, 0x72, 0xEE, 0xE4, 0xE2, 0x33, 0x5C, 0xF8, 0x00, 0x40, 0xE3, 0x2A, 0x9A, 0xF4, 0x3D,
+        0x22, 0x86, 0x44, 0x3C, 0xFB, 0x0A, 0xA5, 0x7C, 0x3F, 0xCC, 0xF5, 0xF1, 0x16, 0xC4, 0xAC,
+        0x88, 0xB4, 0xDE, 0x62, 0x94, 0x92, 0x6A, 0x13,
+    ],
+    dq: [
+        0x7C, 0x9D, 0xAD, 0x39, 0xE0, 0xD5, 0x60, 0x14, 0x94, 0x48, 0x19, 0x7F, 0x88, 0x95, 0xD5,
+        0x8B, 0x80, 0xAD, 0x85, 0x8A, 0x4B, 0x77, 0x37, 0x85, 0xD0, 0x77, 0xBB, 0xBF, 0x89, 0x71,
+        0x4A, 0x72, 0xCB, 0x72, 0x68, 0x38, 0xEC, 0x02, 0xC6, 0x7D, 0xC6, 0x44, 0x06, 0x33, 0x51,
+        0x1C, 0xC0, 0xFF, 0x95, 0x8F, 0x0D, 0x75, 0xDC, 0x25, 0xBB, 0x0B, 0x73, 0x91, 0xA9, 0x6D,
+        0x42, 0xD8, 0x03, 0xB7, 0x68, 0xD4, 0x1E, 0x75, 0x62, 0xA3, 0x70, 0x35, 0x79, 0x78, 0x00,
+        0xC8, 0xF5, 0xEF, 0x15, 0xB9, 0xFC, 0x4E, 0x47, 0x5A, 0xC8, 0x70, 0x70, 0x5B, 0x52, 0x98,
+        0xC0, 0xC2, 0x58, 0x4A, 0x70, 0x96, 0xCC, 0xB8, 0x10, 0xE1, 0x2F, 0x78, 0x8B, 0x2B, 0xA1,
+        0x7F, 0xF9, 0xAC, 0xDE, 0xF0, 0xBB, 0x2B, 0xE2, 0x66, 0xE3, 0x22, 0x92, 0x31, 0x21, 0x57,
+        0x92, 0xC4, 0xB8, 0xF2, 0x3E, 0x76, 0x20, 0x37,
+    ],
+    qinv: [
+        0x45, 0x97, 0x55, 0xD4, 0x22, 0x08, 0x5E, 0xF3, 0x5C, 0xB4, 0x05, 0x7A, 0xFD, 0xAA, 0x42,
+        0x42, 0xAD, 0x9A, 0x8C, 0xA0, 0x6C, 0xBB, 0x1D, 0x68, 0x54, 0x54, 0x6E, 0x3E, 0x32, 0xE3,
+        0x53, 0x73, 0x76, 0xF1, 0x3E, 0x01, 0xEA, 0xD3, 0xCF, 0xEB, 0xEB, 0x23, 0x3E, 0xC0, 0xBE,
+        0xCE, 0xEC, 0x2C, 0x89, 0x5F, 0xA8, 0x27, 0x3A, 0x4C, 0xB7, 0xE6, 0x74, 0xBC, 0x45, 0x4C,
+        0x26, 0xC8, 0x25, 0xFF, 0x34, 0x63, 0x25, 0x37, 0xE1, 0x48, 0x10, 0xC1, 0x93, 0xA6, 0xAF,
+        0xEB, 0xBA, 0xE3, 0xA2, 0xF1, 0x3D, 0xEF, 0x63, 0xD8, 0xF4, 0xFD, 0xD3, 0xEE, 0xE2, 0x5D,
+        0xE9, 0x33, 0xCC, 0xAD, 0xBA, 0x75, 0x5C, 0x85, 0xAF, 0xCE, 0xA9, 0x3D, 0xD1, 0xA2, 0x17,
+        0xF3, 0xF6, 0x98, 0xB3, 0x50, 0x8E, 0x5E, 0xF6, 0xEB, 0x02, 0x8E, 0xA1, 0x62, 0xA7, 0xD6,
+        0x2C, 0xEC, 0x91, 0xFF, 0x15, 0x40, 0xD2, 0xE3,
+    ],
+};
+
+fn big_norm(a: &mut Vec<u64>) {
+    while a.last() == Some(&0) {
+        a.pop();
+    }
+}
+
+fn big_from_be(bytes: &[u8]) -> Vec<u64> {
+    let mut limbs = Vec::with_capacity(bytes.len().div_ceil(8));
+    let mut end = bytes.len();
+    while end > 0 {
+        let start = end.saturating_sub(8);
+        let mut chunk = [0u8; 8];
+        let slice = &bytes[start..end];
+        chunk[8 - slice.len()..].copy_from_slice(slice);
+        limbs.push(u64::from_be_bytes(chunk));
+        end = start;
+    }
+    big_norm(&mut limbs);
+    limbs
+}
+
+fn big_bit_len(a: &[u64]) -> usize {
+    match a.last() {
+        None => 0,
+        Some(&top) => (a.len() - 1) * 64 + (64 - top.leading_zeros() as usize),
+    }
+}
+
+fn big_to_be_256(limbs: &[u64]) -> Option<[u8; 256]> {
+    if big_bit_len(limbs) > 2048 {
+        return None;
+    }
+    let mut out = [0u8; 256];
+    for (i, &limb) in limbs.iter().enumerate() {
+        let bytes = limb.to_be_bytes();
+        let pos = 256 - (i + 1) * 8;
+        out[pos..pos + 8].copy_from_slice(&bytes);
+    }
+    Some(out)
+}
+
+fn big_cmp(a: &[u64], b: &[u64]) -> Ordering {
+    a.len()
+        .cmp(&b.len())
+        .then_with(|| a.iter().rev().cmp(b.iter().rev()))
+}
+
+fn big_add(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let len = a.len().max(b.len());
+    let mut out = Vec::with_capacity(len + 1);
+    let mut carry = 0u128;
+    for i in 0..len {
+        let av = u128::from(*a.get(i).unwrap_or(&0));
+        let bv = u128::from(*b.get(i).unwrap_or(&0));
+        let sum = av + bv + carry;
+        out.push(sum as u64);
+        carry = sum >> 64;
+    }
+    if carry != 0 {
+        out.push(carry as u64);
+    }
+    big_norm(&mut out);
+    out
+}
+
+fn big_sub_assign(a: &mut Vec<u64>, b: &[u64]) {
+    let mut borrow = 0u128;
+    for i in 0..a.len() {
+        let av = u128::from(a[i]);
+        let bv = u128::from(*b.get(i).unwrap_or(&0)) + borrow;
+        if av >= bv {
+            a[i] = (av - bv) as u64;
+            borrow = 0;
+        } else {
+            a[i] = ((1u128 << 64) + av - bv) as u64;
+            borrow = 1;
+        }
+    }
+    big_norm(a);
+}
+
+fn big_sub(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut out = a.to_vec();
+    big_sub_assign(&mut out, b);
+    out
+}
+
+fn big_shl(a: &[u64], shift: usize) -> Vec<u64> {
+    if a.is_empty() || shift == 0 {
+        return a.to_vec();
+    }
+    let word_shift = shift / 64;
+    let bit_shift = shift % 64;
+    let mut out = vec![0u64; word_shift + a.len() + 1];
+    if bit_shift == 0 {
+        out[word_shift..word_shift + a.len()].copy_from_slice(a);
+    } else {
+        let mut carry = 0u64;
+        for (i, &v) in a.iter().enumerate() {
+            out[word_shift + i] = (v << bit_shift) | carry;
+            carry = v >> (64 - bit_shift);
+        }
+        out[word_shift + a.len()] = carry;
+    }
+    big_norm(&mut out);
+    out
+}
+
+fn big_mul(a: &[u64], b: &[u64]) -> Vec<u64> {
+    if a.is_empty() || b.is_empty() {
+        return Vec::new();
+    }
+    let mut out = vec![0u64; a.len() + b.len()];
+    for (i, &av) in a.iter().enumerate() {
+        let mut carry = 0u128;
+        for (j, &bv) in b.iter().enumerate() {
+            let prod = u128::from(av) * u128::from(bv) + u128::from(out[i + j]) + carry;
+            out[i + j] = prod as u64;
+            carry = prod >> 64;
+        }
+        out[i + b.len()] = (u128::from(out[i + b.len()]) + carry) as u64;
+    }
+    big_norm(&mut out);
+    out
+}
+
+fn big_rem(mut a: Vec<u64>, b: &[u64]) -> Vec<u64> {
+    let b_bits = big_bit_len(b);
+    if b_bits == 0 {
+        return Vec::new();
+    }
+    while big_cmp(&a, b) != Ordering::Less {
+        let a_bits = big_bit_len(&a);
+        let mut shift = a_bits - b_bits;
+        let mut shifted = big_shl(b, shift);
+        if big_cmp(&a, &shifted) == Ordering::Less {
+            shift -= 1;
+            shifted = big_shl(b, shift);
+        }
+        big_sub_assign(&mut a, &shifted);
+    }
+    a
+}
+
+fn big_pow_mod(base: &[u64], exp: &[u64], modulus: &[u64]) -> Vec<u64> {
+    let mut result = vec![1u64];
+    let mut cur = big_rem(base.to_vec(), modulus);
+    let bits = big_bit_len(exp);
+    for bit_idx in 0..bits {
+        if ((exp[bit_idx / 64] >> (bit_idx % 64)) & 1) != 0 {
+            result = big_rem(big_mul(&result, &cur), modulus);
+        }
+        if bit_idx + 1 < bits {
+            cur = big_rem(big_mul(&cur, &cur), modulus);
+        }
+    }
+    result
+}
+
+fn rsa2048_pkcs1v15_decrypt(ct: &[u8], key: &RsaCrtKey) -> Option<[u8; 32]> {
+    if ct.len() != 256 {
+        return None;
+    }
+    let c = big_from_be(ct);
+    let p = big_from_be(&key.p);
+    let q = big_from_be(&key.q);
+    let dp = big_from_be(&key.dp);
+    let dq = big_from_be(&key.dq);
+    let qinv = big_from_be(&key.qinv);
+
+    let cp = big_rem(c.clone(), &p);
+    let cq = big_rem(c, &q);
+    let m1 = big_pow_mod(&cp, &dp, &p);
+    let m2 = big_pow_mod(&cq, &dq, &q);
+
+    let m2_mod_p = big_rem(m2.clone(), &p);
+    let diff = if big_cmp(&m1, &m2_mod_p) != Ordering::Less {
+        big_sub(&m1, &m2_mod_p)
+    } else {
+        big_sub(&big_add(&m1, &p), &m2_mod_p)
+    };
+    let h = big_rem(big_mul(&diff, &qinv), &p);
+    let m = big_add(&m2, &big_mul(&h, &q));
+
+    let em = big_to_be_256(&m)?;
+    if em[0] != 0x00 || em[1] != 0x02 {
+        return None;
+    }
+    let sep = (2..256).find(|&i| em[i] == 0x00)?;
+    if sep < 10 {
+        return None;
+    }
+    let payload = &em[sep + 1..];
+    if payload.len() < 32 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&payload[..32]);
+    Some(out)
+}
 #[derive(Clone)]
 enum BlockMap {
     Contiguous { start: u32, count: u32 },
@@ -62,12 +388,27 @@ impl BlockMap {
     }
 }
 
+#[derive(Clone)]
+enum OuterImageSource {
+    Direct { offset: u64, size: u64 },
+    Blocks { blocks: BlockMap, size: u64 },
+}
+
+impl OuterImageSource {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Direct { size, .. } | Self::Blocks { size, .. } => *size,
+        }
+    }
+}
+
 struct PkgHeader {
     entry_count: u32,
     entry_table_offset: u64,
     content_id: [u8; 48],
     pfs_image_offset: u64,
     pfs_image_size: u64,
+    pfs_cache_size: u32,
 }
 
 #[derive(Clone)]
@@ -113,8 +454,7 @@ struct PfsConfig {
     outer_block_size: u64,
     enc_start_sector: u64,
     xts_keys: Option<([u8; 16], [u8; 16])>,
-    outer_file_blocks: BlockMap,
-    outer_file_size: u64,
+    outer_source: OuterImageSource,
     pfsc: Option<PfscTable>,
     inner_block_size: u64,
 }
@@ -152,8 +492,9 @@ struct OuterPfsReader {
     pfs_image_size: u64,
     enc_start_sector: u64,
     ciphers: Option<(Aes128, Aes128)>,
-    cached_sector: Option<u64>,
-    sector_buf: [u8; 4096],
+    cache_start_sec: u64,
+    cache_secs: usize,
+    cache_buf: Vec<u8>,
     max_phys_end: u64,
 }
 
@@ -177,10 +518,46 @@ impl OuterPfsReader {
             pfs_image_size,
             enc_start_sector,
             ciphers,
-            cached_sector: None,
-            sector_buf: [0u8; 4096],
+            cache_start_sec: 0,
+            cache_secs: 0,
+            cache_buf: Vec::new(),
             max_phys_end: pfs_image_offset,
         }
+    }
+
+    fn fill_cache(&mut self, start_sec: u64, want_secs: usize) -> Result<()> {
+        let total_secs = self.pfs_image_size.div_ceil(XTS_SECTOR_SIZE);
+        let avail_secs = total_secs.saturating_sub(start_sec) as usize;
+        let secs = want_secs.clamp(16, 32).min(avail_secs).max(1);
+        let byte_len = secs * (XTS_SECTOR_SIZE as usize);
+        if self.cache_buf.len() < byte_len {
+            self.cache_buf.resize(byte_len, 0);
+        }
+        let phys = self.pfs_image_offset + start_sec * XTS_SECTOR_SIZE;
+        let avail_bytes = self
+            .pfs_image_size
+            .saturating_sub(start_sec * XTS_SECTOR_SIZE)
+            .min(byte_len as u64) as usize;
+        self.reader.seek(SeekFrom::Start(phys))?;
+        read_exact_or_zero(&mut self.reader, &mut self.cache_buf[..avail_bytes])?;
+        if avail_bytes < byte_len {
+            self.cache_buf[avail_bytes..byte_len].fill(0);
+        }
+        if let Some((data_c, tweak_c)) = &self.ciphers {
+            for idx in 0..secs {
+                let sec = start_sec + idx as u64;
+                if sec >= self.enc_start_sector {
+                    let s = idx * (XTS_SECTOR_SIZE as usize);
+                    let sector_slice: &mut [u8; 4096] = (&mut self.cache_buf[s..s + 4096])
+                        .try_into()
+                        .expect("4096-byte sector");
+                    aes128_xts_decrypt_sector(data_c, tweak_c, sec, sector_slice);
+                }
+            }
+        }
+        self.cache_start_sec = start_sec;
+        self.cache_secs = secs;
+        Ok(())
     }
 
     fn read_at(&mut self, pfs_offset: u64, out: &mut [u8]) -> Result<()> {
@@ -193,66 +570,67 @@ impl OuterPfsReader {
         if end > self.pfs_image_size {
             bail!("PFS read past end of image");
         }
+        let req_end_phys = self.pfs_image_offset + end.div_ceil(XTS_SECTOR_SIZE) * XTS_SECTOR_SIZE;
+        self.max_phys_end = self.max_phys_end.max(req_end_phys);
+
         let mut cur = pfs_offset;
         let mut written = 0usize;
         while written < out.len() {
             let sec = cur / XTS_SECTOR_SIZE;
             let in_sec = (cur % XTS_SECTOR_SIZE) as usize;
-            let take = ((XTS_SECTOR_SIZE as usize) - in_sec).min(out.len() - written);
-            if self.cached_sector != Some(sec) {
-                let phys = self.pfs_image_offset + sec * XTS_SECTOR_SIZE;
-                self.reader.seek(SeekFrom::Start(phys))?;
-                let avail = self
-                    .pfs_image_size
-                    .saturating_sub(sec * XTS_SECTOR_SIZE)
-                    .min(XTS_SECTOR_SIZE) as usize;
-                self.sector_buf.fill(0);
-                read_exact_or_zero(&mut self.reader, &mut self.sector_buf[..avail])?;
-                self.max_phys_end = self.max_phys_end.max(phys + avail as u64);
-                if let Some((data_c, tweak_c)) = &self.ciphers
-                    && sec >= self.enc_start_sector
-                {
-                    aes128_xts_decrypt_sector(data_c, tweak_c, sec, &mut self.sector_buf);
-                }
-                self.cached_sector = Some(sec);
+            let cache_end_sec = self.cache_start_sec + self.cache_secs as u64;
+            if self.cache_secs == 0 || sec < self.cache_start_sec || sec >= cache_end_sec {
+                let rem_secs =
+                    ((end.saturating_sub(sec * XTS_SECTOR_SIZE)).div_ceil(XTS_SECTOR_SIZE)) as usize;
+                self.fill_cache(sec, rem_secs)?;
             }
+            let rel_sec = (sec - self.cache_start_sec) as usize;
+            let cache_off = rel_sec * (XTS_SECTOR_SIZE as usize) + in_sec;
+            let avail_in_cache = self.cache_secs * (XTS_SECTOR_SIZE as usize) - cache_off;
+            let take = avail_in_cache.min(out.len() - written);
             out[written..written + take]
-                .copy_from_slice(&self.sector_buf[in_sec..in_sec + take]);
+                .copy_from_slice(&self.cache_buf[cache_off..cache_off + take]);
             cur += take as u64;
             written += take;
         }
         Ok(())
     }
 
-    fn read_outer_file_at(
+    fn read_outer_source_at(
         &mut self,
-        blocks: &BlockMap,
-        block_size: u64,
-        file_size: u64,
+        source: &OuterImageSource,
+        outer_block_size: u64,
         offset: u64,
         out: &mut [u8],
     ) -> Result<()> {
         if out.is_empty() {
             return Ok(());
         }
-        if offset.saturating_add(out.len() as u64) > file_size {
+        if offset.saturating_add(out.len() as u64) > source.size() {
             bail!("outer PFS file read out of bounds");
         }
-        let mut cur = offset;
-        let mut written = 0usize;
-        while written < out.len() {
-            let blk_idx = (cur / block_size) as usize;
-            let in_blk = cur % block_size;
-            let take = ((block_size - in_blk) as usize).min(out.len() - written);
-            let phys_blk = blocks
-                .get(blk_idx)
-                .ok_or_else(|| anyhow!("missing outer PFS block {blk_idx}"))?;
-            let pfs_off = u64::from(phys_blk) * block_size + in_blk;
-            self.read_at(pfs_off, &mut out[written..written + take])?;
-            cur += take as u64;
-            written += take;
+        match source {
+            OuterImageSource::Direct { offset: base, .. } => {
+                self.read_at(base.saturating_add(offset), out)
+            }
+            OuterImageSource::Blocks { blocks, .. } => {
+                let mut cur = offset;
+                let mut written = 0usize;
+                while written < out.len() {
+                    let blk_idx = (cur / outer_block_size) as usize;
+                    let in_blk = cur % outer_block_size;
+                    let take = ((outer_block_size - in_blk) as usize).min(out.len() - written);
+                    let phys_blk = blocks
+                        .get(blk_idx)
+                        .ok_or_else(|| anyhow!("missing outer PFS block {blk_idx}"))?;
+                    let pfs_off = u64::from(phys_blk) * outer_block_size + in_blk;
+                    self.read_at(pfs_off, &mut out[written..written + take])?;
+                    cur += take as u64;
+                    written += take;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 }
 
@@ -281,10 +659,9 @@ impl<'a> InnerPfsCursor<'a> {
             return Ok(());
         }
         let Some(pfsc) = &self.cfg.pfsc else {
-            return self.outer.read_outer_file_at(
-                &self.cfg.outer_file_blocks,
+            return self.outer.read_outer_source_at(
+                &self.cfg.outer_source,
                 self.cfg.outer_block_size,
-                self.cfg.outer_file_size,
                 offset,
                 out,
             );
@@ -315,19 +692,17 @@ impl<'a> InnerPfsCursor<'a> {
                 if comp_len == 0 {
                     self.pfsc_buf.fill(0);
                 } else if comp_len == block_len {
-                    self.outer.read_outer_file_at(
-                        &self.cfg.outer_file_blocks,
+                    self.outer.read_outer_source_at(
+                        &self.cfg.outer_source,
                         self.cfg.outer_block_size,
-                        self.cfg.outer_file_size,
                         start,
                         &mut self.pfsc_buf,
                     )?;
                 } else {
                     self.comp_buf.resize(comp_len, 0);
-                    self.outer.read_outer_file_at(
-                        &self.cfg.outer_file_blocks,
+                    self.outer.read_outer_source_at(
+                        &self.cfg.outer_source,
                         self.cfg.outer_block_size,
-                        self.cfg.outer_file_size,
                         start,
                         &mut self.comp_buf,
                     )?;
@@ -351,7 +726,7 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
     let mut reader = storage.reader(None);
     let mut hdr_buf = [0u8; 0x480];
     let n = read_up_to(&mut reader, &mut hdr_buf)?;
-    if n < 0x420 || &hdr_buf[..4] != PKG_MAGIC {
+    if n < 0x440 || &hdr_buf[..4] != PKG_MAGIC {
         return Err(Damaged(anyhow!("this file does not have a valid PS4 PKG header")).into());
     }
 
@@ -363,6 +738,7 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
             .expect("48-byte content id"),
         pfs_image_offset: u64_be(&hdr_buf, 0x410)?,
         pfs_image_size: u64_be(&hdr_buf, 0x418)?,
+        pfs_cache_size: u32_be(&hdr_buf, 0x438)?,
     };
 
     let mut protected_meta_end = 0x480u64;
@@ -382,7 +758,7 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
     let mut entries = Vec::with_capacity(header.entry_count as usize);
     for chunk in table_bytes.chunks_exact(32) {
         let mut raw = [0u8; 32];
-        raw.copy_from_slice(chunk);
+        raw[..24].copy_from_slice(&chunk[..24]);
         entries.push(PkgEntry {
             id: u32_be(chunk, 0x00)?,
             filename_offset: u32_be(chunk, 0x04)?,
@@ -398,6 +774,29 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         read_raw_entry(&mut reader, &entries, ENTRY_ID_NAME_TABLE, &mut protected_meta_end)?;
     let entry_keys =
         read_raw_entry(&mut reader, &entries, ENTRY_ID_KEYS, &mut protected_meta_end)?;
+    let image_key_entry = entries.iter().find(|e| e.id == ENTRY_ID_IMAGE_KEY && e.size >= 256);
+    let image_key_raw = if let Some(entry) = image_key_entry {
+        let mut buf = [0u8; 256];
+        reader.seek(SeekFrom::Start(entry.offset))?;
+        reader.read_exact(&mut buf)?;
+        protected_meta_end = protected_meta_end.max(entry.offset + 256);
+        Some((entry.raw, buf))
+    } else {
+        None
+    };
+
+    let rsa_dk3 = entry_keys
+        .as_deref()
+        .filter(|b| b.len() >= 0x500)
+        .and_then(|b| rsa2048_pkcs1v15_decrypt(&b[0x400..0x500], &PKG_DERIVED_KEY3_KEYSET));
+
+    let rsa_ekpfs = rsa_dk3.and_then(|dk3| {
+        let (entry_raw, mut img_data) = image_key_raw?;
+        let (cbc_key, mut cbc_iv) = derive_entry_cbc_key_iv(&entry_raw, &dk3);
+        let cipher = Aes128::new_from_slice(&cbc_key).expect("16-byte CBC key");
+        aes128_cbc_decrypt_in_place(&cipher, &mut cbc_iv, &mut img_data);
+        rsa2048_pkcs1v15_decrypt(&img_data, &FAKE_KEYSET)
+    });
 
     let mut staged = Vec::new();
     let mut seen_paths = HashSet::new();
@@ -414,11 +813,12 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         let outer_hdr = parse_pfs_header(&super_buf)?;
         let enc_start_sector = (outer_hdr.block_size / XTS_SECTOR_SIZE).max(1);
 
-        let (xts_keys, outer_file_blocks, outer_file_size, outer_meta_end) = resolve_outer_pfs(
+        let (xts_keys, outer_source, outer_meta_end) = resolve_outer_pfs(
             storage,
             &header,
             &outer_hdr,
             enc_start_sector,
+            rsa_ekpfs,
             entry_keys.as_deref(),
             password,
         )?;
@@ -433,11 +833,10 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         );
 
         let mut magic_probe = [0u8; 0x30];
-        let probe_len = magic_probe.len().min(outer_file_size as usize);
-        outer_reader.read_outer_file_at(
-            &outer_file_blocks,
+        let probe_len = magic_probe.len().min(outer_source.size() as usize);
+        outer_reader.read_outer_source_at(
+            &outer_source,
             outer_hdr.block_size,
-            outer_file_size,
             0,
             &mut magic_probe[..probe_len],
         )?;
@@ -445,9 +844,8 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         let pfsc = if probe_len >= 0x30 && &magic_probe[..4] == PFSC_MAGIC {
             Some(read_pfsc_table(
                 &mut outer_reader,
-                &outer_file_blocks,
+                &outer_source,
                 outer_hdr.block_size,
-                outer_file_size,
                 &magic_probe,
             )?)
         } else {
@@ -460,8 +858,7 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
             outer_block_size: outer_hdr.block_size,
             enc_start_sector,
             xts_keys,
-            outer_file_blocks,
-            outer_file_size,
+            outer_source,
             pfsc,
             inner_block_size: 0x10000,
         };
@@ -498,6 +895,9 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         if idx == 0 {
             return None;
         }
+        if idx == 3 && rsa_dk3.is_some() {
+            return rsa_dk3;
+        }
         derive_entry_dk(
             &header.content_id,
             passcode_bytes.as_ref(),
@@ -519,10 +919,16 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         if !seen_paths.insert(path.clone()) {
             continue;
         }
-        let is_enc = (entry.flags1 & 0x8000_0000) != 0;
+        let is_np_dec = matches!(entry.id, 0x0400..=0x0403);
+        let is_enc = is_np_dec || (entry.flags1 & 0x8000_0000) != 0;
         let cbc_key_iv = if is_enc {
-            let key_index = ((entry.flags2 & 0xF000) >> 12) as usize;
-            let Some(dk) = dk_cache.get(key_index).copied().flatten() else {
+            let dk = if is_np_dec && rsa_dk3.is_some() {
+                rsa_dk3
+            } else {
+                let key_index = ((entry.flags2 & 0xF000) >> 12) as usize;
+                dk_cache.get(key_index).copied().flatten().or(rsa_dk3)
+            };
+            let Some(dk) = dk else {
                 continue;
             };
             Some(derive_entry_cbc_key_iv(&entry.raw, &dk))
@@ -810,19 +1216,40 @@ impl Read for InnerFileReader<'_> {
     }
 }
 
+fn scan_pfsc_offset(outer_reader: &mut OuterPfsReader, scan_limit: u64) -> Option<u64> {
+    let limit = scan_limit.min(outer_reader.pfs_image_size);
+    let mut off = 0x20000u64;
+    let mut magic = [0u8; 4];
+    while off + 0x30 <= limit {
+        if outer_reader.read_at(off, &mut magic).is_ok() && &magic == PFSC_MAGIC {
+            return Some(off);
+        }
+        off += 0x10000;
+    }
+    None
+}
+
 fn probe_outer_pfs_image(
     outer_reader: &mut OuterPfsReader,
     outer_hdr: &PfsHeader,
-) -> Option<(BlockMap, u64)> {
+    scan_limit: u64,
+) -> Option<OuterImageSource> {
+    if let Some(pfsc_off) = scan_pfsc_offset(outer_reader, scan_limit) {
+        return Some(OuterImageSource::Direct {
+            offset: pfsc_off,
+            size: outer_reader.pfs_image_size.saturating_sub(pfsc_off),
+        });
+    }
     let (blocks, size) = locate_pfs_image_dat(outer_reader, outer_hdr).ok()??;
+    let source = OuterImageSource::Blocks { blocks, size };
     let mut probe = [0u8; 16];
     if size >= 16
         && outer_reader
-            .read_outer_file_at(&blocks, outer_hdr.block_size, size, 0, &mut probe)
+            .read_outer_source_at(&source, outer_hdr.block_size, 0, &mut probe)
             .is_ok()
         && (&probe[..4] == PFSC_MAGIC || u64_le(&probe, 8).ok() == Some(PFS_MAGIC))
     {
-        Some((blocks, size))
+        Some(source)
     } else {
         None
     }
@@ -833,9 +1260,15 @@ fn resolve_outer_pfs(
     header: &PkgHeader,
     outer_hdr: &PfsHeader,
     enc_start_sector: u64,
+    rsa_ekpfs: Option<[u8; 32]>,
     entry_keys: Option<&[u8]>,
     password: Option<&str>,
-) -> Result<(Option<([u8; 16], [u8; 16])>, BlockMap, u64, u64)> {
+) -> Result<(Option<([u8; 16], [u8; 16])>, OuterImageSource, u64)> {
+    let scan_limit = u64::from(header.pfs_cache_size)
+        .saturating_mul(2)
+        .max(0x40_0000)
+        .min(header.pfs_image_size);
+
     if !outer_hdr.encrypted {
         let mut outer_reader = OuterPfsReader::new(
             storage.reader(None),
@@ -844,12 +1277,12 @@ fn resolve_outer_pfs(
             enc_start_sector,
             None,
         );
-        if let Some((blocks, size)) = probe_outer_pfs_image(&mut outer_reader, outer_hdr) {
-            return Ok((None, blocks, size, outer_reader.max_phys_end));
+        if let Some(source) = probe_outer_pfs_image(&mut outer_reader, outer_hdr, scan_limit) {
+            return Ok((None, source, outer_reader.max_phys_end));
         }
     }
 
-    let candidates = build_ekpfs_candidates(&header.content_id, entry_keys, password);
+    let candidates = build_ekpfs_candidates(&header.content_id, rsa_ekpfs, entry_keys, password);
     for ekpfs in candidates {
         let keys = derive_pfs_keys(&ekpfs, &outer_hdr.crypt_seed);
         let mut outer_reader = OuterPfsReader::new(
@@ -859,8 +1292,8 @@ fn resolve_outer_pfs(
             enc_start_sector,
             Some(keys),
         );
-        if let Some((blocks, size)) = probe_outer_pfs_image(&mut outer_reader, outer_hdr) {
-            return Ok((Some(keys), blocks, size, outer_reader.max_phys_end));
+        if let Some(source) = probe_outer_pfs_image(&mut outer_reader, outer_hdr, scan_limit) {
+            return Ok((Some(keys), source, outer_reader.max_phys_end));
         }
     }
 
@@ -909,9 +1342,8 @@ fn locate_pfs_image_dat(
 
 fn read_pfsc_table(
     outer_reader: &mut OuterPfsReader,
-    outer_blocks: &BlockMap,
+    outer_source: &OuterImageSource,
     outer_bsz: u64,
-    outer_file_size: u64,
     hdr: &[u8],
 ) -> Result<PfscTable> {
     let block_size = u64_le(hdr, 0x10)?;
@@ -925,13 +1357,7 @@ fn read_pfsc_table(
         .checked_mul(8)
         .ok_or_else(|| anyhow!("PFSC offset table overflow"))?;
     let mut raw = vec![0u8; table_len];
-    outer_reader.read_outer_file_at(
-        outer_blocks,
-        outer_bsz,
-        outer_file_size,
-        block_offsets,
-        &mut raw,
-    )?;
+    outer_reader.read_outer_source_at(outer_source, outer_bsz, block_offsets, &mut raw)?;
     let mut offsets = Vec::with_capacity(num_blocks + 1);
     for chunk in raw.chunks_exact(8) {
         offsets.push(u64_le(chunk, 0)?);
@@ -963,7 +1389,10 @@ fn collect_inner_tree(
     let dirents = read_dirents_inner(cursor, inner_hdr, &dir_blocks, dir_ino.size)?;
 
     for (name, child_ino, kind) in dirents {
-        if name == "." || name == ".." {
+        if name == "." || name == ".." || kind == 4 || kind == 5 {
+            continue;
+        }
+        if rel_dir.as_os_str().is_empty() && name == "flat_path_table" {
             continue;
         }
         let next_rel = if rel_dir.as_os_str().is_empty() && name == "uroot" && kind == 3 {
@@ -1062,25 +1491,40 @@ fn compute_inner_file_phys_range(cfg: &PfsConfig, blocks: &BlockMap, size: u64) 
         if outer_end <= outer_start {
             return;
         }
-        let first_ob = (outer_start / cfg.outer_block_size) as usize;
-        let last_ob = ((outer_end - 1) / cfg.outer_block_size) as usize;
-        for ob_idx in first_ob..=last_ob {
-            if let Some(phys_blk) = cfg.outer_file_blocks.get(ob_idx) {
-                let blk_start = u64::from(phys_blk) * cfg.outer_block_size;
-                let lo = if ob_idx == first_ob {
-                    blk_start + (outer_start % cfg.outer_block_size)
-                } else {
-                    blk_start
-                };
-                let hi = if ob_idx == last_ob {
-                    blk_start + ((outer_end - 1) % cfg.outer_block_size) + 1
-                } else {
-                    blk_start + cfg.outer_block_size
-                };
+        match &cfg.outer_source {
+            OuterImageSource::Direct { offset: base, .. } => {
+                let lo = base.saturating_add(outer_start);
+                let hi = base.saturating_add(outer_end);
                 let aligned_lo = (lo / XTS_SECTOR_SIZE) * XTS_SECTOR_SIZE;
                 let aligned_hi = hi.div_ceil(XTS_SECTOR_SIZE) * XTS_SECTOR_SIZE;
                 min_phys = min_phys.min(cfg.pfs_image_offset + aligned_lo);
                 max_phys = max_phys.max(cfg.pfs_image_offset + aligned_hi);
+            }
+            OuterImageSource::Blocks {
+                blocks: outer_blocks,
+                ..
+            } => {
+                let first_ob = (outer_start / cfg.outer_block_size) as usize;
+                let last_ob = ((outer_end - 1) / cfg.outer_block_size) as usize;
+                for ob_idx in first_ob..=last_ob {
+                    if let Some(phys_blk) = outer_blocks.get(ob_idx) {
+                        let blk_start = u64::from(phys_blk) * cfg.outer_block_size;
+                        let lo = if ob_idx == first_ob {
+                            blk_start + (outer_start % cfg.outer_block_size)
+                        } else {
+                            blk_start
+                        };
+                        let hi = if ob_idx == last_ob {
+                            blk_start + ((outer_end - 1) % cfg.outer_block_size) + 1
+                        } else {
+                            blk_start + cfg.outer_block_size
+                        };
+                        let aligned_lo = (lo / XTS_SECTOR_SIZE) * XTS_SECTOR_SIZE;
+                        let aligned_hi = hi.div_ceil(XTS_SECTOR_SIZE) * XTS_SECTOR_SIZE;
+                        min_phys = min_phys.min(cfg.pfs_image_offset + aligned_lo);
+                        max_phys = max_phys.max(cfg.pfs_image_offset + aligned_hi);
+                    }
+                }
             }
         }
     };
@@ -1234,7 +1678,9 @@ where
     if inode.blocks == 0 {
         return Ok(BlockMap::Contiguous { start: 0, count: 0 });
     }
-    if inode.direct[0] > 0 && inode.direct[1] == -1 {
+    if inode.direct[0] > 0
+        && (inode.direct[1] == -1 || (inode.blocks > 1 && inode.direct[1] == 0))
+    {
         return Ok(BlockMap::Contiguous {
             start: inode.direct[0] as u32,
             count: inode.blocks,
@@ -1328,7 +1774,7 @@ fn parse_dirents_block(buf: &[u8], out: &mut Vec<(String, u32, u32)>) -> Result<
         let kind = u32_le(buf, pos + 4)?;
         let namelen = u32_le(buf, pos + 8)? as usize;
         let entsize = u32_le(buf, pos + 12)? as usize;
-        if entsize == 0 || pos + entsize > buf.len() || entsize < 16 + namelen {
+        if ino == 0 || entsize == 0 || pos + entsize > buf.len() || entsize < 16 + namelen {
             break;
         }
         if namelen > 0 {
@@ -1348,7 +1794,11 @@ fn read_dirents_outer(
 ) -> Result<Vec<(String, u32, u32)>> {
     let mut out = Vec::new();
     let mut buf = vec![0u8; hdr.block_size as usize];
-    let needed = dir_size.div_ceil(hdr.block_size) as usize;
+    let needed = if dir_size > 0 {
+        dir_size.div_ceil(hdr.block_size) as usize
+    } else {
+        blocks.len()
+    };
     for i in 0..blocks.len().min(needed) {
         if let Some(blk) = blocks.get(i) {
             outer.read_at(u64::from(blk) * hdr.block_size, &mut buf)?;
@@ -1366,7 +1816,11 @@ fn read_dirents_inner(
 ) -> Result<Vec<(String, u32, u32)>> {
     let mut out = Vec::new();
     let mut buf = vec![0u8; hdr.block_size as usize];
-    let needed = dir_size.div_ceil(hdr.block_size) as usize;
+    let needed = if dir_size > 0 {
+        dir_size.div_ceil(hdr.block_size) as usize
+    } else {
+        blocks.len()
+    };
     for i in 0..blocks.len().min(needed) {
         if let Some(blk) = blocks.get(i) {
             cursor.read_inner_at(u64::from(blk) * hdr.block_size, &mut buf)?;
@@ -1411,42 +1865,64 @@ fn resolve_entry_name(entry: &PkgEntry, name_table: Option<&[u8]>) -> Option<Str
             }
         }
     }
-    known_entry_name(entry.id).map(str::to_owned)
+    known_entry_name(entry.id)
 }
 
-fn known_entry_name(id: u32) -> Option<&'static str> {
+fn known_entry_name(id: u32) -> Option<String> {
+    let fixed = match id {
+        0x0400 => "license.dat",
+        0x0401 => "license.info",
+        0x0402 => "nptitle.dat",
+        0x0403 => "npbind.dat",
+        0x0404 => "selfinfo.dat",
+        0x0406 => "imageinfo.dat",
+        0x0407 => "target-deltainfo.dat",
+        0x0408 => "origin-deltainfo.dat",
+        0x0409 => "psreserved.dat",
+        0x1000 => "param.sfo",
+        0x1001 => "playgo-chunk.dat",
+        0x1002 => "playgo-chunk.sha",
+        0x1003 => "playgo-manifest.xml",
+        0x1004 => "pronunciation.xml",
+        0x1005 => "pronunciation.sig",
+        0x1006 => "pic1.png",
+        0x1007 => "pubtoolinfo.dat",
+        0x1008 => "app/playgo-chunk.dat",
+        0x1009 => "app/playgo-chunk.sha",
+        0x100A => "app/playgo-manifest.xml",
+        0x100B => "shareparam.json",
+        0x100C => "shareoverlayimage.png",
+        0x100D => "save_data.png",
+        0x100E => "shareprivacyguardimage.png",
+        0x1200 => "icon0.png",
+        0x1220 => "pic0.png",
+        0x1240 => "snd0.at9",
+        0x1260 => "changeinfo/changeinfo.xml",
+        0x1280 => "icon0.dds",
+        0x12A0 => "pic0.dds",
+        0x12C0 => "pic1.dds",
+        _ => "",
+    };
+    if !fixed.is_empty() {
+        return Some(fixed.to_owned());
+    }
     match id {
-        0x0400 => Some("license.dat"),
-        0x0401 => Some("license.info"),
-        0x0402 => Some("nptitle.dat"),
-        0x0403 => Some("npbind.dat"),
-        0x0404 => Some("selfinfo.dat"),
-        0x0406 => Some("imageinfo.dat"),
-        0x0407 => Some("target-deltainfo.dat"),
-        0x0408 => Some("origin-deltainfo.dat"),
-        0x0409 => Some("psreserved.dat"),
-        0x1000 => Some("param.sfo"),
-        0x1001 => Some("playgo-chunk.dat"),
-        0x1002 => Some("playgo-chunk.sha"),
-        0x1003 => Some("playgo-manifest.xml"),
-        0x1004 => Some("pronunciation.xml"),
-        0x1005 => Some("pronunciation.sig"),
-        0x1006 => Some("pic1.png"),
-        0x1007 => Some("pubtoolinfo.dat"),
-        0x1008 => Some("app/playgo-chunk.dat"),
-        0x1009 => Some("app/playgo-chunk.sha"),
-        0x100A => Some("app/playgo-manifest.xml"),
-        0x100B => Some("shareparam.json"),
-        0x100C => Some("shareoverlayimage.png"),
-        0x100D => Some("save_data.png"),
-        0x100E => Some("shareprivacyguardimage.png"),
-        0x1200 => Some("icon0.png"),
-        0x1220 => Some("pic0.png"),
-        0x1240 => Some("snd0.at9"),
-        0x1260 => Some("changeinfo/changeinfo.xml"),
-        0x1280 => Some("icon0.dds"),
-        0x12A0 => Some("pic0.dds"),
-        0x12C0 => Some("pic1.dds"),
+        0x1201..=0x121F => Some(format!("icon0_{:02}.png", id - 0x1201)),
+        0x1241..=0x125F => Some(format!("pic1_{:02}.png", id - 0x1241)),
+        0x1261..=0x127F => Some(format!("changeinfo/changeinfo_{:02}.xml", id - 0x1261)),
+        0x1281..=0x129F => Some(format!("icon0_{:02}.dds", id - 0x1281)),
+        0x12C1..=0x12DF => Some(format!("pic1_{:02}.dds", id - 0x12C1)),
+        0x1400..=0x1463 => Some(format!("trophy/trophy{:02}.trp", id - 0x1400)),
+        0x1600..=0x1609 => Some(format!("keymap_rp/{:03}.png", id - 0x1600 + 1)),
+        0x1610..=0x17F9 => {
+            let group = (id - 0x1610) >> 4;
+            let idx = (id - 0x1610) & 0xF;
+            if idx <= 9 {
+                Some(format!("keymap_rp/{group:02}/{:03}.png", idx + 1))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -1536,10 +2012,7 @@ fn derive_entry_dk(
     let pass = passcode?;
     let variants = fpkg_compute_key_variants(content_id, pass, index);
     if let Some(table) = entry_keys {
-        for slot_off in [
-            (index as usize) * 0x20,
-            0x20usize + (index as usize) * 0x20,
-        ] {
+        for slot_off in [(index as usize) * 0x20, 0x20usize + (index as usize) * 0x20] {
             if slot_off + 0x20 <= table.len() {
                 let expected = &table[slot_off..slot_off + 0x20];
                 for v in &variants {
@@ -1555,16 +2028,24 @@ fn derive_entry_dk(
 
 fn build_ekpfs_candidates(
     content_id: &[u8; 48],
+    rsa_ekpfs: Option<[u8; 32]>,
     entry_keys: Option<&[u8]>,
     password: Option<&str>,
 ) -> Vec<[u8; 32]> {
     let mut out = Vec::new();
+    if let Some(k) = rsa_ekpfs {
+        out.push(k);
+    }
     if let Some(pw) = password {
-        if let Some(raw) = parse_hex_32(pw) {
+        if let Some(raw) = parse_hex_32(pw)
+            && !out.contains(&raw)
+        {
             out.push(raw);
         }
         if let Some(pass) = resolve_passcode_bytes(Some(pw)) {
-            if let Some(matched) = derive_entry_dk(content_id, Some(&pass), 1, entry_keys) {
+            if let Some(matched) = derive_entry_dk(content_id, Some(&pass), 1, entry_keys)
+                && !out.contains(&matched)
+            {
                 out.push(matched);
             }
             for v in fpkg_compute_key_variants(content_id, &pass, 1) {
@@ -1576,6 +2057,7 @@ fn build_ekpfs_candidates(
     } else {
         if let Some(matched) =
             derive_entry_dk(content_id, Some(DEFAULT_FPKG_PASSCODE), 1, entry_keys)
+            && !out.contains(&matched)
         {
             out.push(matched);
         }
@@ -1584,7 +2066,9 @@ fn build_ekpfs_candidates(
                 out.push(v);
             }
         }
-        out.push([0u8; 32]);
+        if !out.contains(&[0u8; 32]) {
+            out.push([0u8; 32]);
+        }
     }
     out
 }
@@ -1769,4 +2253,42 @@ fn i64_le(b: &[u8], off: usize) -> Result<i64> {
         .get(off..off + 8)
         .ok_or_else(|| anyhow!("unexpected EOF reading i64"))?;
     Ok(i64::from_le_bytes(s.try_into().unwrap()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rsa_encrypt_test(msg: &[u8; 32], key: &RsaCrtKey) -> [u8; 256] {
+        let mut em = [0u8; 256];
+        em[0] = 0x00;
+        em[1] = 0x02;
+        for b in &mut em[2..223] {
+            *b = 0xAA;
+        }
+        em[223] = 0x00;
+        em[224..256].copy_from_slice(msg);
+        let p = big_from_be(&key.p);
+        let q = big_from_be(&key.q);
+        let n = big_mul(&p, &q);
+        let e = vec![65537u64];
+        let m = big_from_be(&em);
+        let c = big_pow_mod(&m, &e, &n);
+        big_to_be_256(&c).expect("256-byte ciphertext")
+    }
+
+    #[test]
+    fn rsa_keysets_roundtrip() {
+        let sample = [0x42u8; 32];
+        let ct_dk3 = rsa_encrypt_test(&sample, &PKG_DERIVED_KEY3_KEYSET);
+        assert_eq!(
+            rsa2048_pkcs1v15_decrypt(&ct_dk3, &PKG_DERIVED_KEY3_KEYSET),
+            Some(sample)
+        );
+        let ct_fake = rsa_encrypt_test(&sample, &FAKE_KEYSET);
+        assert_eq!(
+            rsa2048_pkcs1v15_decrypt(&ct_fake, &FAKE_KEYSET),
+            Some(sample)
+        );
+    }
 }
