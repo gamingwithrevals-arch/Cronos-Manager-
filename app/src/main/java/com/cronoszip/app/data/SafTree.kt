@@ -3,6 +3,7 @@ package com.cronoszip.app.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import com.cronoszip.app.util.FileOpener
 import com.cronoszip.app.util.isArchive
@@ -15,10 +16,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 
-/**
- * File operations on SAF-mounted storage (App Storage, SD cards, USB drives) with full
- * Merge / Replace / Skip / KeepBoth conflict support and space-saving file-by-file moves.
- */
 object SafTree {
     private const val BUFFER_SIZE = 1024 * 1024
     private const val READ_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -39,6 +36,59 @@ object SafTree {
 
     fun rootDocumentUri(treeUri: Uri): Uri =
         DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+
+    fun treeUriOf(docUri: Uri): Uri? {
+        val segments = docUri.pathSegments
+        val treeIdx = segments.indexOf("tree")
+        val authority = docUri.authority ?: return null
+        if (treeIdx < 0 || treeIdx + 1 >= segments.size) return null
+        return DocumentsContract.buildTreeDocumentUri(authority, segments[treeIdx + 1])
+    }
+
+    fun isDirectory(context: Context, docUri: Uri): Boolean {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return false
+        return cursor.use { c ->
+            c.moveToFirst() && c.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR
+        }
+    }
+
+    fun exists(context: Context, docUri: Uri): Boolean {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return false
+        return cursor.use { it.moveToFirst() }
+    }
+
+    fun parentDocumentUri(docUri: Uri): Uri? {
+        val treeUri = treeUriOf(docUri) ?: return null
+        val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return null
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+        if (docId == treeId) return null
+        val trimmed = docId.trimEnd('/')
+        val slash = trimmed.lastIndexOf('/')
+        val candidateId = when {
+            slash > 0 -> trimmed.substring(0, slash)
+            slash == 0 -> "/"
+            trimmed.contains(':') -> trimmed.substringBeforeLast(':') + ":"
+            else -> treeId
+        } ?: return null
+        if (candidateId == docId) return null
+        return DocumentsContract.buildDocumentUriUsingTree(treeUri, candidateId)
+    }
 
     fun list(context: Context, treeUri: Uri, parentDocId: String): Result<List<FileItem>> = runCatching {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
@@ -75,7 +125,6 @@ object SafTree {
             items.filter { !it.directory }.sortedBy { it.name.lowercase() }
     }
 
-    /** Returns the names of items in [names] that already exist inside [parentDocUri]. */
     fun conflicts(context: Context, names: List<String>, parentDocUri: Uri): List<String> {
         val existing = existingChildrenMap(context, parentDocUri)
         return names.filter { existing.containsKey(it) }
@@ -87,7 +136,23 @@ object SafTree {
     }
 
     fun openOutput(context: Context, docUri: Uri): Result<OutputStream> = runCatching {
-        context.contentResolver.openOutputStream(docUri, "wt")
+        val resolver = context.contentResolver
+        runCatching { resolver.openOutputStream(docUri, "wt") }.getOrNull()?.let { return@runCatching it }
+        runCatching { resolver.openOutputStream(docUri, "rwt") }.getOrNull()?.let { return@runCatching it }
+        runCatching { resolver.openFileDescriptor(docUri, "rw") }.getOrNull()?.let { pfd ->
+            val stream = FileOutputStream(pfd.fileDescriptor)
+            runCatching { stream.channel.truncate(0L) }
+            return@runCatching object : OutputStream() {
+                override fun write(b: Int) = stream.write(b)
+                override fun write(b: ByteArray, off: Int, len: Int) = stream.write(b, off, len)
+                override fun flush() = stream.flush()
+                override fun close() {
+                    runCatching { stream.close() }
+                    runCatching { pfd.close() }
+                }
+            }
+        }
+        resolver.openOutputStream(docUri, "w")
             ?: throw IllegalStateException("Could not open the file for writing.")
     }
 
@@ -105,6 +170,7 @@ object SafTree {
         requireName(name)
         val mime = FileOpener.mimeFor(name).let { if (it == "*/*") "application/octet-stream" else it }
         DocumentsContract.createDocument(context.contentResolver, parentDocUri, mime, name)
+            ?: DocumentsContract.createDocument(context.contentResolver, parentDocUri, "application/octet-stream", name)
             ?: throw IllegalStateException("The storage refused to create the file.")
     }
 
@@ -114,16 +180,57 @@ object SafTree {
             ?: throw IllegalStateException("The storage refused to rename the item.")
     }
 
-    fun delete(context: Context, docUri: Uri): Result<Unit> = runCatching {
-        if (!DocumentsContract.deleteDocument(context.contentResolver, docUri)) {
-            throw IllegalStateException("The storage refused to delete the item.")
-        }
+    fun delete(context: Context, docUri: Uri, parentDocUri: Uri? = null): Result<Unit> = runCatching {
+        deleteRecursive(context, docUri, parentDocUri, depth = 0)
     }
 
-    /**
-     * Copies (or moves file-by-file when [move] is true) a local file or folder into [parentDocUri],
-     * freeing internal storage space after each file instead of waiting for the whole folder.
-     */
+    private fun deleteRecursive(context: Context, docUri: Uri, parentDocUri: Uri?, depth: Int) {
+        if (depth > 32) throw IllegalStateException("Folder nesting is too deep to delete safely.")
+        if (isDirectory(context, docUri)) {
+            val treeUri = treeUriOf(docUri)
+            val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull()
+            if (treeUri != null && docId != null) {
+                val children = list(context, treeUri, docId).getOrNull().orEmpty()
+                for (child in children) {
+                    val childUri = Uri.parse(child.path)
+                    deleteRecursive(context, childUri, docUri, depth + 1)
+                }
+            }
+        }
+        if (deleteSingleDocument(context, docUri, parentDocUri)) return
+        val localPath = PinnedStorage.resolveDocumentPath(docUri)
+        if (localPath != null) {
+            val localFile = File(localPath)
+            if (localFile.exists() && localFile.deleteRecursively()) return
+            if (PrivilegedFileAccess.supports(localPath) && PrivilegedFileAccess.delete(localPath).isSuccess) return
+        }
+        if (!exists(context, docUri)) return
+        throw IllegalStateException("The storage refused to delete the item.")
+    }
+
+    private fun deleteSingleDocument(context: Context, docUri: Uri, parentDocUri: Uri?): Boolean {
+        val resolver = context.contentResolver
+        if (runCatching { DocumentsContract.deleteDocument(resolver, docUri) }.getOrDefault(false)) {
+            return true
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val candidates = listOfNotNull(
+                parentDocUri,
+                parentDocumentUri(docUri),
+                treeUriOf(docUri)?.let { rootDocumentUri(it) },
+            ).distinct()
+            for (parent in candidates) {
+                if (runCatching { DocumentsContract.removeDocument(resolver, docUri, parent) }.getOrDefault(false)) {
+                    return true
+                }
+            }
+        }
+        if (runCatching { resolver.delete(docUri, null, null) > 0 }.getOrDefault(false)) {
+            return true
+        }
+        return !exists(context, docUri)
+    }
+
     fun copyToTree(
         context: Context,
         source: File,
@@ -148,12 +255,35 @@ object SafTree {
     ): Uri {
         if (Files.isSymbolicLink(source.toPath())) return parentDocUri
 
-        val existing = if (checkConflicts) existingChildrenMap(context, parentDocUri)[source.name] else null
+        val existingMap = if (checkConflicts) existingChildrenMap(context, parentDocUri) else emptyMap()
+        val existing = existingMap[source.name]
+        var targetName = source.name
+
         if (existing != null) {
             val existingUri = Uri.parse(existing.path)
             when (policy) {
                 ConflictPolicy.Skip -> return existingUri
-                ConflictPolicy.Replace -> delete(context, existingUri).getOrThrow()
+                ConflictPolicy.Replace -> {
+                    if (!source.isDirectory && !existing.directory) {
+                        val deleted = delete(context, existingUri, parentDocUri).isSuccess
+                        if (!deleted) {
+                            writeLocalToDoc(context, source, existingUri, buffer, onBytes)
+                            if (move) source.delete()
+                            return existingUri
+                        }
+                    } else if (source.isDirectory && existing.directory) {
+                        val deleted = delete(context, existingUri, parentDocUri).isSuccess
+                        if (!deleted) {
+                            source.listFiles().orEmpty().forEach { child ->
+                                copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes)
+                            }
+                            if (move && source.listFiles().isNullOrEmpty()) source.delete()
+                            return existingUri
+                        }
+                    } else {
+                        delete(context, existingUri, parentDocUri).getOrThrow()
+                    }
+                }
                 ConflictPolicy.Merge -> {
                     if (source.isDirectory && existing.directory) {
                         source.listFiles().orEmpty().forEach { child ->
@@ -166,32 +296,30 @@ object SafTree {
                         if (move) source.delete()
                         return existingUri
                     } else {
-                        delete(context, existingUri).getOrThrow()
+                        delete(context, existingUri, parentDocUri).getOrThrow()
                     }
                 }
-                ConflictPolicy.KeepBoth -> Unit // SAF provider auto-renames on createDocument
+                ConflictPolicy.KeepBoth -> {
+                    targetName = uniqueSafName(existingMap.keys, source.name)
+                }
             }
         }
 
         return if (source.isDirectory) {
-            val folder = createFolder(context, parentDocUri, source.name).getOrThrow()
+            val folder = createFolder(context, parentDocUri, targetName).getOrThrow()
             source.listFiles().orEmpty().forEach { child ->
                 copyToTreeInternal(context, child, folder, policy, move, checkConflicts = false, buffer = buffer, onBytes = onBytes)
             }
             if (move && source.listFiles().isNullOrEmpty()) source.delete()
             folder
         } else {
-            val target = createFile(context, parentDocUri, source.name).getOrThrow()
+            val target = createFile(context, parentDocUri, targetName).getOrThrow()
             writeLocalToDoc(context, source, target, buffer, onBytes)
             if (move) source.delete()
             target
         }
     }
 
-    /**
-     * Copies (or moves file-by-file when [move] is true) one item from a mounted SAF tree into
-     * [destDir] on internal storage using atomic .cronos-part writes.
-     */
     fun copyFromTree(
         context: Context,
         treeUri: Uri,
@@ -204,7 +332,7 @@ object SafTree {
         onBytes: (Long) -> Unit = {},
     ): Result<File> = runCatching {
         val buffer = ByteArray(BUFFER_SIZE)
-        copyFromTreeInternal(context, treeUri, docId, name, isDirectory, destDir, policy, move, buffer, onBytes)
+        copyFromTreeInternal(context, treeUri, docId, name, isDirectory, destDir, policy, move, parentDocUri = null, buffer = buffer, onBytes = onBytes)
     }
 
     private fun copyFromTreeInternal(
@@ -216,6 +344,7 @@ object SafTree {
         destDir: File,
         policy: ConflictPolicy,
         move: Boolean,
+        parentDocUri: Uri?,
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): File {
@@ -246,10 +375,10 @@ object SafTree {
             val children = list(context, treeUri, docId).getOrThrow()
             for (child in children) {
                 val childId = child.documentId ?: continue
-                copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, target, policy, move, buffer, onBytes)
+                copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, target, policy, move, docUri, buffer, onBytes)
             }
             if (move && list(context, treeUri, docId).getOrNull().isNullOrEmpty()) {
-                runCatching { delete(context, docUri) }
+                runCatching { delete(context, docUri, parentDocUri) }
             }
         } else {
             val part = File(target.parentFile, "${target.name}.cronos-part")
@@ -269,7 +398,7 @@ object SafTree {
                 part.delete()
                 throw e
             }
-            if (move) delete(context, docUri).getOrThrow()
+            if (move) delete(context, docUri, parentDocUri).getOrThrow()
         }
         return target
     }
@@ -285,13 +414,22 @@ object SafTree {
     }
 
     private fun existingChildrenMap(context: Context, parentDocUri: Uri): Map<String, FileItem> {
-        val segments = parentDocUri.pathSegments
-        val treeIdx = segments.indexOf("tree")
-        val authority = parentDocUri.authority ?: return emptyMap()
-        if (treeIdx < 0 || treeIdx + 1 >= segments.size) return emptyMap()
-        val treeUri = DocumentsContract.buildTreeDocumentUri(authority, segments[treeIdx + 1])
+        val treeUri = treeUriOf(parentDocUri) ?: return emptyMap()
         val parentDocId = runCatching { DocumentsContract.getDocumentId(parentDocUri) }.getOrNull() ?: return emptyMap()
         return list(context, treeUri, parentDocId).getOrNull()?.associateBy { it.name }.orEmpty()
+    }
+
+    private fun uniqueSafName(existingNames: Set<String>, name: String): String {
+        if (name !in existingNames) return name
+        val dot = name.lastIndexOf('.')
+        val base = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var index = 1
+        while (true) {
+            val candidate = "$base ($index)$ext"
+            if (candidate !in existingNames) return candidate
+            index++
+        }
     }
 
     private fun uniqueLocalTarget(dir: File, name: String): File {
