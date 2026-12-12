@@ -47,11 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.CheckData
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassChip
-import com.cronoszip.app.ui.components.GlassModalCard
+import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
@@ -95,9 +94,18 @@ fun ExtractSetupScreen(
         return
     }
 
+    val blocked = when {
+        check.orphan -> null
+        !check.plan.fits -> "Not enough free space. Nothing will be changed."
+        check.inPlaceRefusal != null && !options.keepArchive -> "Enable \"Keep the archive\" to extract this archive."
+        check.existingCount > 0 && options.replaceMode == "none" -> "Choose what happens to the existing files."
+        else -> null
+    }
+
+    Column(modifier = Modifier.fillMaxSize().safeDrawingPadding()) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 30.dp),
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -285,36 +293,13 @@ fun ExtractSetupScreen(
             }
         }
 
-        item {
-            if (check.orphan) {
+        if (check.orphan) {
+            item {
                 InfoNote(
                     icon = Icons.Rounded.CheckCircle,
                     color = Success,
-                    text = "The extraction already finished. Finish cleanup to remove the journal.",
+                    text = "The extraction already finished. Tap Finish cleanup below to remove the journal.",
                 )
-            } else {
-                val blocked = when {
-                    !check.plan.fits -> "Not enough free space. Nothing will be changed."
-                    check.inPlaceRefusal != null && !options.keepArchive -> "Enable \"Keep the archive\" to extract this archive."
-                    check.existingCount > 0 && options.replaceMode == "none" -> "Choose what happens to the existing files."
-                    else -> null
-                }
-                PrimaryButton(
-                    text = when {
-                        check.orphan -> "Finish cleanup"
-                        check.resuming -> "Resume extraction"
-                        options.keepArchive -> "Extract and keep archive"
-                        else -> "Extract in place"
-                    },
-                    icon = if (check.orphan) Icons.Rounded.CheckCircle else Icons.Rounded.Shield,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = blocked == null,
-                    onClick = { viewModel.startExtraction() },
-                )
-                if (blocked != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(blocked, style = MaterialTheme.typography.bodySmall, color = if (!check.plan.fits) Danger else Warning)
-                }
             }
         }
 
@@ -339,23 +324,50 @@ fun ExtractSetupScreen(
         }
     }
 
+    Box(Modifier.fillMaxWidth().height(0.8.dp).background(Color.White.copy(alpha = 0.08f)))
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        if (blocked != null) {
+            Text(
+                text = blocked,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (!check.plan.fits) Danger else Warning,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        PrimaryButton(
+            text = when {
+                check.orphan -> "Finish cleanup"
+                check.resuming -> "Resume extraction"
+                options.keepArchive -> "Extract and keep archive"
+                else -> "Extract in place"
+            },
+            icon = if (check.orphan) Icons.Rounded.CheckCircle else Icons.Rounded.Shield,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = blocked == null,
+            onClick = { viewModel.startExtraction() },
+        )
+    }
+    }
+
     if (confirmRestore) {
-        Dialog(onDismissRequest = { confirmRestore = false }) {
-            GlassModalCard(glow = Danger) {
-                Text("Restore the archive?", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "The parts not extracted yet become a standard archive again. Files already extracted stay in the destination folder.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton("Cancel", Modifier.weight(1f)) { confirmRestore = false }
-                    PrimaryButton("Restore", Modifier.weight(1f)) {
-                        confirmRestore = false
-                        viewModel.restoreArchive()
-                    }
+        CronosBottomSheet(onDismissRequest = { confirmRestore = false }, glow = Danger) {
+            Text("Restore the archive?", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "The parts not extracted yet become a standard archive again. Files already extracted stay in the destination folder.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { confirmRestore = false }
+                PrimaryButton("Restore", Modifier.weight(1f)) {
+                    confirmRestore = false
+                    viewModel.restoreArchive()
                 }
             }
         }

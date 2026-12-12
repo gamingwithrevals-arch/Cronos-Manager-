@@ -323,7 +323,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(50))
                 .background(GlassWhite.copy(alpha = 0.06f))
-                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -683,7 +683,7 @@ private fun ShareRadarOrb(active: Boolean) {
                     if (active) Brush.linearGradient(listOf(CronosBlue, CronosCyan))
                     else Brush.linearGradient(listOf(GlassWhite.copy(alpha = 0.12f), GlassWhite.copy(alpha = 0.06f))),
                 )
-                .border(1.dp, if (active) CronosCyan else Color.White.copy(alpha = 0.16f), CircleShape),
+                .border(0.8.dp, if (active) CronosCyan else Color.White.copy(alpha = 0.12f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

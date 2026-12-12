@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Memory
@@ -47,7 +48,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
@@ -74,6 +77,7 @@ import com.cronoszip.app.ui.theme.Danger
 import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
+import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.hasStorageAccess
 import com.cronoszip.app.util.requestAllFilesAccess
@@ -136,26 +140,29 @@ fun SettingsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 116.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             ScreenHeader(
                 title = "Settings",
-                subtitle = "Permissions, theme & extraction safety",
+                subtitle = "Permissions, appearance & extraction safety",
             )
         }
 
-        item { SectionLabel("Engine & permissions") }
+        item { SectionLabel("Engine & Permissions") }
         item {
-            GlassCard(glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(10.dp))
+            GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingIconBadge(Icons.Rounded.Memory, CronosCyan)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Extraction engine", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                        Text("Extraction engine", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (viewModel.engineAvailable) "Rust core loaded and ready" else "Native library unavailable",
+                            if (viewModel.engineAvailable) "HatchZip 0.1.14 + PS4 PKG ready" else "Native library unavailable",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -166,17 +173,18 @@ fun SettingsScreen(
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
-                Spacer(Modifier.height(14.dp))
+                SettingDivider()
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Storage, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingIconBadge(Icons.Rounded.Storage, CronosBlue)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("All files access", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("All files access", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (storageGranted) "Enabled for full storage access." else "Required to browse & extract files.",
+                            if (storageGranted) "Full internal & external storage access." else "Required to browse & extract files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -186,17 +194,18 @@ fun SettingsScreen(
                     else SecondaryButton("Allow", onClick = { requestAllFilesAccess(context) })
                 }
 
-                Spacer(Modifier.height(14.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
-                Spacer(Modifier.height(14.dp))
+                SettingDivider()
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Notifications, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingIconBadge(Icons.Rounded.Notifications, Warning)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Notifications", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("Notifications", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (notificationsGranted) "Shows live extraction & transfer alerts." else "Allow progress & completion alerts.",
+                            if (notificationsGranted) "Live extraction & transfer alerts." else "Allow progress & completion alerts.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -217,16 +226,41 @@ fun SettingsScreen(
             }
         }
 
+        item { SectionLabel("Appearance") }
+        item {
+            GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenTheme)
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingIconBadge(Icons.Rounded.Palette, Color(0xFFA78BFA))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Theme & colours", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "${AppPrefs.themeMode.label}${if (AppPrefs.amoled) " · AMOLED black" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CronosCyan,
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+
         item { SectionLabel("Root & Shizuku") }
         item {
-            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+            GlassCard(contentPadding = PaddingValues(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
+                    SettingIconBadge(Icons.Rounded.Shield, Success)
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Root access", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("Root access", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (accessStatus.rootAvailable) "Root access is available on this device."
+                            if (accessStatus.rootAvailable) "su binary detected on this device."
                             else "No granted su access detected.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
@@ -244,26 +278,26 @@ fun SettingsScreen(
                     enabled = accessStatus.rootAvailable,
                     onCheckedChange = { AppPrefs.setRootAccessEnabled(context, it) },
                 )
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Shizuku service", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("Shizuku service", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
                             when {
-                                !accessStatus.shizukuRunning -> "Start Shizuku to connect this app."
+                                !accessStatus.shizukuRunning -> "Start Shizuku to access Android/data & obb."
                                 accessStatus.shizukuPermission -> "Connected and permission granted."
-                                else -> "Service is running; app permission is needed."
+                                else -> "Service is running; grant permission to connect."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     StatusPill(
                         text = when {
                             !accessStatus.shizukuRunning -> "Stopped"
                             accessStatus.shizukuPermission -> "Connected"
-                            else -> "Permission needed"
+                            else -> "Needs allow"
                         },
                         color = if (accessStatus.shizukuPermission) Success else TextSecondary,
                     )
@@ -281,7 +315,7 @@ fun SettingsScreen(
                         }
                     }
                     SecondaryButton(
-                        text = if (checkingAccess) "Checking…" else "Refresh detection",
+                        text = if (checkingAccess) "Checking…" else "Refresh status",
                         modifier = Modifier.weight(1f),
                         enabled = !checkingAccess,
                         onClick = { refreshAccess(force = true) },
@@ -294,41 +328,19 @@ fun SettingsScreen(
             }
         }
 
-        item { SectionLabel("Appearance") }
+        item { SectionLabel("Extraction Safety & Defaults") }
         item {
-            GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenTheme)
-                        .padding(vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.Palette, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+            GlassCard(contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingIconBadge(Icons.Rounded.Shield, CronosCyan)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Theme & colours", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                        Text(
-                            "${AppPrefs.themeMode.label}${if (AppPrefs.amoled) " · AMOLED" else ""}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = CronosCyan,
-                        )
+                        Text("Always keep free", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Safety reserve never used during extraction.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-                }
-            }
-        }
-
-        item { SectionLabel("Space safety") }
-        item {
-            GlassCard(contentPadding = PaddingValues(18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text("Always keep free", style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
                     Text("${settings.keepFreeGb} GB", style = MaterialTheme.typography.titleMedium, color = CronosCyan, fontWeight = FontWeight.Bold)
                 }
-                Text("Extraction stops before the device runs out of space.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Spacer(Modifier.height(6.dp))
                 Slider(
                     value = settings.keepFreeGb.toFloat(),
                     onValueChange = { value ->
@@ -343,21 +355,17 @@ fun SettingsScreen(
                     Text("Reserve ${formatBytes(settings.keepFreeBytes)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     Text("50 GB", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 }
-            }
-        }
-
-        item { SectionLabel("Extraction defaults") }
-        item {
-            GlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) {
+                Spacer(Modifier.height(8.dp))
+                SettingDivider()
                 SettingSwitch(
                     title = "Keep archives by default",
-                    detail = "Keep the original archive after extraction.",
+                    detail = "Leave the original archive untouched after extracting.",
                     checked = settings.keepArchiveByDefault,
                     onCheckedChange = { viewModel.updateSettings(settings.copy(keepArchiveByDefault = it)) },
                 )
                 SettingSwitch(
                     title = "Verify before extracting",
-                    detail = "Check archive data before writing extracted files.",
+                    detail = "Validate checksums before writing extracted files.",
                     checked = settings.verifyFirstByDefault,
                     onCheckedChange = { viewModel.updateSettings(settings.copy(verifyFirstByDefault = it)) },
                     last = true,
@@ -367,20 +375,15 @@ fun SettingsScreen(
 
         item { SectionLabel("About") }
         item {
-            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
-                Text("Cronos Manager", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Cronos Manager is built by AizenEMU YT",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Version ${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
+            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cronos Manager", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text("Built by AizenEMU YT", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                    StatusPill("v${BuildConfig.VERSION_NAME}", CronosCyan)
+                }
                 Spacer(Modifier.height(14.dp))
                 PrimaryButton(
                     text = "Support on YouTube",
@@ -394,6 +397,30 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingIconBadge(icon: ImageVector, tint: Color) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun SettingDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 46.dp)
+            .height(0.6.dp)
+            .background(Color.White.copy(alpha = 0.07f)),
+    )
+}
+
+@Composable
 private fun SettingSwitch(
     title: String,
     detail: String,
@@ -403,17 +430,20 @@ private fun SettingSwitch(
     enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) { onCheckedChange(!checked) }.padding(vertical = 13.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
             Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
-    if (!last) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+    if (!last) Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.07f)))
 }
 
 private fun hasNotificationPermission(context: Context): Boolean {

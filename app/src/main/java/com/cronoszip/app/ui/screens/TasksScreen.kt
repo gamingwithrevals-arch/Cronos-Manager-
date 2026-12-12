@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.BatchExtractor
 import com.cronoszip.app.data.BatchStatus
 import com.cronoszip.app.data.FileTransfer
@@ -53,8 +52,8 @@ import com.cronoszip.app.data.HalfExtracted
 import com.cronoszip.app.data.HistoryEntry
 import com.cronoszip.app.data.InterruptedArchive
 import com.cronoszip.app.data.LiveTaskStore
+import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.GlassCard
-import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
@@ -70,10 +69,10 @@ import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.formatTime
+import com.cronoszip.app.util.prettyFormat
 import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.launch
 
-/** Live task center showing active extractions, batch queues, background transfers, half-extracted recovery & history. */
 @Composable
 fun TasksScreen(
     viewModel: CronosViewModel,
@@ -106,12 +105,18 @@ fun TasksScreen(
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
-            .padding(top = 8.dp, bottom = 116.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         ScreenHeader(
-            title = "Tasks",
-            subtitle = "Live transfers, extractions, recovery & history",
+            title = "Activity",
+            subtitle = "Live transfers, extractions & history",
+            trailing = {
+                StatusPill(
+                    text = if (hasAnyActive) "Running" else "Idle",
+                    color = if (hasAnyActive) CronosCyan else Success,
+                )
+            },
         )
 
         recoveryNotice?.let { notice ->
@@ -123,20 +128,27 @@ fun TasksScreen(
             )
         }
 
-        // Half-Extracted Recovery cards (shown only if an interrupted extraction journal is detected)
         if (interrupted.isNotEmpty() && !extraction.running) {
-            SectionLabel("Interrupted extractions", trailing = interrupted.size.toString())
+            SectionLabel("Recovery", trailing = interrupted.size.toString())
             interrupted.forEach { broken ->
                 val isBusy = recoveryBusy == broken.archivePath
                 GlassCard(modifier = Modifier.fillMaxWidth(), glow = Warning, contentPadding = PaddingValues(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Warning, modifier = Modifier.size(21.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(broken.archiveName, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("Interrupted · ${formatTime(broken.modified)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Warning.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Warning, modifier = Modifier.size(20.dp))
                         }
-                        StatusPill("Recovery", Warning)
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(broken.archiveName, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Paused · ${formatTime(broken.modified)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                        StatusPill("Resume", Warning)
                     }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -169,23 +181,23 @@ fun TasksScreen(
         }
 
         if (!hasAnyActive) {
-            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Success.copy(alpha = 0.14f)),
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Success.copy(alpha = 0.15f)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Success, modifier = Modifier.size(23.dp))
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Success, modifier = Modifier.size(22.dp))
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("No active tasks", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("All caught up", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Active extractions, batch queues, and background copy/move/delete jobs appear here live.",
+                            "Live extractions, batch queues, and file transfers show up here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -196,14 +208,23 @@ fun TasksScreen(
 
         if (hasExtraction) {
             val fraction = extraction.fraction.coerceIn(0f, 1f)
-            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosCyan.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Archive, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
                     Text(
                         text = if (extraction.paused) "Extraction paused" else "Extracting archive",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
                     StatusPill(
@@ -214,7 +235,7 @@ fun TasksScreen(
                 Spacer(Modifier.height(10.dp))
                 LinearProgressIndicator(
                     progress = { fraction },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
                     trackColor = Color.White.copy(alpha = 0.08f),
                 )
@@ -241,14 +262,23 @@ fun TasksScreen(
         if (hasBatch) {
             val doneCount = batch.items.count { it.status != BatchStatus.Waiting && it.status != BatchStatus.Working }
             val fraction = if (batch.items.isNotEmpty()) doneCount.toFloat() / batch.items.size.toFloat() else 0f
-            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Sync, contentDescription = null, tint = CronosBlue, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosBlue.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
                     Text(
                         text = if (batch.running) "Batch extraction" else "Batch finished",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
                     StatusPill(
@@ -259,7 +289,7 @@ fun TasksScreen(
                 Spacer(Modifier.height(10.dp))
                 LinearProgressIndicator(
                     progress = { fraction },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosBlue,
                     trackColor = Color.White.copy(alpha = 0.08f),
                 )
@@ -283,7 +313,7 @@ fun TasksScreen(
                     ) {
                         Text(item.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Spacer(Modifier.width(8.dp))
-                        Text(item.status.name, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                        Text(item.status.name, style = MaterialTheme.typography.labelSmall, color = statusColor, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -301,17 +331,25 @@ fun TasksScreen(
                 p.totalItems > 0 -> (p.doneItems.toFloat() / p.totalItems.toFloat()).coerceIn(0f, 1f)
                 else -> 0f
             }
-            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.DriveFileMove, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("${p.title} (${p.doneItems}/${p.totalItems})", style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosCyan.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.DriveFileMove, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
+                    Text("${p.title} (${p.doneItems}/${p.totalItems})", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     StatusPill("${(fraction * 100).toInt()}%", CronosCyan)
                 }
                 Spacer(Modifier.height(10.dp))
                 LinearProgressIndicator(
                     progress = { fraction },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
                     trackColor = Color.White.copy(alpha = 0.08f),
                 )
@@ -328,7 +366,7 @@ fun TasksScreen(
             }
         }
 
-        SectionLabel("Recent archives", trailing = history.size.toString())
+        SectionLabel("Recent Archives", trailing = history.size.toString())
         if (history.isEmpty()) {
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -338,9 +376,11 @@ fun TasksScreen(
                 }
             }
         } else {
-            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                 history.forEachIndexed { index, entry ->
-                    if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
+                    if (index > 0) {
+                        Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(0.6.dp).background(Color.White.copy(alpha = 0.07f)))
+                    }
                     TaskHistoryRow(entry = entry, onClick = { viewModel.checkArchive(entry.path) })
                 }
             }
@@ -354,19 +394,17 @@ fun TasksScreen(
     }
 
     if (confirmClear) {
-        Dialog(onDismissRequest = { confirmClear = false }) {
-            GlassModalCard(glow = Danger) {
-                Text("Clear recent archives?", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                Text("This clears the history list only. Your archive files are not modified.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton("Cancel", Modifier.weight(1f), onClick = { confirmClear = false })
-                    PrimaryButton("Clear", Modifier.weight(1f), onClick = {
-                        confirmClear = false
-                        viewModel.clearHistory()
-                    })
-                }
+        CronosBottomSheet(onDismissRequest = { confirmClear = false }, glow = Danger) {
+            Text("Clear recent archives?", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text("This clears the history list only. Your archive files are not modified.", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f), onClick = { confirmClear = false })
+                PrimaryButton("Clear", Modifier.weight(1f), onClick = {
+                    confirmClear = false
+                    viewModel.clearHistory()
+                })
             }
         }
     }
@@ -377,22 +415,39 @@ private fun TaskHistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 11.dp),
+            .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.History, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(CronosCyan.copy(alpha = 0.13f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.History, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+        }
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
-            Text(entry.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(entry.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${entry.status} · ${formatTime(entry.timestamp)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = entry.format.uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = if (entry.status.startsWith("Extracted")) Success else CronosCyan,
-        )
+        val badgeColor = if (entry.status.startsWith("Extracted")) Success else CronosCyan
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(badgeColor.copy(alpha = 0.14f))
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = prettyFormat(entry.format),
+                style = MaterialTheme.typography.labelSmall,
+                color = badgeColor,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
     }
 }

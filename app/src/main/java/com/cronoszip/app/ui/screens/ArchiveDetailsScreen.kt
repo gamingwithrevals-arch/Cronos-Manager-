@@ -48,8 +48,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.data.EntryData
+import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
@@ -322,36 +322,34 @@ fun ArchiveDetailsScreen(
     }
 
     if (confirmRestore) {
-        Dialog(onDismissRequest = { confirmRestore = false }) {
-            GlassCard(glow = Danger) {
-                Text(
-                    text = "Restore the archive?",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary,
+        CronosBottomSheet(onDismissRequest = { confirmRestore = false }, glow = Danger) {
+            Text(
+                text = "Restore the archive?",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Entries not extracted yet become a standard archive again. Files " +
+                    "already extracted stay in the destination folder.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton(
+                    text = "Cancel",
+                    modifier = Modifier.weight(1f),
+                    onClick = { confirmRestore = false },
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Entries not extracted yet become a standard archive again. Files " +
-                        "already extracted stay in the destination folder.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
+                PrimaryButton(
+                    text = "Restore",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        confirmRestore = false
+                        viewModel.restoreArchive()
+                    },
                 )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Cancel",
-                        modifier = Modifier.weight(1f),
-                        onClick = { confirmRestore = false },
-                    )
-                    PrimaryButton(
-                        text = "Restore",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            confirmRestore = false
-                            viewModel.restoreArchive()
-                        },
-                    )
-                }
             }
         }
     }

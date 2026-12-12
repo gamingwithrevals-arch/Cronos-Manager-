@@ -64,8 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -84,7 +82,7 @@ import com.cronoszip.app.data.hasUsageStatsPermission
 import com.cronoszip.app.data.quickAnalyzeStorage
 import com.cronoszip.app.data.readDeviceStorageSpace
 import com.cronoszip.app.ui.components.GlassChip
-import com.cronoszip.app.ui.components.GlassModalCard
+import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.theme.CronosBlue
@@ -186,8 +184,7 @@ fun BatchRenameDialog(
     }
     val collisions = preview.count { it.collision }
 
-    Dialog(onDismissRequest = { if (!busy) onDismiss() }) {
-        GlassModalCard(glow = CronosCyan) {
+    CronosBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, glow = CronosCyan) {
             Text("Batch rename", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Text("${files.size} selected items", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Spacer(Modifier.height(10.dp))
@@ -310,7 +307,6 @@ fun BatchRenameDialog(
                     }
                 }
             }
-        }
     }
 }
 private fun categoryAccent(key: String): Color = when (key) {
@@ -502,14 +498,10 @@ fun StorageAnalyzerDialog(
     val displayFree = report?.freeDeviceBytes?.takeIf { displayTotal > 0L } ?: space.free
     val displayFraction = if (displayTotal <= 0L) 0f else (displayUsed.toDouble() / displayTotal.toDouble()).toFloat().coerceIn(0f, 1f)
 
-    Dialog(
+    CronosBottomSheet(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        glow = CronosCyan,
     ) {
-        GlassModalCard(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            glow = CronosCyan,
-        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -851,7 +843,6 @@ fun StorageAnalyzerDialog(
 
             Spacer(Modifier.height(14.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
-        }
     }
 }
 
