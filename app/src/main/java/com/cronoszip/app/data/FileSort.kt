@@ -1,13 +1,5 @@
 package com.cronoszip.app.data
 
-/**
- * The single sorter used by every file list.
- *
- * - Folders always come first, in ascending and descending order alike.
- * - Descending reverses only the chosen key, never the folder-first rule.
- * - Names compare case-insensitively in natural order, so "File 2" comes before "File 10".
- * - Every comparison ends with a name tie-breaker, so equal sizes or dates never shuffle randomly.
- */
 object FileSort {
 
     fun sort(items: List<FileItem>, mode: SortMode, descending: Boolean): List<FileItem> {
@@ -20,16 +12,17 @@ object FileSort {
         return folders + files
     }
 
-    private fun orderFor(mode: SortMode, folder: Boolean, descending: Boolean): Comparator<FileItem> {
-        val base: Comparator<FileItem> = when {
-            mode == SortMode.Name -> byName
-            mode == SortMode.Date -> byDate.then(byName)
-            folder -> byName
-            mode == SortMode.Size -> bySize.then(byName)
-            else -> byType.then(byName)
+    private fun orderFor(mode: SortMode, folder: Boolean, descending: Boolean): Comparator<FileItem> =
+        when (mode) {
+            SortMode.Name -> if (descending) byName.reversed() else byName
+            SortMode.Date -> (if (descending) byDate.reversed() else byDate).then(byName)
+            SortMode.Size -> (if (descending) bySize.reversed() else bySize).then(byName)
+            SortMode.Type -> if (folder) {
+                if (descending) byName.reversed() else byName
+            } else {
+                (if (descending) byType.reversed() else byType).then(byName)
+            }
         }
-        return if (descending) base.reversed() else base
-    }
 
     private val byName = Comparator<FileItem> { a, b -> naturalCompare(a.name, b.name) }
 
@@ -43,10 +36,6 @@ object FileSort {
 
     private fun extensionOf(name: String): String = name.substringAfterLast('.', "").lowercase()
 
-    /**
-     * Case-insensitive natural order. Runs of digits compare as numbers, so "File 2" comes
-     * before "File 10". Leading zeros are ignored when comparing numbers.
-     */
     fun naturalCompare(first: String, second: String): Int {
         val x = first.lowercase()
         val y = second.lowercase()
