@@ -1,6 +1,7 @@
 package com.cronoszip.app.ui.screens
 
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
@@ -91,6 +92,8 @@ import com.cronoszip.app.data.AppPrefs
 import com.cronoszip.app.data.FileItem
 import com.cronoszip.app.data.FileScan
 import com.cronoszip.app.data.FileSort
+import com.cronoszip.app.data.SafStorage
+import com.cronoszip.app.data.SafTree
 import com.cronoszip.app.data.SortMode
 import com.cronoszip.app.ui.components.BackCircle
 import com.cronoszip.app.ui.components.GlassCard
@@ -252,7 +255,22 @@ fun DashboardScreen(
                     onOpenBrowse(null, folder)
                 },
                 onOpenFile = { item ->
-                    if (isArchive(item.name)) {
+                    if (SafStorage.isSaf(item.path)) {
+                        val uri = Uri.parse(item.path)
+                        val parent = SafTree.parentDocumentUri(uri)?.toString()
+                            ?: SafTree.treeUriOf(uri)?.let { SafTree.rootDocumentUri(it).toString() }
+                            ?: rootPath
+                        if (isArchive(item.name)) {
+                            showSearch = false
+                            onOpenBrowse(null, parent)
+                        } else {
+                            runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
+                                .onFailure {
+                                    showSearch = false
+                                    onOpenBrowse(null, parent)
+                                }
+                        }
+                    } else if (isArchive(item.name)) {
                         showSearch = false
                         onOpenBrowse(null, File(item.path).parent ?: rootPath)
                     } else {
@@ -272,9 +290,18 @@ fun DashboardScreen(
                     showStorageAnalyzer = false
                     onOpenBrowse(null, folder)
                 },
+                onOpenCategory = { cat ->
+                    showStorageAnalyzer = false
+                    onOpenBrowse(cat, null)
+                },
+                onOpenApps = {
+                    showStorageAnalyzer = false
+                    onOpenBackupApps()
+                },
                 onDeleteFiles = { targets ->
                     dashboardScope.launch(Dispatchers.IO) {
                         targets.forEach { target -> runCatching { File(target).deleteRecursively() } }
+                        withContext(Dispatchers.Main) { refreshTick += 1 }
                     }
                 },
                 onDismiss = { showStorageAnalyzer = false },
@@ -290,6 +317,7 @@ private fun DashboardSearchOverlay(
     onOpenFolder: (String) -> Unit,
     onOpenFile: (FileItem) -> Unit,
 ) {
+    val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     var query by remember { mutableStateOf("") }
@@ -313,7 +341,10 @@ private fun DashboardSearchOverlay(
         }
         delay(180)
         searching = true
-        FileScan.find(File(rootPath)) { f -> f.name.contains(typed, ignoreCase = true) }
+        FileScan.findEverywhere(
+            context = context,
+            localRoots = listOf(File(rootPath)),
+        ) { name -> name.contains(typed, ignoreCase = true) }
             .collect { found ->
                 results = withContext(Dispatchers.Default) {
                     FileSort.sort(found, SortMode.Name, descending = false)
@@ -357,7 +388,7 @@ private fun DashboardSearchOverlay(
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
                             if (query.isEmpty()) {
-                                Text("Search files & folders…", color = TextSecondary, fontSize = 14.sp, maxLines = 1)
+                                Text("Search internal, external & app storage…", color = TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             inner()
                         }
@@ -385,7 +416,7 @@ private fun DashboardSearchOverlay(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan.copy(alpha = 0.6f), modifier = Modifier.size(34.dp))
                         Spacer(Modifier.height(8.dp))
-                        Text("Type a file or folder name", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Text("Search internal, SD/USB & mounted app storage", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
                 }
                 searching && results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -403,6 +434,17 @@ private fun DashboardSearchOverlay(
                     )
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(results, key = { it.path }) { item ->
+                            val locationLabel = remember(item.path) { FileScan.searchSubtitle(context, item) }
+                            val parentTarget = remember(item.path) {
+                                if (SafStorage.isSaf(item.path)) {
+                                    val uri = Uri.parse(item.path)
+                                    SafTree.parentDocumentUri(uri)?.toString()
+                                        ?: SafTree.treeUriOf(uri)?.let { SafTree.rootDocumentUri(it).toString() }
+                                        ?: rootPath
+                                } else {
+                                    File(item.path).parent ?: rootPath
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -426,7 +468,7 @@ private fun DashboardSearchOverlay(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (item.directory) File(item.path).parent.orEmpty() else "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}",
+                                        text = if (item.directory) locationLabel else "${formatBytes(item.size)} · $locationLabel",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary,
                                         maxLines = 1,
@@ -435,7 +477,7 @@ private fun DashboardSearchOverlay(
                                 }
                                 if (!item.directory) {
                                     IconButton(
-                                        onClick = { onOpenFolder(File(item.path).parent ?: rootPath) },
+                                        onClick = { onOpenFolder(parentTarget) },
                                         modifier = Modifier.size(30.dp),
                                     ) {
                                         Icon(Icons.Rounded.Folder, contentDescription = "Open folder", tint = TextSecondary, modifier = Modifier.size(16.dp))
@@ -656,7 +698,6 @@ private fun dashStorageRoot(): File = Environment.getExternalStorageDirectory()
 private fun dashHasAllFilesAccess(): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
-/** Auto-detects mounted SD cards and external USB drives (returns empty when none are connected). */
 private fun detectExternalDrives(context: Context): List<ExternalDrive> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return emptyList()
     val sm = context.getSystemService(StorageManager::class.java) ?: return emptyList()
