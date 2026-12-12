@@ -109,6 +109,7 @@ fun prettyFormat(format: String): String = when (format.lowercase()) {
     "tar" -> "TAR"
     "tar.gz", "tgz" -> "TAR.GZ"
     "rar" -> "RAR"
+    "pkg" -> "PKG"
     else -> format.uppercase(Locale.US)
 }
 
@@ -116,7 +117,7 @@ fun isArchive(name: String): Boolean {
     val lower = name.lowercase(Locale.US)
     if (lower.endsWith(".zip") || lower.endsWith(".7z") || lower.endsWith(".tar") ||
         lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".rar") ||
-        lower.endsWith(".exe")
+        lower.endsWith(".pkg") || lower.endsWith(".exe")
     ) {
         return true
     }
