@@ -1,7 +1,6 @@
 package com.cronoszip.app.ui.screens
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -537,20 +536,12 @@ private fun performTransfer(
     }
 }
 
-private fun Context.findActivity(): Activity? {
-    var current: Context? = this
-    while (current is android.content.ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return null
-}
-
 private fun Modifier.glassSurface(radius: Dp = 20.dp): Modifier = liquidGlass(radius)
 @Composable
 fun FileManagerScreen(
     viewModel: CronosViewModel,
     onOpenArchive: (String) -> Unit,
+    onBackToHome: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -585,7 +576,7 @@ fun FileManagerScreen(
     var refresh by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<PendingTransfer?>(null) }
-    var exitArmed by remember { mutableStateOf(false) }
+    var openedFromCategory by remember { mutableStateOf(false) }
     var showBrowserMenu by remember { mutableStateOf(false) }
     var showBatch by remember { mutableStateOf(false) }
     var showBatchRename by remember { mutableStateOf(false) }
@@ -634,11 +625,13 @@ fun FileManagerScreen(
     val optsB = ListOptions(showHiddenGlobal || SafStorage.isSaf(paneB.path), sortMode, descending)
 
     fun navigate(pane: PaneState, target: String) {
+        openedFromCategory = false
         pane.openFolder(target)
         sel.selected.clear()
     }
 
     fun jumpToPath(target: String) {
+        openedFromCategory = false
         activePane.history.clear()
         activePane.category = null
         activePane.path = target
@@ -652,7 +645,8 @@ fun FileManagerScreen(
         if (pane.goUp()) sel.selected.clear()
     }
 
-    fun jump(category: Category?) {
+    fun jump(category: Category?, fromShortcut: Boolean = false) {
+        openedFromCategory = fromShortcut && category != null
         activePane.history.clear()
         activePane.category = category
         activePane.path = root
@@ -793,11 +787,12 @@ fun FileManagerScreen(
         val request = browseRequest ?: return@LaunchedEffect
         BrowseRequests.pending = null
         activeIndex = 0
+        openedFromCategory = false
         activePane.history.clear()
         activePane.category = null
         activePane.path = request.folder ?: root
         request.category?.let { name ->
-            Category.entries.firstOrNull { it.name == name }?.let { jump(it) }
+            Category.entries.firstOrNull { it.name == name }?.let { jump(it, fromShortcut = true) }
         }
         if (request.focusSearch) {
             searchOpen = true
@@ -825,6 +820,7 @@ fun FileManagerScreen(
     }
 
     fun openMount(uri: Uri) {
+        openedFromCategory = false
         activePane.history.clear()
         activePane.category = null
         activePane.path = SafTree.rootDocumentUri(uri).toString()
@@ -1023,14 +1019,6 @@ fun FileManagerScreen(
         }
     }
 
-    LaunchedEffect(exitArmed) {
-        if (exitArmed) {
-            delay(2000)
-            exitArmed = false
-            message = null
-        }
-    }
-
     BackHandler(enabled = true) {
         when {
             sel.selecting -> {
@@ -1045,13 +1033,18 @@ fun FileManagerScreen(
                 query = ""
                 searchOpen = false
             }
-            activePane.category != null -> activePane.category = null
-            upTarget != null -> up(activePane)
-            exitArmed -> context.findActivity()?.finish()
-            else -> {
-                exitArmed = true
-                message = "Press back again to exit."
+            activePane.category != null -> {
+                if (openedFromCategory) {
+                    openedFromCategory = false
+                    activePane.category = null
+                    onBackToHome()
+                } else {
+                    activePane.category = null
+                }
             }
+            upTarget != null -> up(activePane)
+            activeMount != null || activePane.path != root -> jump(null)
+            else -> onBackToHome()
         }
     }
 
