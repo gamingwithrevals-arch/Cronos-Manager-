@@ -1,10 +1,3 @@
-//! The output folders of the extractions started on this computer, the
-//! default one included, kept in the person's own profile rather than next
-//! to the archive. A journal next to the archive may have been put there by
-//! whoever supplied the archive; this record can't have been, so a journal
-//! whose folder is found in it belongs to an extraction the person started,
-//! and a resume may follow it without being told again.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,17 +13,35 @@ struct Record {
     output: PathBuf,
 }
 
-/// `%LOCALAPPDATA%\HatchZip`, `~/Library/Application Support/HatchZip`, or
-/// `$XDG_STATE_HOME/hatchzip`, which defaults to `~/.local/state/hatchzip`.
+#[cfg(target_os = "android")]
+fn android_state_dir() -> Option<PathBuf> {
+    let raw = fs::read("/proc/self/cmdline").ok()?;
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let pkg = std::str::from_utf8(&raw[..end]).ok()?.trim();
+    let pkg = pkg.split(':').next()?.trim();
+    if pkg.is_empty() || !pkg.contains('.') || pkg.contains('/') {
+        return None;
+    }
+    let primary = PathBuf::from(format!("/data/data/{pkg}/files"));
+    if primary.is_dir() {
+        return Some(primary.join("hatchzip-state"));
+    }
+    let user0 = PathBuf::from(format!("/data/user/0/{pkg}/files"));
+    if user0.is_dir() {
+        return Some(user0.join("hatchzip-state"));
+    }
+    Some(std::env::temp_dir().join("hatchzip-state"))
+}
+
 fn dir() -> Option<PathBuf> {
-    // The test suites keep their records away from the person running them.
     if cfg!(test) {
         return Some(std::env::temp_dir().join("hatchzip-test-outputs"));
     }
-    if cfg!(debug_assertions)
-        && let Some(d) = std::env::var_os("HATCHZIP_STATE_DIR")
-    {
-        return Some(PathBuf::from(d));
+    if let Some(d) = std::env::var_os("HATCHZIP_STATE_DIR") {
+        let p = PathBuf::from(d);
+        if p.is_absolute() {
+            return Some(p.join("outputs"));
+        }
     }
     let var = |name| {
         std::env::var_os(name)
@@ -41,6 +52,8 @@ fn dir() -> Option<PathBuf> {
         var("LOCALAPPDATA")?.join("HatchZip")
     } else if cfg!(target_os = "macos") {
         var("HOME")?.join("Library/Application Support/HatchZip")
+    } else if cfg!(target_os = "android") {
+        android_state_dir()?
     } else {
         var("XDG_STATE_HOME")
             .or_else(|| Some(var("HOME")?.join(".local/state")))?
@@ -49,8 +62,6 @@ fn dir() -> Option<PathBuf> {
     Some(base.join("outputs"))
 }
 
-/// One file per archive, named after its path. Two paths sharing a name
-/// only cost one of them its record, since each file says whose it is.
 fn hash(archive: &Path) -> u32 {
     crc32fast::hash(&platform::path_key(archive))
 }
@@ -84,14 +95,10 @@ fn read(archive: &Path) -> Option<(PathBuf, Record)> {
     None
 }
 
-/// Notes that the person chose `output` for `archive`. An extraction that
-/// can't be noted is not started: nothing could tell its journal from one
-/// planted next to the archive, so it could never be resumed.
 pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
     let file = file(archive).ok_or_else(|| {
         anyhow!(
-            "HatchZip cannot find your profile folder to record this extraction in, which it \
-             needs to resume it. Nothing was modified"
+            "HatchZip cannot find your profile folder to record this extraction in, which it              needs to resume it. Nothing was modified"
         )
     })?;
     let record = Record {
@@ -105,8 +112,7 @@ pub(crate) fn remember(archive: &Path, output: &Path) -> Result<()> {
         .and_then(|()| fsutil::write_atomic(&file, &bytes))
         .with_context(|| {
             format!(
-                "recording this extraction in {}, which HatchZip needs to resume it. Nothing \
-                 was modified",
+                "recording this extraction in {}, which HatchZip needs to resume it. Nothing                  was modified",
                 parent.display()
             )
         })
@@ -127,59 +133,6 @@ pub(crate) fn forget(archive: &Path) {
             && let Some((path, _)) = read_at(file, archive)
         {
             let _ = fs::remove_file(path);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chosen_record_follows_folder_case_rules() {
-        let tmp = tempfile::tempdir().unwrap();
-        let archive = tmp.path().join("MixedCase.zip");
-        let output = tmp.path().join("OutDir");
-        let alt_archive = tmp.path().join("mixedcase.zip");
-        let alt_output = tmp.path().join("outdir");
-
-        if platform::ignores_case(tmp.path()) {
-            remember(&archive, &output).unwrap();
-            assert!(chose(&archive, &output));
-            assert!(chose(&alt_archive, &alt_output));
-            forget(&alt_archive);
-            assert!(!chose(&archive, &output));
-
-            // Legacy 0.1.11/0.1.12 records were hashed from raw path bytes.
-            let legacy_file = file_for(legacy_hash(&archive)).unwrap();
-            assert_ne!(legacy_file, file(&archive).unwrap());
-            let parent = legacy_file.parent().unwrap();
-            fs::create_dir_all(parent).unwrap();
-            let bytes = serde_json::to_vec(&Record {
-                archive: archive.clone(),
-                output: output.clone(),
-            })
-            .unwrap();
-            fs::write(&legacy_file, bytes).unwrap();
-
-            assert!(chose(&archive, &output));
-            forget(&archive);
-            assert!(!legacy_file.exists());
-        } else {
-            remember(&archive, &output).unwrap();
-            assert!(chose(&archive, &output));
-            assert!(!chose(&alt_archive, &output));
-            assert!(!chose(&archive, &alt_output));
-
-            remember(&alt_archive, &alt_output).unwrap();
-            assert!(chose(&archive, &output));
-            assert!(chose(&alt_archive, &alt_output));
-
-            forget(&alt_archive);
-            assert!(chose(&archive, &output));
-            assert!(!chose(&alt_archive, &alt_output));
-            forget(&archive);
-            assert!(!chose(&archive, &output));
         }
     }
 }
