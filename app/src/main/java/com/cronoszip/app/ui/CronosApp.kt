@@ -78,6 +78,7 @@ import com.cronoszip.app.service.etaText
 import com.cronoszip.app.ui.background.LiquidBackground
 import com.cronoszip.app.ui.components.BottomNav
 import com.cronoszip.app.ui.components.CheckingOverlay
+import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.MainTab
 import com.cronoszip.app.ui.components.PlanBar
@@ -284,6 +285,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
                         onOpenBackupApps = { nav.navigate(Routes.Apps) { launchSingleTop = true } },
                         onOpenLan = { nav.navigate(Routes.Lan) { launchSingleTop = true } },
+                        onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
                     )
                 }
                 composable(Routes.Files) {
@@ -401,8 +403,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     }
 
     if (passwordDialog) {
-        Dialog(onDismissRequest = { passwordDialog = false; viewModel.cancelPassword() }) {
-            GlassModalCard(glow = CronosBlue) {
+        CronosBottomSheet(onDismissRequest = { passwordDialog = false; viewModel.cancelPassword() }, glow = CronosBlue) {
                 Text("Archive password", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -433,13 +434,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         viewModel.retryPassword(attempt)
                     }
                 }
-            }
         }
     }
 
     noSpaceCheck?.let { check ->
-        Dialog(onDismissRequest = { noSpaceCheck = null }) {
-            GlassModalCard(glow = Danger) {
+        CronosBottomSheet(onDismissRequest = { noSpaceCheck = null }, glow = Danger) {
                 Text("Not enough room", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -479,7 +478,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         nav.navigate(Routes.browser(BrowserMode.Archive))
                     }
                 }
-            }
         }
     }
 }
