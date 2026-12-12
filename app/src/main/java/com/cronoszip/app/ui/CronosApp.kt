@@ -10,13 +10,16 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,6 +84,15 @@ import com.cronoszip.app.ui.components.CheckingOverlay
 import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.MainTab
+import com.cronoszip.app.ui.components.MotionPrefs
+import com.cronoszip.app.ui.components.cronosOverlayEnter
+import com.cronoszip.app.ui.components.cronosOverlayExit
+import com.cronoszip.app.ui.components.cronosPopEnter
+import com.cronoszip.app.ui.components.cronosPopExit
+import com.cronoszip.app.ui.components.cronosPushEnter
+import com.cronoszip.app.ui.components.cronosPushExit
+import com.cronoszip.app.ui.components.cronosTabEnter
+import com.cronoszip.app.ui.components.cronosTabExit
 import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
@@ -145,6 +157,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
     val animateNav = viewModel.settings.animations
+    LaunchedEffect(animateNav) { MotionPrefs.enabled = animateNav }
 
     var wasRunning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -256,20 +269,24 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 startDestination = Routes.Home,
                 modifier = Modifier.weight(1f),
                 enterTransition = {
-                    if (animateNav) fadeIn(tween(160)) + slideInHorizontally(tween(200)) { it / 16 }
-                    else EnterTransition.None
+                    if (!animateNav) EnterTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabEnter()
+                    else cronosPushEnter()
                 },
                 exitTransition = {
-                    if (animateNav) fadeOut(tween(130)) + slideOutHorizontally(tween(160)) { -it / 24 }
-                    else ExitTransition.None
+                    if (!animateNav) ExitTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabExit()
+                    else cronosPushExit()
                 },
                 popEnterTransition = {
-                    if (animateNav) fadeIn(tween(160)) + slideInHorizontally(tween(200)) { -it / 16 }
-                    else EnterTransition.None
+                    if (!animateNav) EnterTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabEnter()
+                    else cronosPopEnter()
                 },
                 popExitTransition = {
-                    if (animateNav) fadeOut(tween(130)) + slideOutHorizontally(tween(160)) { it / 16 }
-                    else ExitTransition.None
+                    if (!animateNav) ExitTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabExit()
+                    else cronosPopExit()
                 },
             ) {
                 composable(Routes.Home) {
@@ -345,9 +362,15 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
                 composable(Routes.Apps) { InstalledAppsScreen { nav.popBackStack() } }
             }
-            if (currentTab != null) {
+            var lastTab by remember { mutableStateOf(MainTab.Home) }
+            if (currentTab != null) lastTab = currentTab
+            AnimatedVisibility(
+                visible = currentTab != null,
+                enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } + expandVertically(tween(200)) else EnterTransition.None,
+                exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } + shrinkVertically(tween(180)) else ExitTransition.None,
+            ) {
                 BottomNav(
-                    selected = currentTab,
+                    selected = currentTab ?: lastTab,
                     onSelect = { navigateTab(nav, it) },
                     hasActiveTasks = hasActiveTasks,
                 )
@@ -362,7 +385,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 .safeDrawingPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom),
         )
-        if (viewModel.isChecking) CheckingOverlay()
+        AnimatedVisibility(
+            visible = viewModel.isChecking,
+            enter = cronosOverlayEnter(),
+            exit = cronosOverlayExit(),
+        ) {
+            CheckingOverlay()
+        }
     }
 
     if (xapkState.active || xapkState.done || xapkState.error != null) {
@@ -510,3 +539,6 @@ private fun navigateTab(nav: NavHostController, tab: MainTab) {
         launchSingleTop = true
     }
 }
+
+private fun isMainTabRoute(route: String?): Boolean =
+    route == Routes.Home || route == Routes.Files || route == Routes.Tasks || route == Routes.Settings
