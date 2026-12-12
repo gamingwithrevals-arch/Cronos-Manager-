@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -1069,28 +1068,19 @@ fun FileManagerScreen(
         }
     }
 
-    val androidDataPath = "$root/Android/data"
-    val androidObbPath = "$root/Android/obb"
-    val isAndroidData = activePane.category == null &&
-        (activePane.path == androidDataPath || activePane.path.startsWith("$androidDataPath/"))
-    val isAndroidObb = activePane.category == null &&
-        (activePane.path == androidObbPath || activePane.path.startsWith("$androidObbPath/"))
     val isSystemRootPath = activePane.category == null && activeMount == null &&
         !SafStorage.isSaf(activePane.path) && !insideRoot(activePane.path)
     val internalSelected = activePane.category == null && activeMount == null &&
-        !SafStorage.isSaf(activePane.path) && insideRoot(activePane.path) && !isAndroidData && !isAndroidObb
-
-    val locationChips = buildList {
-        add(FilesChipSpec("Internal root", internalSelected) { jump(null) })
+        !SafStorage.isSaf(activePane.path) && insideRoot(activePane.path)
+    val showRootChip = accessStatus.rootActive || accessStatus.shizukuPermission
+    val unifiedLocationChips = buildList {
+        add(FilesChipSpec("Internal", internalSelected) { jump(null) })
+        if (showRootChip) {
+            add(FilesChipSpec("Root", isSystemRootPath) { jumpToPath("/") })
+        }
         activePane.category?.let { activeCat -> add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) }) }
         mounts.forEach { uri -> add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }) }
     }
-    val showRootChip = accessStatus.rootActive || accessStatus.shizukuPermission
-    val elevatedChips = listOf(
-        FilesChipSpec("Root", isSystemRootPath) { jumpToPath("/") },
-        FilesChipSpec("Android/data", isAndroidData) { jumpToPath(androidDataPath) },
-        FilesChipSpec("Android/obb", isAndroidObb) { jumpToPath(androidObbPath) },
-    )
 
     val upA = if (paneA.category == null) upTargetOf(paneA) else null
     val upB = if (paneB.category == null) upTargetOf(paneB) else null
@@ -1101,7 +1091,6 @@ fun FileManagerScreen(
     val configuration = LocalConfiguration.current
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
 
-    val unifiedLocationChips = if (showRootChip) locationChips + elevatedChips else locationChips
 
     val header: @Composable ColumnScope.() -> Unit = {
         TopBar(
@@ -1871,8 +1860,7 @@ private fun PaneView(
                     color = TextSecondary,
                 )
                 Spacer(Modifier.height(12.dp))
-                val sheetScrollMax = (LocalConfiguration.current.screenHeightDp * 0.52f).dp
-                Column(modifier = Modifier.heightIn(max = sheetScrollMax).verticalScroll(rememberScrollState())) {
+                Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     if (isBundle && !SafStorage.isSaf(item.path)) {
                         ActionSheetRow(Icons.Rounded.Apps, "Install app bundle (XAPK / APKS)", Success) {
                             actionItem = null
@@ -2734,7 +2722,7 @@ private fun BatchDialog(batch: BatchState, onStop: () -> Unit, onHide: () -> Uni
                 color = TextSecondary,
             )
             Spacer(Modifier.height(12.dp))
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 batch.items.forEach { item ->
                     BatchRow(item)
                     Spacer(Modifier.height(6.dp))
@@ -2804,8 +2792,7 @@ private fun InfoDialog(
             Spacer(Modifier.height(8.dp))
             Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
-            val infoScrollMax = (LocalConfiguration.current.screenHeightDp * 0.48f).dp
-            Column(Modifier.heightIn(max = infoScrollMax).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 InfoRow("Type", typeText)
                 InfoRow("Size", sizeText)
                 if (d != null && d.isDirectory) InfoRow("Items inside", "${d.items} (direct)")

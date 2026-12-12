@@ -189,7 +189,7 @@ fun BatchRenameDialog(
             Text("${files.size} selected items", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Spacer(Modifier.height(10.dp))
 
-            Column(modifier = Modifier.heightIn(max = 390.dp).verticalScroll(rememberScrollState())) {
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = prefix,
@@ -590,7 +590,7 @@ fun StorageAnalyzerDialog(
             Spacer(Modifier.height(10.dp))
 
             val data = report
-            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 340.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 160.dp, max = 360.dp)) {
                 when {
                     data == null -> Column(
                         modifier = Modifier.fillMaxWidth().height(180.dp),

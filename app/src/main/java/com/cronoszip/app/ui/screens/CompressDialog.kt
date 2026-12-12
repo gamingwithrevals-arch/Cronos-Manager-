@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -82,7 +81,7 @@ fun CompressDialog(
     }
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
-        Column(modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+        Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             Text(
                 text = "Create archive",
                 style = MaterialTheme.typography.titleLarge,

@@ -269,9 +269,18 @@ fun DashboardScreen(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    quickMediaRow.forEach { item ->
+                    quickMediaRow.take(3).forEach { item ->
+                        MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    quickMediaRow.drop(3).forEach { item ->
                         MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
                     }
                 }
@@ -465,39 +474,48 @@ private fun BentoPrimaryCard(
 ) {
     GlassCard(
         modifier = modifier.bounceClick(pressedScale = 0.96f, onClick = spec.onClick),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         glow = spec.color,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(spec.color.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(19.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
             }
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = spec.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = spec.subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Spacer(Modifier.weight(1f))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = TextSecondary.copy(alpha = 0.55f),
+                modifier = Modifier.size(18.dp),
+            )
         }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = spec.title,
+            style = MaterialTheme.typography.titleSmall,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = spec.subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -507,27 +525,27 @@ private fun MiniCategoryTile(
     modifier: Modifier,
 ) {
     GlassCard(
-        modifier = modifier.bounceClick(pressedScale = 0.94f, onClick = spec.onClick),
-        shape = RoundedCornerShape(17.dp),
+        modifier = modifier.bounceClick(pressedScale = 0.95f, onClick = spec.onClick),
+        shape = RoundedCornerShape(20.dp),
         glow = spec.color,
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 11.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(spec.color.copy(alpha = 0.16f)),
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(spec.color.copy(alpha = 0.17f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(17.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(23.dp))
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(9.dp))
             Text(
                 text = spec.title,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = TextPrimary,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
