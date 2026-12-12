@@ -12,7 +12,7 @@ use hatchzip_core::archive::{self, Item, Kind};
 use hatchzip_core::engine::{self, Outcome, Progress, Run};
 use hatchzip_core::replace;
 use hatchzip_core::restore;
-use hatchzip_core::session::{self, State};
+use hatchzip_core::session::{self, Output, State};
 use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::sys::jstring;
 use jni::{JNIEnv, JavaVM};
@@ -81,6 +81,13 @@ fn default_replace() -> String {
     "none".into()
 }
 
+fn to_output(path: Option<&str>) -> Output {
+    match path.filter(|v| !v.is_empty()) {
+        Some(p) => Output::Named(PathBuf::from(p)),
+        None => Output::Default,
+    }
+}
+
 struct EngineError {
     code: &'static str,
     message: String,
@@ -113,7 +120,7 @@ impl From<anyhow::Error> for EngineError {
 }
 
 fn classify(error: &anyhow::Error) -> (&'static str, String) {
-    let (mut wrong, mut needed, mut damaged) = (false, false, false);
+    let (mut wrong, mut needed, mut damaged, mut unsupported) = (false, false, false, false);
     let (mut full, mut busy) = (false, false);
     for cause in error.chain() {
         if cause.downcast_ref::<archive::WrongPassword>().is_some() {
@@ -122,6 +129,8 @@ fn classify(error: &anyhow::Error) -> (&'static str, String) {
             needed = true;
         } else if cause.downcast_ref::<archive::Damaged>().is_some() {
             damaged = true;
+        } else if cause.downcast_ref::<archive::Unsupported>().is_some() {
+            unsupported = true;
         } else if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             if io.raw_os_error() == Some(28) || io.kind() == ErrorKind::StorageFull {
                 full = true;
@@ -144,6 +153,8 @@ fn classify(error: &anyhow::Error) -> (&'static str, String) {
         )
     } else if damaged {
         ("DAMAGED", message)
+    } else if unsupported {
+        ("UNSUPPORTED", message)
     } else if full || message.to_ascii_lowercase().contains("not enough disk space") {
         ("NO_SPACE", message)
     } else if busy {
@@ -161,7 +172,6 @@ struct Emitter {
     callback: GlobalRef,
     started: Instant,
     last_progress: AtomicU64,
-    last_file: AtomicU64,
 }
 
 impl Emitter {
@@ -171,7 +181,6 @@ impl Emitter {
             callback,
             started: Instant::now(),
             last_progress: AtomicU64::new(0),
-            last_file: AtomicU64::new(0),
         }
     }
 
@@ -192,13 +201,14 @@ impl Emitter {
         let _ = env.delete_local_ref(payload);
     }
 
-    fn emit_throttled(&self, slot: &AtomicU64, make_event: impl FnOnce() -> Value) {
+    fn emit_throttled(&self, make_event: impl FnOnce() -> Value) {
         let now = self.started.elapsed().as_millis() as u64 + THROTTLE_MS;
-        let previous = slot.load(Ordering::Relaxed);
+        let previous = self.last_progress.load(Ordering::Relaxed);
         if now.saturating_sub(previous) < THROTTLE_MS {
             return;
         }
-        if slot
+        if self
+            .last_progress
             .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
         {
@@ -215,16 +225,8 @@ impl Emitter {
         self.emit(json!({ "type": "log", "message": message }));
     }
 
-    fn file(&self, path: &Path) {
-        self.emit_throttled(&self.last_file, || {
-            json!({ "type": "file", "current": path_string(path) })
-        });
-    }
-
     fn progress(&self, done: u64, total: u64) {
-        self.emit_throttled(&self.last_progress, || {
-            json!({ "type": "progress", "done": done, "total": total })
-        });
+        self.emit_throttled(|| json!({ "type": "progress", "done": done, "total": total }));
     }
 
     fn progress_now(&self, done: u64, total: u64) {
@@ -232,7 +234,7 @@ impl Emitter {
     }
 
     fn verify_progress(&self, done: u64, total: u64) {
-        self.emit_throttled(&self.last_progress, || {
+        self.emit_throttled(|| {
             json!({
                 "type": "progress", "phase": "verifying", "done": done, "total": total
             })
@@ -367,13 +369,9 @@ fn check_inner(cfg: CheckConfig) -> Result<Value> {
     let archive = PathBuf::from(&cfg.archive);
     let (primary, paths) = session::locate(&archive)?;
     let reads = Arc::new(Reads::default());
-    let output = cfg
-        .output
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let output = to_output(cfg.output.as_deref());
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
-    let state = session::open(&primary, &paths, output, false, password, &reads)?;
+    let state = session::open(&primary, &paths, output, None, false, password, &reads)?;
 
     if let State::Orphan(journal) = &state {
         return Ok(json!({
@@ -451,11 +449,11 @@ fn check_inner(cfg: CheckConfig) -> Result<Value> {
     }))
 }
 
-fn open_readonly(archive: &str, password: Option<&str>) -> Result<(hatchzip_core::engine::Job, bool)> {
+fn open_readonly(archive: &str, password: Option<&str>) -> Result<(engine::Job, bool)> {
     let archive = PathBuf::from(archive);
     let (primary, paths) = session::locate(&archive)?;
     let reads = Arc::new(Reads::default());
-    let state = session::open(&primary, &paths, None, false, password, &reads)?;
+    let state = session::open(&primary, &paths, Output::Default, None, false, password, &reads)?;
     match state {
         State::Fresh(job, _) => Ok((job, false)),
         State::Resume(job, _) => Ok((job, true)),
@@ -525,15 +523,11 @@ fn extract_inner(
     let archive = PathBuf::from(&cfg.archive);
     let (primary, paths) = session::locate(&archive).map_err(EngineError::from)?;
     let reads = Arc::new(Reads::default());
-    let output = cfg
-        .output
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let output = to_output(cfg.output.as_deref());
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
 
     emitter.phase("preparing", "Opening the archive and reading its index");
-    let state = session::open(&primary, &paths, output, true, password, &reads)
+    let state = session::open(&primary, &paths, output, None, true, password, &reads)
         .map_err(EngineError::from)?;
 
     if let State::Fresh(job, _) | State::Resume(job, _) = &state {
@@ -541,9 +535,13 @@ fn extract_inner(
     }
 
     let (job, journal) = match state {
-        State::Orphan(journal) => {
+        State::Orphan(mut journal) => {
             emitter.phase("finishing", "Finishing an extraction that already completed");
-            engine::finish_orphaned(&journal, &paths).map_err(EngineError::from)?;
+            if let Some(warning) =
+                engine::finish_orphaned(&mut journal, &paths).map_err(EngineError::from)?
+            {
+                emitter.log(&warning);
+            }
             return Ok(json!({
                 "paused": false,
                 "orphanCleaned": true,
@@ -669,7 +667,6 @@ fn extract_inner(
     let bytes_done = done.clone();
     let bytes_emitter = emitter.clone();
     let commit_emitter = emitter.clone();
-    let unit_emitter = emitter.clone();
     let progress = Progress {
         on_bytes: Box::new(move |bytes| {
             let done = bytes_done.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -677,9 +674,6 @@ fn extract_inner(
         }),
         on_commit: Box::new(move |committed| {
             commit_emitter.commit(committed, archive_size);
-        }),
-        on_unit: Box::new(move |item| {
-            unit_emitter.file(&item.path);
         }),
     };
     let run = Run {
@@ -695,7 +689,10 @@ fn extract_inner(
         .map_err(|error| EngineError::from_anyhow(error, true))?;
 
     match outcome {
-        Outcome::Finished => {
+        Outcome::Finished(warning) => {
+            if let Some(msg) = warning {
+                emitter.log(&msg);
+            }
             emitter.phase("complete", "Extraction complete");
             emitter.progress_now(total, total);
             Ok(json!({
