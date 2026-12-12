@@ -1,7 +1,4 @@
-//! What the engine needs from an archive format: the archive split into
-//! units, byte ranges that can be truncated away once every file in them is
-//! safely on disk, and a way to decode one unit.
-
+mod pkg;
 #[cfg(feature = "rar")]
 mod rar;
 pub mod resumable;
@@ -26,10 +23,7 @@ use targz::Solid;
 pub enum Kind {
     File,
     Dir,
-    /// The link target is the item's data.
     Symlink,
-    /// Hard links point at an earlier entry, which is extracted later than
-    /// the link when going from the end, so they are made at the very end.
     HardLink(PathBuf),
 }
 
@@ -43,18 +37,12 @@ pub struct Item {
 }
 
 pub struct Unit {
-    /// Where the unit's bytes begin. Once it is committed the archive is
-    /// truncated to this offset.
     pub start: u64,
-    /// The format's own handle for the unit: a ZIP entry index, a 7z block.
     pub key: usize,
     pub items: Vec<Item>,
-    /// Decoding it needs the archive's password.
     pub encrypted: bool,
 }
 
-/// The archive is encrypted and nothing can be read without its password.
-/// Front ends look for this error to ask for one.
 #[derive(Debug)]
 pub struct PasswordNeeded;
 
@@ -66,7 +54,6 @@ impl std::fmt::Display for PasswordNeeded {
 
 impl std::error::Error for PasswordNeeded {}
 
-/// The password doesn't open the archive.
 #[derive(Debug)]
 pub struct WrongPassword;
 
@@ -78,8 +65,6 @@ impl std::fmt::Display for WrongPassword {
 
 impl std::error::Error for WrongPassword {}
 
-/// The archive is damaged, found while opening it and before anything was
-/// touched. Front ends look for this error to report damage as such.
 #[derive(Debug)]
 pub struct Damaged(pub anyhow::Error);
 
@@ -91,16 +76,11 @@ impl std::fmt::Display for Damaged {
 
 impl std::error::Error for Damaged {}
 
-/// The format name of RAR archives in the journal.
 pub const RAR: &str = "rar";
-/// The format identifier for PlayStation PKG containers.
 pub const PKG: &str = "pkg";
 
-/// Whether this build extracts RAR archives. Builds without UnRAR refuse
-/// them before anything is touched.
 pub const RAR_SUPPORTED: bool = cfg!(feature = "rar");
 
-/// Why a build without UnRAR refuses a RAR archive.
 pub fn no_rar() -> anyhow::Error {
     anyhow::anyhow!(
         "this build of HatchZip does not include RAR support, and the archive was not \
@@ -109,23 +89,14 @@ pub fn no_rar() -> anyhow::Error {
     )
 }
 
-/// How the password of an encrypted archive is proven before anything is
-/// touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordCheck {
-    /// Decode the start of the smallest encrypted unit: a wrong password
-    /// fails at once, or within the first blocks.
     Sample,
-    /// The headers hold a check value for the password, so
-    /// [`Format::prove_password`] answers without decoding anything.
     Headers,
-    /// Only the checksum at the end of a file can tell, so the smallest
-    /// encrypted unit is decoded whole, writing nothing.
     WholeUnit,
 }
 
 impl Unit {
-    /// Saturates instead of wrapping: sizes come straight from the archive.
     pub fn size(&self) -> u64 {
         self.items
             .iter()
@@ -134,34 +105,20 @@ impl Unit {
 }
 
 pub trait Format: Send + Sync {
-    /// A worker decodes units on one thread. `threads` is a hint for codecs
-    /// that can decode a single stream on several cores.
     fn worker(&self, threads: u32) -> Result<Box<dyn Worker + '_>>;
 
-    /// For a unit holding one file whose data [`resumable`] can decode from
-    /// the middle: where that data lies. Such units can free their archive
-    /// bytes while they are extracted instead of only once they are done.
     fn stream(&self, _unit: &Unit) -> Result<Option<Stream>> {
         Ok(None)
     }
 
-    /// For an archive that is one compressed stream, decodable only from the
-    /// front: its single unit, extracted front to back while the bytes behind
-    /// the decoder are freed.
     fn solid(&self) -> Option<&Solid> {
         None
     }
 
-    /// The decoder finds a unit only by reading everything before it, and
-    /// one handle can't be shared between threads. A batch is then decoded
-    /// on one thread by one worker, lowest unit first, so the worker can
-    /// walk forward instead of starting over for every unit.
     fn serial(&self) -> bool {
         false
     }
 
-    /// Why the archive can't be extracted in place, if it can't: it can
-    /// still be extracted while it is kept.
     fn refuses_in_place(&self) -> Option<String> {
         None
     }
@@ -170,8 +127,6 @@ pub trait Format: Send + Sync {
         PasswordCheck::Sample
     }
 
-    /// Proves the password from the headers alone; only called when
-    /// [`password_check`](Self::password_check) says it can.
     fn prove_password(&self) -> Result<()> {
         Ok(())
     }
@@ -180,24 +135,18 @@ pub trait Format: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     Stored,
-    /// Raw deflate, as ZIP stores it.
     Deflate,
 }
 
 #[derive(Clone, Debug)]
 pub struct Stream {
-    /// Where the file's data begins. The headers before it stay untouched
-    /// until the unit is committed, so the archive still parses on resume.
     pub data_start: u64,
-    /// Length of the data in the archive.
     pub packed: u64,
     pub codec: Codec,
-    /// CRC-32 of the output, if the format records one.
     pub crc: Option<u32>,
 }
 
 pub trait Worker {
-    /// Decodes `unit`, handing each item to `sink` in order.
     fn extract(&mut self, unit: &Unit, sink: &mut dyn Sink) -> Result<()>;
 }
 
@@ -209,15 +158,9 @@ pub struct Opened {
     pub name: &'static str,
     pub format: Box<dyn Format>,
     pub units: Vec<Unit>,
-    /// Everything from here to the end is saved before anything is reclaimed.
     pub tail_start: u64,
 }
 
-/// Parses the archive. `resume` carries the format recorded by an earlier
-/// run, the tail it saved and its resume point, which a compressed tar is
-/// read from; a fresh run sniffs the format instead. The password is only
-/// needed for encrypted archives; whether it is right is found out when a
-/// unit is decoded (see `Job::check_password`).
 pub fn open(
     storage: &Arc<Storage>,
     resume: Option<(&str, Arc<Tail>, Option<&Resume>)>,
@@ -231,6 +174,7 @@ pub fn open(
         "zip" => zip::open(storage, tail, password),
         "7z" => sevenz::open(storage, tail, password),
         "tar" => tar::open(storage, tail),
+        PKG => pkg::open(storage, password),
         #[cfg(feature = "rar")]
         RAR => rar::open(storage, tail.is_some(), password),
         #[cfg(not(feature = "rar"))]
@@ -240,19 +184,11 @@ pub fn open(
     }
 }
 
-/// What turns the first `keep` bytes of a half-extracted archive back into an
-/// archive any tool opens.
 pub struct NewIndex {
-    /// Written at `keep`.
     pub append: Vec<u8>,
-    /// Written over bytes below `keep`: the 7z start header, which has to
-    /// point at the new header.
     pub patches: Vec<(u64, Vec<u8>)>,
 }
 
-/// Builds the [`NewIndex`] for the entries that start below `keep`, from
-/// the tail an earlier run saved. `hard_links` are tar links already cut off
-/// whose targets are still in the archive.
 pub fn rebuild_index(
     format: &str,
     storage: &Storage,
@@ -267,7 +203,9 @@ pub fn rebuild_index(
             let (header, start) = sevenz::rebuild_header(storage, tail, keep)?;
             (header, vec![(0, start)])
         }
-        // No index: the last volume left only needs its end header back.
+        PKG => bail!(
+            "partially extracted PS4 PKG archives cannot be restored. Resume extraction to finish"
+        ),
         #[cfg(feature = "rar")]
         RAR => (rar::closing(storage, keep)?, Vec::new()),
         #[cfg(not(feature = "rar"))]
@@ -284,10 +222,7 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     let head = &head[..n];
     let starts = |magic: &[u8]| head.starts_with(magic);
     if starts(b"\x7fCNT") {
-        bail!(
-            "PS4 PKG container ({PKG}) detected; direct PFS/PKG decryption is not supported in this build, \
-             so source fragments were left untouched"
-        );
+        return Ok(PKG);
     }
     if starts(b"7z\xBC\xAF\x27\x1C") {
         return Ok("7z");
@@ -297,14 +232,7 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
         return Ok("tar");
     }
     let ext = storage.primary().to_string_lossy().to_ascii_lowercase();
-    if ext.ends_with(".pkg") || ext.contains(".pkg.") {
-        bail!(
-            "PS4 PKG file ({PKG}) detected; direct PFS/PKG decryption is not supported in this build, \
-             so source fragments were left untouched"
-        );
-    }
     if starts(b"\x1F\x8B") {
-        // Look inside: a plain .gz of one file is not an archive.
         let mut gz = resumable::Gzip::new(
             storage.reader(None),
             storage.original_len(),
@@ -344,8 +272,9 @@ fn sniff(storage: &Storage) -> Result<&'static str> {
     if ext.ends_with(".tar") || ext.contains(".tar.") {
         return Ok("tar");
     }
-    // Anything else gets a ZIP parse: self-extracting archives put an
-    // executable in front, so the signature isn't at the start.
+    if ext.ends_with(".pkg") || ext.contains(".pkg.") {
+        return Ok(PKG);
+    }
     Ok("zip")
 }
 
@@ -360,9 +289,6 @@ fn read_up_to(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
-/// Turns an archive member name into a relative path that can't leave the
-/// output folder. Leading slashes are dropped, as tar does; `..`, drive
-/// letters and NUL bytes are refused.
 pub fn safe_path(name: &str) -> Option<PathBuf> {
     if name.contains('\0') {
         return None;
@@ -380,8 +306,6 @@ pub fn safe_path(name: &str) -> Option<PathBuf> {
     (clean && !out.as_os_str().is_empty()).then_some(out)
 }
 
-/// Unix permission bits as 7-Zip and Info-ZIP store them in the high half of
-/// the Windows attributes.
 fn unix_mode_from_attributes(attrs: u32) -> Option<u32> {
     (attrs & 0x8000 != 0).then_some(attrs >> 16)
 }
