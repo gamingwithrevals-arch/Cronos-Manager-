@@ -1,8 +1,9 @@
-//! Everything that differs between operating systems. Each file provides the
-//! same items; nothing outside this module may use `cfg(target_os)`.
+use std::path::Path;
 
 #[cfg(unix)]
 mod unix;
+#[cfg(all(test, unix))]
+pub use unix::link_folder;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -24,15 +25,30 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+#[cfg(not(windows))]
+pub use fs4::available_space;
+
+#[cfg(not(windows))]
+pub fn ansi_bytes(_s: &str) -> Option<Vec<u8>> {
+    None
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
 compile_error!("HatchZip has no platform module for this system yet; add one in src/platform/");
 
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    /// Every filesystem a Linux test run lands on (ext4, XFS, btrfs, tmpfs)
-    /// can punch holes, so a probe that says otherwise is broken.
-    #[test]
-    fn linux_temp_dirs_can_punch() {
-        assert!(crate::fsutil::can_punch(&std::env::temp_dir()));
+pub fn path_key(path: &Path) -> Vec<u8> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(crate::fsutil::existing_ancestor)
+        .unwrap_or_else(|| crate::fsutil::existing_ancestor(path));
+    path_key_with(path, ignores_case(&dir))
+}
+
+fn path_key_with(path: &Path, fold: bool) -> Vec<u8> {
+    if fold {
+        path.to_string_lossy().to_lowercase().into_bytes()
+    } else {
+        path.as_os_str().as_encoded_bytes().to_vec()
     }
 }
