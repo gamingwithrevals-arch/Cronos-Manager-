@@ -1,9 +1,13 @@
 package com.cronoszip.app.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.EnterTransition
@@ -29,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -50,7 +55,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -101,6 +105,7 @@ import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.util.XapkInstaller
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.viewmodel.CronosViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private object Routes {
@@ -112,11 +117,21 @@ private object Routes {
     const val Files = "files"
     const val ThemePicker = "theme"
     const val Lan = "lan"
+    const val Apps = "apps"
     const val Tasks = "tasks"
     const val ArchivePattern = "archive/{path}"
 
     fun browser(mode: BrowserMode) = "browser/${mode.name}"
     fun archiveView(path: String) = "archive/${Uri.encode(path)}"
+}
+
+private fun Context.findAppActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }
 
 @Composable
@@ -140,10 +155,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     var wrongPassword by remember { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var noSpaceCheck by remember { mutableStateOf<CheckData?>(null) }
-    var showApps by remember { mutableStateOf(false) }
+    var homeExitArmed by remember { mutableStateOf(false) }
 
     val backStack by nav.currentBackStackEntryAsState()
-    val currentTab: MainTab? = when (backStack?.destination?.route) {
+    val currentRoute = backStack?.destination?.route
+    val currentTab: MainTab? = when (currentRoute) {
         Routes.Home -> MainTab.Home
         Routes.Files -> MainTab.Browse
         Routes.Tasks -> MainTab.Tasks
@@ -153,6 +169,25 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
     KeepScreenOn(active = extraction.running)
+
+    LaunchedEffect(homeExitArmed) {
+        if (homeExitArmed) {
+            delay(2_000)
+            homeExitArmed = false
+        }
+    }
+
+    BackHandler(enabled = currentRoute == Routes.Home) {
+        if (homeExitArmed) {
+            appContext.findAppActivity()?.finish()
+        } else {
+            homeExitArmed = true
+            scope.launch {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar("Press back again to exit.", duration = SnackbarDuration.Short)
+            }
+        }
+    }
 
     LaunchedEffect(pendingExternalArchive) {
         val archivePath = pendingExternalArchive ?: return@LaunchedEffect
@@ -201,10 +236,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 is UiEffect.RestoreCompleted -> {
                     viewModel.resetExtraction()
                     scope.launch { snackbar.showSnackbar(effect.message) }
-                    nav.navigate(Routes.Files) {
-                        popUpTo(Routes.Files) { inclusive = false }
-                        launchSingleTop = true
-                    }
+                    openFilesTab(nav)
                 }
             }
         }
@@ -223,19 +255,19 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 startDestination = Routes.Home,
                 modifier = Modifier.weight(1f),
                 enterTransition = {
-                    if (animateNav) fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 14 }
+                    if (animateNav) fadeIn(tween(160)) + slideInHorizontally(tween(200)) { it / 16 }
                     else EnterTransition.None
                 },
                 exitTransition = {
-                    if (animateNav) fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -it / 20 }
+                    if (animateNav) fadeOut(tween(130)) + slideOutHorizontally(tween(160)) { -it / 24 }
                     else ExitTransition.None
                 },
                 popEnterTransition = {
-                    if (animateNav) fadeIn(tween(180)) + slideInHorizontally(tween(220)) { -it / 14 }
+                    if (animateNav) fadeIn(tween(160)) + slideInHorizontally(tween(200)) { -it / 16 }
                     else EnterTransition.None
                 },
                 popExitTransition = {
-                    if (animateNav) fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { it / 14 }
+                    if (animateNav) fadeOut(tween(130)) + slideOutHorizontally(tween(160)) { it / 16 }
                     else ExitTransition.None
                 },
             ) {
@@ -243,27 +275,22 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     DashboardScreen(
                         onOpenBrowse = { category, folder ->
                             BrowseRequests.pending = BrowseRequest(category, folder)
-                            nav.navigate(Routes.Files) {
-                                popUpTo(Routes.Home) { inclusive = false }
-                                launchSingleTop = true
-                            }
+                            openFilesTab(nav)
                         },
                         onOpenSearch = {
                             BrowseRequests.pending = BrowseRequest(category = null, folder = null, focusSearch = true)
-                            nav.navigate(Routes.Files) {
-                                popUpTo(Routes.Home) { inclusive = false }
-                                launchSingleTop = true
-                            }
+                            openFilesTab(nav)
                         },
                         onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
-                        onOpenBackupApps = { showApps = true },
-                        onOpenLan = { nav.navigate(Routes.Lan) },
+                        onOpenBackupApps = { nav.navigate(Routes.Apps) { launchSingleTop = true } },
+                        onOpenLan = { nav.navigate(Routes.Lan) { launchSingleTop = true } },
                     )
                 }
                 composable(Routes.Files) {
                     FileManagerScreen(
                         viewModel = viewModel,
                         onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
+                        onBackToHome = { nav.popBackStack(Routes.Home, inclusive = false) },
                     )
                 }
                 composable(Routes.Tasks) {
@@ -284,12 +311,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         path = entry.arguments?.getString("path").orEmpty(),
                         onBack = { nav.popBackStack() },
                         onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                        onDone = {
-                            nav.navigate(Routes.Files) {
-                                popUpTo(Routes.Files) { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
+                        onDone = { openFilesTab(nav) },
                     )
                 }
                 composable(Routes.browser(BrowserMode.Archive)) {
@@ -312,18 +334,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 composable(Routes.Extract) {
                     ExtractingScreen(
                         viewModel = viewModel,
-                        onDone = {
-                            nav.navigate(Routes.Files) {
-                                popUpTo(Routes.Files) { inclusive = false }
-                                launchSingleTop = true
-                            }
-                        },
+                        onDone = { openFilesTab(nav) },
                         onBack = { nav.popBackStack() },
                     )
                 }
                 composable(Routes.Details) { ArchiveDetailsScreen(viewModel) { nav.popBackStack() } }
                 composable(Routes.ThemePicker) { ThemeScreen(viewModel = viewModel) { nav.popBackStack() } }
                 composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
+                composable(Routes.Apps) { InstalledAppsScreen { nav.popBackStack() } }
             }
             if (currentTab != null) {
                 BottomNav(
@@ -379,15 +397,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     )
                 }
             }
-        }
-    }
-
-    if (showApps) {
-        Dialog(
-            onDismissRequest = { showApps = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            InstalledAppsScreen { showApps = false }
         }
     }
 
@@ -480,6 +489,13 @@ private fun SpaceRow(label: String, value: String, danger: Boolean = false) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(10.dp))
         Text(value, style = MaterialTheme.typography.bodyMedium, color = if (danger) Danger else TextPrimary)
+    }
+}
+
+private fun openFilesTab(nav: NavHostController) {
+    nav.navigate(Routes.Files) {
+        popUpTo(Routes.Home) { inclusive = false }
+        launchSingleTop = true
     }
 }
 
