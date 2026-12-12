@@ -239,7 +239,7 @@ fun ArchivePlanCard(
 
             val note = when {
                 inPlaceRefusal != null && !plan.keepArchive ->
-                    "$inPlaceRefusal Enable "Keep archive" below to extract."
+                    "$inPlaceRefusal Enable \"Keep archive\" below to extract."
                 plan.archiveKeptWhole ->
                     "Compressed tar streams stay whole until finished, so standard extraction space is needed."
                 !plan.reclaims ->
