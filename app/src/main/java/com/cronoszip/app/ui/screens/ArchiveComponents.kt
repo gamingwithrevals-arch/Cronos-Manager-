@@ -50,10 +50,7 @@ import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.prettyFormat
 
-fun Modifier.archiveSurface(radius: Dp = 22.dp): Modifier = this
-    .clip(RoundedCornerShape(radius))
-    .background(GlassWhite.copy(alpha = 0.05f))
-    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(radius))
+fun Modifier.archiveSurface(radius: Dp = 22.dp): Modifier = liquidGlass(radius = radius)
 
 @Composable
 fun ArchiveSectionLabel(title: String) {

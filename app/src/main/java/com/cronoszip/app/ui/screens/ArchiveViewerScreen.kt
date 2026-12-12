@@ -46,11 +46,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.cronoszip.app.service.etaText
 import com.cronoszip.app.ui.components.BackCircle
 import com.cronoszip.app.ui.components.GlassChip
-import com.cronoszip.app.ui.components.GlassModalCard
+import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -364,8 +363,7 @@ fun ArchiveViewerScreen(
     }
 
     if (showConflictDialog) {
-        Dialog(onDismissRequest = { showConflictDialog = false }) {
-            GlassModalCard(glow = Warning) {
+        CronosBottomSheet(onDismissRequest = { showConflictDialog = false }, glow = Warning) {
                 Text(
                     text = "Files already exist",
                     style = MaterialTheme.typography.titleLarge,
@@ -406,7 +404,6 @@ fun ArchiveViewerScreen(
                         started = false
                     },
                 )
-            }
         }
     }
 }

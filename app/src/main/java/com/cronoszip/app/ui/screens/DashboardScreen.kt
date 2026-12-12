@@ -46,8 +46,10 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +90,8 @@ import com.cronoszip.app.data.DeviceStorageSpace
 import com.cronoszip.app.data.FileItem
 import com.cronoszip.app.data.FileScan
 import com.cronoszip.app.data.FileSort
+import com.cronoszip.app.data.HalfExtracted
+import com.cronoszip.app.data.InterruptedArchive
 import com.cronoszip.app.data.SafStorage
 import com.cronoszip.app.data.SafTree
 import com.cronoszip.app.data.SortMode
@@ -107,8 +111,10 @@ import com.cronoszip.app.ui.components.volumeSpace
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.GlassWhite
+import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
+import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.FileOpener
 import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.isArchive
@@ -126,7 +132,15 @@ private data class ExternalDrive(
     val isSdCard: Boolean,
 )
 
-private data class DashTileSpec(
+private data class BentoSpec(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val color: Color,
+    val onClick: () -> Unit,
+)
+
+private data class MiniTileSpec(
     val title: String,
     val icon: ImageVector,
     val color: Color,
@@ -136,10 +150,11 @@ private data class DashTileSpec(
 @Composable
 fun DashboardScreen(
     onOpenBrowse: (category: String?, folder: String?) -> Unit,
-    onOpenSearch: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenSearch: () -> Unit = {},
     onOpenExtract: () -> Unit,
     onOpenBackupApps: () -> Unit,
     onOpenLan: () -> Unit,
+    onOpenArchive: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -149,6 +164,7 @@ fun DashboardScreen(
     var granted by remember { mutableStateOf(dashHasAllFilesAccess()) }
     var space by remember { mutableStateOf<DeviceStorageSpace?>(null) }
     var externalDrives by remember { mutableStateOf<List<ExternalDrive>>(emptyList()) }
+    var pausedArchives by remember { mutableStateOf<List<InterruptedArchive>>(emptyList()) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var showSearch by remember { mutableStateOf(false) }
     var showStorageAnalyzer by remember { mutableStateOf(false) }
@@ -172,25 +188,25 @@ fun DashboardScreen(
         space = loadedSpace
         externalDrives = loadedDrives
         if (granted) {
+            pausedArchives = runCatching { HalfExtracted.scan() }.getOrDefault(emptyList())
             val rootFile = File(rootPath)
             runCatching { quickAnalyzeStorage(context, rootFile) }
             runCatching { deepAnalyzeStorage(context, rootFile) }
         }
     }
 
-    val categories = listOf(
-        DashTileSpec("Images", Icons.Rounded.Image, CronosBlue) { onOpenBrowse("Images", null) },
-        DashTileSpec("Videos", Icons.Rounded.PlayArrow, Color(0xFFFF4D8D)) { onOpenBrowse("Movies", null) },
-        DashTileSpec("Audio", Icons.Rounded.MusicNote, Color(0xFFFF9F43)) { onOpenBrowse("Music", null) },
-        DashTileSpec("APKs", Icons.Rounded.Apps, Color(0xFF4ADE80)) { onOpenBrowse("Apk", null) },
-        DashTileSpec("Documents", Icons.Rounded.Description, Color(0xFFFFC857)) { onOpenBrowse("Documents", null) },
-        DashTileSpec("Downloads", Icons.Rounded.Download, CronosCyan) { onOpenBrowse("Downloads", null) },
+    val primaryBento = listOf(
+        BentoSpec("Internal", "All folders", Icons.Rounded.Storage, CronosBlue) { onOpenBrowse(null, rootPath) },
+        BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, CronosCyan) { onOpenBrowse("Downloads", null) },
+        BentoSpec("Archives", "ZIP, 7Z, RAR, PKG", Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
+        BentoSpec("APKs", "Install & bundles", Icons.Rounded.Apps, Success) { onOpenBrowse("Apk", null) },
     )
 
-    val quickTools = listOf(
-        DashTileSpec("Extract", Icons.Rounded.Archive, CronosBlue) { onOpenBrowse("Compress", null) },
-        DashTileSpec("Backup App", Icons.Rounded.Apps, Color(0xFF4ADE80), onOpenBackupApps),
-        DashTileSpec("LAN Transfer", Icons.Rounded.Wifi, CronosCyan, onOpenLan),
+    val mediaStrip = listOf(
+        MiniTileSpec("Images", Icons.Rounded.Image, CronosBlue) { onOpenBrowse("Images", null) },
+        MiniTileSpec("Videos", Icons.Rounded.PlayArrow, Color(0xFFFF4D8D)) { onOpenBrowse("Movies", null) },
+        MiniTileSpec("Audio", Icons.Rounded.MusicNote, Color(0xFFFF9F43)) { onOpenBrowse("Music", null) },
+        MiniTileSpec("Docs", Icons.Rounded.Description, Warning) { onOpenBrowse("Documents", null) },
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -200,44 +216,68 @@ fun DashboardScreen(
                 .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = if (compact) 12.dp else 16.dp)
-                .padding(top = 8.dp, bottom = 112.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(top = 8.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DashHeader(onSearch = { showSearch = true })
+            DashHeader(onExtract = onOpenExtract)
+            DashSearchPill(onClick = { showSearch = true })
+
             if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
+
+            pausedArchives.firstOrNull()?.let { paused ->
+                ResumeBannerCard(
+                    archive = paused,
+                    extraCount = (pausedArchives.size - 1).coerceAtLeast(0),
+                    onClick = { onOpenArchive(paused.archivePath) },
+                )
+            }
 
             GlassCard(
                 modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
-                contentPadding = PaddingValues(if (compact) 14.dp else 18.dp),
+                contentPadding = PaddingValues(if (compact) 14.dp else 16.dp),
             ) {
                 DashStorageSummary(space = space, compact = compact)
             }
 
-            SectionLabel("Categories")
-            categories.chunked(3).forEach { rowTiles ->
+            SectionLabel("Quick Access")
+            primaryBento.chunked(2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    rowTiles.forEach { tile ->
-                        DashActionTile(spec = tile, modifier = Modifier.weight(1f))
+                    pair.forEach { item ->
+                        BentoPrimaryCard(spec = item, modifier = Modifier.weight(1f))
                     }
-                    repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
 
-            SectionLabel("Quick tools")
+            SectionLabel("Library")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                mediaStrip.forEach { item ->
+                    MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
+                }
+            }
+
+            SectionLabel("Tools")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                quickTools.forEach { tool ->
-                    DashActionTile(spec = tool, modifier = Modifier.weight(1f))
-                }
+                BentoPrimaryCard(
+                    spec = BentoSpec("Quick Share", "Wi-Fi & FTP", Icons.Rounded.Wifi, CronosCyan, onOpenLan),
+                    modifier = Modifier.weight(1f),
+                )
+                BentoPrimaryCard(
+                    spec = BentoSpec("Backup Apps", "Export .apks", Icons.Rounded.Apps, Success, onOpenBackupApps),
+                    modifier = Modifier.weight(1f),
+                )
             }
 
             if (externalDrives.isNotEmpty()) {
-                SectionLabel("External storage", trailing = externalDrives.size.toString())
+                SectionLabel("External Storage", trailing = externalDrives.size.toString())
                 externalDrives.forEach { drive ->
                     ExternalDriveCard(drive = drive) {
                         drive.path?.let { onOpenBrowse(null, it) }
@@ -276,7 +316,7 @@ fun DashboardScreen(
                         }
                     } else if (isArchive(item.name)) {
                         showSearch = false
-                        onOpenBrowse(null, File(item.path).parent ?: rootPath)
+                        onOpenArchive(item.path)
                     } else {
                         FileOpener.open(context, item.path).onFailure {
                             showSearch = false
@@ -315,6 +355,199 @@ fun DashboardScreen(
         }
     }
 }
+
+@Composable
+private fun DashHeader(onExtract: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Cronos Manager",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Files · Archives · Transfer",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(CronosBlue.copy(alpha = 0.22f))
+                .border(0.8.dp, CronosCyan.copy(alpha = 0.42f), RoundedCornerShape(50))
+                .bounceClick(pressedScale = 0.94f, onClick = onExtract)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Archive, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Extract", style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun DashSearchPill(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .liquidGlass(radius = 16.dp)
+            .bounceClick(pressedScale = 0.98f, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextSecondary, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = "Search files, games, archives…",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun ResumeBannerCard(
+    archive: InterruptedArchive,
+    extraCount: Int,
+    onClick: () -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        glow = Warning,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Warning.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = Warning, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (extraCount > 0) "Resume extraction (+$extraCount more)" else "Resume paused extraction",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Warning,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = archive.archiveName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun BentoPrimaryCard(
+    spec: BentoSpec,
+    modifier: Modifier,
+) {
+    GlassCard(
+        modifier = modifier.bounceClick(pressedScale = 0.96f, onClick = spec.onClick),
+        shape = RoundedCornerShape(20.dp),
+        glow = spec.color,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(spec.color.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = spec.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = spec.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniCategoryTile(
+    spec: MiniTileSpec,
+    modifier: Modifier,
+) {
+    GlassCard(
+        modifier = modifier.bounceClick(pressedScale = 0.94f, onClick = spec.onClick),
+        shape = RoundedCornerShape(18.dp),
+        glow = spec.color,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp),
+    ) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(spec.color.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(19.dp))
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                text = spec.title,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 @Composable
 private fun DashboardSearchOverlay(
     rootPath: String,
@@ -361,7 +594,7 @@ private fun DashboardSearchOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF070B12))
+            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF06090F))
             .safeDrawingPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
@@ -377,7 +610,7 @@ private fun DashboardSearchOverlay(
                     .height(44.dp)
                     .clip(RoundedCornerShape(50))
                     .background(GlassWhite.copy(alpha = 0.08f))
-                    .border(1.dp, CronosCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .border(0.8.dp, CronosCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
                     .padding(start = 14.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -421,7 +654,7 @@ private fun DashboardSearchOverlay(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan.copy(alpha = 0.6f), modifier = Modifier.size(34.dp))
                         Spacer(Modifier.height(8.dp))
-                        Text("Search internal, SD/USB & mounted app storage", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+                        Text("Search internal, SD/USB & mounted storage", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
                 }
                 searching && results.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -461,7 +694,7 @@ private fun DashboardSearchOverlay(
                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                FileThumb(item = item, size = 34.dp)
+                                FileThumb(item = item, size = 36.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -498,40 +731,6 @@ private fun DashboardSearchOverlay(
 }
 
 @Composable
-private fun DashActionTile(
-    spec: DashTileSpec,
-    modifier: Modifier,
-) {
-    GlassCard(
-        modifier = modifier.bounceClick(pressedScale = 0.94f, onClick = spec.onClick),
-        shape = RoundedCornerShape(20.dp),
-        glow = spec.color,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
-    ) {
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(spec.color.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
-            }
-            Spacer(Modifier.height(9.dp))
-            Text(
-                text = spec.title,
-                style = MaterialTheme.typography.labelMedium,
-                color = TextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
 private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
     GlassCard(
         modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.97f, onClick = onClick),
@@ -542,16 +741,16 @@ private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(CronosCyan.copy(alpha = 0.18f)),
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CronosCyan.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (drive.isSdCard) Icons.Rounded.SdStorage else Icons.Rounded.Usb,
                     contentDescription = null,
                     tint = CronosCyan,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(21.dp),
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -570,52 +769,32 @@ private fun ExternalDriveCard(drive: ExternalDrive, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DashHeader(onSearch: () -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(24.dp))
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text("Cronos Manager", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("Manage • Extract • Organize", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-        }
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.08f))
-                .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                .bounceClick(pressedScale = 0.90f, onClick = onSearch),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Search, "Search files", tint = TextPrimary, modifier = Modifier.size(21.dp))
-        }
-    }
-}
-
-@Composable
 private fun DashStorageSummary(space: DeviceStorageSpace?, compact: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!compact) {
             StorageUsageRing(space?.usedFraction ?: 0f)
-            Spacer(Modifier.width(18.dp))
+            Spacer(Modifier.width(16.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text("Internal Storage", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(if (space == null) "Storage info unavailable" else "${formatBytes(space.used)} / ${formatBytes(space.total)}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            Spacer(Modifier.height(12.dp))
-            DashUsageBar(space?.usedFraction ?: 0f)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = space?.let { "${formatBytes(it.free)} free" } ?: "Internal Storage",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+            }
+            Text(
+                text = if (space == null) "Tap to analyze storage" else "${formatBytes(space.used)} used of ${formatBytes(space.total)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
             Spacer(Modifier.height(10.dp))
-            DashLegendRow(CronosBlue, "Used", space?.let { formatBytes(it.used) } ?: "—")
-            DashLegendRow(Color.White.copy(alpha = 0.35f), "Free", space?.let { formatBytes(it.free) } ?: "—")
+            DashUsageBar(space?.usedFraction ?: 0f)
         }
     }
 }
@@ -626,28 +805,18 @@ private fun DashUsageBar(fraction: Float) {
     LaunchedEffect(Unit) { started = true }
     val animatedFraction by animateFloatAsState(
         targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
         label = "storageBar",
     )
     val barBrush = remember { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
-    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f))) {
+    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f))) {
         Box(
             Modifier
                 .fillMaxWidth(animatedFraction)
-                .height(8.dp)
+                .height(7.dp)
                 .clip(RoundedCornerShape(50))
                 .background(barBrush),
         )
-    }
-}
-
-@Composable
-private fun DashLegendRow(color: Color, label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = TextSecondary, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
     }
 }
 
