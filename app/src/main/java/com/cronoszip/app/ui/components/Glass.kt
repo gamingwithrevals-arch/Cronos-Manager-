@@ -61,10 +61,6 @@ import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 
-/**
- * True translucent frosted glass surface with neutral tint (no hardcoded navy blue).
- * Adapts automatically to Pure Material You and AMOLED black modes.
- */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
@@ -126,7 +122,6 @@ fun GlassCard(
     )
 }
 
-/** High-legibility neutral frosted glass card for modal dialogs and action sheets. */
 @Composable
 fun GlassModalCard(
     modifier: Modifier = Modifier,
@@ -275,7 +270,6 @@ fun GlassChip(
     onClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(50)
-    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .clip(shape)
@@ -297,11 +291,7 @@ fun GlassChip(
             )
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        onClick = onClick,
-                    )
+                    Modifier.clickable(onClick = onClick)
                 } else {
                     Modifier
                 },
