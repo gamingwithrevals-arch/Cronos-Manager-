@@ -1,9 +1,14 @@
 package com.cronoszip.app.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,11 +31,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -39,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.cronoszip.app.data.EntryData
 import com.cronoszip.app.data.PlanData
 import com.cronoszip.app.ui.components.GlassChip
+import com.cronoszip.app.ui.components.MotionPrefs
 import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.StatusPill
 import com.cronoszip.app.ui.components.bounceClick
@@ -333,38 +342,65 @@ fun ArchiveSegmentedBar(
     enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
+    if (options.isEmpty()) return
     val fgSelected = onAccentColor()
-    Row(
+    val selectedIdx = options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
+    val animatedIdx by animateFloatAsState(
+        targetValue = selectedIdx.toFloat(),
+        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 440f) else tween(0),
+        label = "segSlide",
+    )
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.06f))
             .border(0.8.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(14.dp))
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        options.forEach { (key, label) ->
-            val selected = key == selectedKey
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(
-                        if (selected) Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
-                        else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
-                    )
-                    .bounceClick(enabled = enabled, pressedScale = 0.96f) { onSelect(key) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) fgSelected else TextSecondary,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        val slotWidth = maxWidth / options.size
+        val slotPx = with(LocalDensity.current) { slotWidth.toPx() }
+        val pillBrush = Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+
+        Box(
+            modifier = Modifier
+                .width(slotWidth)
+                .height(34.dp)
+                .graphicsLayer { translationX = animatedIdx * slotPx }
+                .padding(horizontal = 1.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(pillBrush),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { (key, label) ->
+                val selected = key == selectedKey
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) fgSelected else TextSecondary,
+                    animationSpec = tween(160),
+                    label = "segLabel",
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .bounceClick(enabled = enabled, pressedScale = 0.95f) { onSelect(key) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = labelColor,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -590,6 +626,11 @@ fun ArchiveProgressCard(
     count: Int,
 ) {
     val safeFraction = fraction.coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = safeFraction,
+        animationSpec = if (MotionPrefs.enabled) tween(200) else tween(0),
+        label = "extractProgress",
+    )
     Column(modifier = Modifier.fillMaxWidth().liquidGlass(24.dp, glow = CronosCyan).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -616,7 +657,7 @@ fun ArchiveProgressCard(
         ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(safeFraction)
+                    .fillMaxWidth(animatedFraction)
                     .height(8.dp)
                     .clip(RoundedCornerShape(50))
                     .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),

@@ -7,6 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -18,6 +21,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -71,6 +75,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,6 +94,7 @@ import com.cronoszip.app.lan.RemoteEntry
 import com.cronoszip.app.lan.remoteParent
 import com.cronoszip.app.ui.components.FastScrollbar
 import com.cronoszip.app.ui.components.GlassCard
+import com.cronoszip.app.ui.components.MotionPrefs
 import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
@@ -319,27 +325,43 @@ fun LanTransferScreen(onBack: () -> Unit) {
             }
         }
 
-        Row(
+        val tabSlide by animateFloatAsState(
+            targetValue = if (tab == LanTab.Connect) 1f else 0f,
+            animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 440f) else tween(0),
+            label = "lanTabSlide",
+        )
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(50))
                 .background(GlassWhite.copy(alpha = 0.06f))
                 .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
                 .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ModePill(
-                label = "Share this device",
-                selected = tab == LanTab.Share,
-                modifier = Modifier.weight(1f),
-                onClick = { tab = LanTab.Share },
+            val halfWidth = maxWidth / 2
+            val halfPx = with(LocalDensity.current) { halfWidth.toPx() }
+            Box(
+                modifier = Modifier
+                    .width(halfWidth)
+                    .height(40.dp)
+                    .graphicsLayer { translationX = tabSlide * halfPx }
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
             )
-            ModePill(
-                label = "Connect to device",
-                selected = tab == LanTab.Connect,
-                modifier = Modifier.weight(1f),
-                onClick = { tab = LanTab.Connect },
-            )
+            Row(Modifier.fillMaxWidth()) {
+                ModePill(
+                    label = "Share this device",
+                    selected = tab == LanTab.Share,
+                    modifier = Modifier.weight(1f),
+                    onClick = { tab = LanTab.Share },
+                )
+                ModePill(
+                    label = "Connect to device",
+                    selected = tab == LanTab.Connect,
+                    modifier = Modifier.weight(1f),
+                    onClick = { tab = LanTab.Connect },
+                )
+            }
         }
 
         var lastProgress by remember { mutableStateOf<LanProgress?>(null) }
@@ -648,21 +670,22 @@ private fun ModePill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) onAccentColor() else TextSecondary,
+        animationSpec = tween(160),
+        label = "lanPillLabel",
+    )
     Box(
         modifier = modifier
             .height(40.dp)
             .clip(RoundedCornerShape(50))
-            .background(
-                if (selected) Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
-                else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
-            )
-            .bounceClick(pressedScale = 0.96f, onClick = onClick),
+            .bounceClick(pressedScale = 0.95f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) onAccentColor() else TextSecondary,
+            color = labelColor,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

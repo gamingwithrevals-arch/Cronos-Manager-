@@ -2,6 +2,8 @@ package com.cronoszip.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -22,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Upload
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cronoszip.app.service.etaText
@@ -48,6 +50,8 @@ import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.StatusPill
+import com.cronoszip.app.ui.components.MotionPrefs
+import com.cronoszip.app.ui.components.staggeredEntrance
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
@@ -162,13 +166,15 @@ fun ArchiveViewerScreen(
                 .verticalScroll(rememberScrollState()),
         ) {
             Spacer(Modifier.height(6.dp))
-            ArchiveHeroCard(
-                name = listing?.displayName ?: activeCheck?.displayName ?: archiveNameOf(path),
-                format = formatStr,
-                entries = listing?.entryCount ?: activeCheck?.entryCount ?: 0,
-                packed = listing?.archiveSize ?: activeCheck?.archiveSize ?: 0L,
-                unpacked = listing?.totalSize ?: activeCheck?.uncompressedSize ?: 0L,
-            )
+            Box(Modifier.staggeredEntrance(0)) {
+                ArchiveHeroCard(
+                    name = listing?.displayName ?: activeCheck?.displayName ?: archiveNameOf(path),
+                    format = formatStr,
+                    entries = listing?.entryCount ?: activeCheck?.entryCount ?: 0,
+                    packed = listing?.archiveSize ?: activeCheck?.archiveSize ?: 0L,
+                    unpacked = listing?.totalSize ?: activeCheck?.uncompressedSize ?: 0L,
+                )
+            }
 
             loadError?.let {
                 Spacer(Modifier.height(10.dp))
@@ -195,13 +201,16 @@ fun ArchiveViewerScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-            ArchivePlanCard(
-                plan = activeCheck?.plan,
-                refreshing = viewModel.isRefreshingPlan,
-                inPlaceRefusal = activeCheck?.inPlaceRefusal,
-            )
+            Box(Modifier.staggeredEntrance(1)) {
+                ArchivePlanCard(
+                    plan = activeCheck?.plan,
+                    refreshing = viewModel.isRefreshingPlan,
+                    inPlaceRefusal = activeCheck?.inPlaceRefusal,
+                )
+            }
 
-            ArchiveSectionLabel("Extraction Settings")
+            Box(Modifier.staggeredEntrance(2)) { ArchiveSectionLabel("Extraction Settings") }
+            Box(Modifier.staggeredEntrance(2)) {
             ArchiveUnifiedSettingsCard(
                 output = activeCheck?.output.orEmpty(),
                 keepArchive = options.keepArchive,
@@ -214,8 +223,9 @@ fun ArchiveViewerScreen(
                 onKeepFree = { viewModel.updateOptions(options.copy(keepFree = it)) },
                 onReplaceMode = { viewModel.updateReplaceMode(it) },
             )
+            }
 
-            ArchiveSectionLabel("Contents")
+            Box(Modifier.staggeredEntrance(3)) { ArchiveSectionLabel("Contents") }
             Column(modifier = Modifier.fillMaxWidth().liquidGlass(22.dp).padding(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
@@ -229,10 +239,16 @@ fun ArchiveViewerScreen(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
+                    val chevronDeg by animateFloatAsState(
+                        targetValue = if (expanded) 180f else 0f,
+                        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.78f, stiffness = 420f) else tween(0),
+                        label = "chevronRot",
+                    )
                     Icon(
-                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = Icons.Rounded.ExpandMore,
                         contentDescription = if (expanded) "Collapse" else "Expand",
                         tint = CronosCyan,
+                        modifier = Modifier.graphicsLayer { rotationZ = chevronDeg },
                     )
                 }
                 AnimatedVisibility(

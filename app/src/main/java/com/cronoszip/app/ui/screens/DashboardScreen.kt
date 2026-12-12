@@ -107,6 +107,7 @@ import com.cronoszip.app.ui.components.bounceClick
 import com.cronoszip.app.ui.components.cronosOverlayEnter
 import com.cronoszip.app.ui.components.cronosOverlayExit
 import com.cronoszip.app.ui.components.onAccentColor
+import com.cronoszip.app.ui.components.staggeredEntrance
 import com.cronoszip.app.ui.components.volumeSpace
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -225,12 +226,15 @@ fun DashboardScreen(
                     .padding(top = 4.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                DashHeader()
+                Box(Modifier.staggeredEntrance(0, offsetDp = 10f)) { DashHeader() }
 
                 if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
 
                 GlassCard(
-                    modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .staggeredEntrance(1)
+                        .bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
                     contentPadding = PaddingValues(horizontal = if (compact) 12.dp else 14.dp, vertical = 12.dp),
                 ) {
                     DashStorageSummary(space = space, compact = compact)
@@ -253,11 +257,11 @@ fun DashboardScreen(
                     }
                 }
 
-                SectionLabel("Quick Access")
+                SectionLabel("Quick Access", modifier = Modifier.staggeredEntrance(2, offsetDp = 8f))
 
-                quickAccessCards.chunked(2).forEach { pair ->
+                quickAccessCards.chunked(2).forEachIndexed { rowIdx, pair ->
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().staggeredEntrance(3 + rowIdx),
                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         pair.forEach { item ->
@@ -267,7 +271,7 @@ fun DashboardScreen(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().staggeredEntrance(5),
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     quickMediaRow.take(3).forEach { item ->
@@ -276,7 +280,7 @@ fun DashboardScreen(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().staggeredEntrance(6),
                     horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     quickMediaRow.drop(3).forEach { item ->
@@ -287,7 +291,7 @@ fun DashboardScreen(
 
             DashSearchPill(
                 onClick = { showSearch = true },
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                modifier = Modifier.staggeredEntrance(7, offsetDp = 12f).padding(top = 4.dp, bottom = 6.dp),
             )
         }
 

@@ -2,12 +2,17 @@ package com.cronoszip.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,10 +59,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +74,7 @@ import com.cronoszip.app.data.InstalledApp
 import com.cronoszip.app.data.InstalledApps
 import com.cronoszip.app.ui.components.FastScrollbar
 import com.cronoszip.app.ui.components.GlassChip
+import com.cronoszip.app.ui.components.MotionPrefs
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.bounceClick
@@ -293,7 +301,12 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
+            val segIndex by animateFloatAsState(
+                targetValue = if (showSystemApps) 1f else 0f,
+                animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 440f) else tween(0),
+                label = "appsSegSlide",
+            )
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
@@ -301,18 +314,30 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                     .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
                     .padding(3.dp),
             ) {
-                AppsSegmentPill(
-                    label = "User ($userCount)",
-                    selected = !showSystemApps,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showSystemApps = false },
+                val halfWidth = maxWidth / 2
+                val halfPx = with(LocalDensity.current) { halfWidth.toPx() }
+                Box(
+                    modifier = Modifier
+                        .width(halfWidth)
+                        .height(34.dp)
+                        .graphicsLayer { translationX = segIndex * halfPx }
+                        .clip(RoundedCornerShape(50))
+                        .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
                 )
-                AppsSegmentPill(
-                    label = "System ($systemCount)",
-                    selected = showSystemApps,
-                    modifier = Modifier.weight(1f),
-                    onClick = { showSystemApps = true },
-                )
+                Row(Modifier.fillMaxWidth()) {
+                    AppsSegmentPill(
+                        label = "User ($userCount)",
+                        selected = !showSystemApps,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showSystemApps = false },
+                    )
+                    AppsSegmentPill(
+                        label = "System ($systemCount)",
+                        selected = showSystemApps,
+                        modifier = Modifier.weight(1f),
+                        onClick = { showSystemApps = true },
+                    )
+                }
             }
             GlassChip(
                 text = if (sortBySize) "Largest" else "A–Z",
@@ -402,7 +427,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                             val isSaving = activePackage == app.packageName
                             val checked = app.packageName in selectedPackages
 
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().animateItem()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -557,21 +582,22 @@ private fun AppsSegmentPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) onAccentColor() else TextSecondary,
+        animationSpec = tween(160),
+        label = "appsSegLabel",
+    )
     Box(
         modifier = modifier
             .height(34.dp)
             .clip(RoundedCornerShape(50))
-            .background(
-                if (selected) Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
-                else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)),
-            )
-            .bounceClick(pressedScale = 0.96f, onClick = onClick),
+            .bounceClick(pressedScale = 0.95f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) onAccentColor() else TextSecondary,
+            color = labelColor,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

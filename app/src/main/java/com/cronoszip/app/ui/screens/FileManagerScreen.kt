@@ -11,6 +11,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -160,6 +165,7 @@ import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.bounceClick
+import com.cronoszip.app.ui.components.bounceCombinedClick
 import com.cronoszip.app.ui.components.cronosDockEnter
 import com.cronoszip.app.ui.components.cronosDockExit
 import com.cronoszip.app.ui.theme.CronosBlue
@@ -1873,6 +1879,7 @@ private fun PaneView(
                         }
                         itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
                             EntryRow(
+                                modifier = Modifier.animateItem(),
                                 item = item,
                                 selecting = sel.selecting,
                                 checked = item.path in sel.selected,
@@ -2083,7 +2090,7 @@ private fun ActionSheetRow(
             .padding(vertical = 2.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .clickable(onClick = onClick)
+            .bounceClick(pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 13.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2152,7 +2159,7 @@ private fun SearchPanel(
 @Composable
 private fun SearchRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bounceClick(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = CronosCyan, modifier = Modifier.size(19.dp))
@@ -2266,22 +2273,30 @@ private fun BreadcrumbBar(
         modifier = Modifier
             .fillMaxWidth()
             .glassSurface(15.dp)
+            .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 460f))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (canGoUp) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(CronosBlue.copy(alpha = 0.22f))
-                    .bounceClick(pressedScale = 0.90f, onClick = onUp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up one folder", tint = CronosCyan, modifier = Modifier.size(16.dp))
+        AnimatedVisibility(
+            visible = canGoUp,
+            enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
+            exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(CronosBlue.copy(alpha = 0.22f))
+                        .bounceClick(pressedScale = 0.88f, onClick = onUp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up one folder", tint = CronosCyan, modifier = Modifier.size(16.dp))
+                }
+                Spacer(Modifier.width(7.dp))
             }
-            Spacer(Modifier.width(7.dp))
-        } else {
+        }
+        if (!canGoUp) {
             Icon(Icons.Rounded.FolderOpen, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(7.dp))
         }
@@ -2444,18 +2459,28 @@ private fun DockBarButton(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
+    val bgColor by animateColorAsState(
+        targetValue = if (active) CronosBlue.copy(alpha = 0.24f) else Color.Transparent,
+        animationSpec = tween(170),
+        label = "dockBg",
+    )
+    val tintColor by animateColorAsState(
+        targetValue = if (active) CronosCyan else TextPrimary,
+        animationSpec = tween(170),
+        label = "dockTint",
+    )
     Column(
         modifier = modifier
             .clip(shape)
-            .background(if (active) CronosBlue.copy(alpha = 0.24f) else Color.Transparent)
-            .bounceClick(pressedScale = 0.92f, onClick = onClick)
+            .background(bgColor)
+            .bounceClick(pressedScale = 0.90f, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) CronosCyan else TextPrimary,
+            tint = tintColor,
             modifier = Modifier.size(19.dp),
         )
         Spacer(Modifier.height(2.dp))
@@ -2642,7 +2667,7 @@ private fun BrowserActionRow(icon: ImageVector, title: String, subtitle: String,
             .padding(vertical = 3.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .clickable(onClick = onClick)
+            .bounceClick(pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2659,7 +2684,7 @@ private fun BrowserActionRow(icon: ImageVector, title: String, subtitle: String,
 @Composable
 private fun UpRow(compact: Boolean, onClick: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = if (compact) 7.dp else 8.dp),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bounceClick(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 4.dp, vertical = if (compact) 7.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Upload, null, tint = TextSecondary, modifier = Modifier.size(17.dp))
@@ -2668,7 +2693,6 @@ private fun UpRow(compact: Boolean, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
     item: FileItem,
@@ -2679,30 +2703,41 @@ private fun EntryRow(
     divider: Boolean,
     onTap: () -> Unit,
     onMore: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val haptics = LocalHapticFeedback.current
-    Column(Modifier.fillMaxWidth()) {
+    val rowBg by animateColorAsState(
+        targetValue = if (selecting && checked) CronosBlue.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = tween(150),
+        label = "entrySelectedBg",
+    )
+    Column(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .combinedClickable(
+                .clip(RoundedCornerShape(12.dp))
+                .background(rowBg)
+                .bounceCombinedClick(
+                    pressedScale = 0.982f,
                     onClick = onTap,
-                    onLongClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onMore()
-                    },
+                    onLongClick = onMore,
                 )
-                .padding(horizontal = if (compact) 2.dp else 4.dp, vertical = if (compact) 7.dp else 8.dp),
+                .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = if (compact) 7.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selecting) {
-                Icon(
-                    imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = null,
-                    tint = if (checked) CronosCyan else TextSecondary,
-                    modifier = Modifier.size(if (compact) 16.dp else 19.dp),
-                )
-                Spacer(Modifier.width(6.dp))
+            AnimatedVisibility(
+                visible = selecting,
+                enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
+                exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (checked) CronosCyan else TextSecondary,
+                        modifier = Modifier.size(if (compact) 16.dp else 19.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
             }
             FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
             Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
