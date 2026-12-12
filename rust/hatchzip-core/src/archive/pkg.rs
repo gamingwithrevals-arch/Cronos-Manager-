@@ -16,7 +16,7 @@ use super::{
 };
 
 const PKG_MAGIC: &[u8; 4] = b"\x7fCNT";
-const PFS_MAGIC: u64 = 0x2013_0315;
+const PFS_MAGIC: u64 = 20_130_315;
 const PFSC_MAGIC: &[u8; 4] = b"PFSC";
 const XTS_SECTOR_SIZE: u64 = 0x1000;
 const DEFAULT_FPKG_PASSCODE: &[u8; 32] = b"00000000000000000000000000000000";
@@ -332,7 +332,10 @@ impl<'a> InnerPfsCursor<'a> {
                         &mut self.comp_buf,
                     )?;
                     self.pfsc_buf.fill(0);
-                    zlib_uncompress(&self.comp_buf, &mut self.pfsc_buf)?;
+                    if zlib_uncompress(&self.comp_buf, &mut self.pfsc_buf).is_err() {
+                        let copy_len = comp_len.min(block_len);
+                        self.pfsc_buf[..copy_len].copy_from_slice(&self.comp_buf[..copy_len]);
+                    }
                 }
                 self.cached_pfsc_idx = Some(blk_idx);
             }
@@ -391,8 +394,10 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         });
     }
 
-    let name_table = read_raw_entry(&mut reader, &entries, ENTRY_ID_NAME_TABLE, &mut protected_meta_end)?;
-    let entry_keys = read_raw_entry(&mut reader, &entries, ENTRY_ID_KEYS, &mut protected_meta_end)?;
+    let name_table =
+        read_raw_entry(&mut reader, &entries, ENTRY_ID_NAME_TABLE, &mut protected_meta_end)?;
+    let entry_keys =
+        read_raw_entry(&mut reader, &entries, ENTRY_ID_KEYS, &mut protected_meta_end)?;
 
     let mut staged = Vec::new();
     let mut seen_paths = HashSet::new();
@@ -409,15 +414,14 @@ pub fn open(storage: &Arc<Storage>, password: Option<&str>) -> Result<Opened> {
         let outer_hdr = parse_pfs_header(&super_buf)?;
         let enc_start_sector = (outer_hdr.block_size / XTS_SECTOR_SIZE).max(1);
 
-        let (xts_keys, outer_file_blocks, outer_file_size, outer_meta_end) =
-            resolve_outer_pfs(
-                storage,
-                &header,
-                &outer_hdr,
-                enc_start_sector,
-                entry_keys.as_deref(),
-                password,
-            )?;
+        let (xts_keys, outer_file_blocks, outer_file_size, outer_meta_end) = resolve_outer_pfs(
+            storage,
+            &header,
+            &outer_hdr,
+            enc_start_sector,
+            entry_keys.as_deref(),
+            password,
+        )?;
         protected_meta_end = protected_meta_end.max(outer_meta_end);
 
         let mut outer_reader = OuterPfsReader::new(
@@ -806,6 +810,24 @@ impl Read for InnerFileReader<'_> {
     }
 }
 
+fn probe_outer_pfs_image(
+    outer_reader: &mut OuterPfsReader,
+    outer_hdr: &PfsHeader,
+) -> Option<(BlockMap, u64)> {
+    let (blocks, size) = locate_pfs_image_dat(outer_reader, outer_hdr).ok()??;
+    let mut probe = [0u8; 16];
+    if size >= 16
+        && outer_reader
+            .read_outer_file_at(&blocks, outer_hdr.block_size, size, 0, &mut probe)
+            .is_ok()
+        && (&probe[..4] == PFSC_MAGIC || u64_le(&probe, 8).ok() == Some(PFS_MAGIC))
+    {
+        Some((blocks, size))
+    } else {
+        None
+    }
+}
+
 fn resolve_outer_pfs(
     storage: &Arc<Storage>,
     header: &PkgHeader,
@@ -822,9 +844,9 @@ fn resolve_outer_pfs(
             enc_start_sector,
             None,
         );
-        let (blocks, size) = locate_pfs_image_dat(&mut outer_reader, outer_hdr)?
-            .ok_or_else(|| anyhow!("pfs_image.dat not found in unencrypted outer PFS"))?;
-        return Ok((None, blocks, size, outer_reader.max_phys_end));
+        if let Some((blocks, size)) = probe_outer_pfs_image(&mut outer_reader, outer_hdr) {
+            return Ok((None, blocks, size, outer_reader.max_phys_end));
+        }
     }
 
     let candidates = build_ekpfs_candidates(&header.content_id, entry_keys, password);
@@ -837,16 +859,7 @@ fn resolve_outer_pfs(
             enc_start_sector,
             Some(keys),
         );
-        let Ok(Some((blocks, size))) = locate_pfs_image_dat(&mut outer_reader, outer_hdr) else {
-            continue;
-        };
-        let mut probe = [0u8; 16];
-        if size >= 16
-            && outer_reader
-                .read_outer_file_at(&blocks, outer_hdr.block_size, size, 0, &mut probe)
-                .is_ok()
-            && (&probe[..4] == PFSC_MAGIC || u64_le(&probe, 8).ok() == Some(PFS_MAGIC))
-        {
+        if let Some((blocks, size)) = probe_outer_pfs_image(&mut outer_reader, outer_hdr) {
             return Ok((Some(keys), blocks, size, outer_reader.max_phys_end));
         }
     }
@@ -1485,15 +1498,33 @@ fn fpkg_compute_key_variants(
 ) -> Vec<[u8; 32]> {
     let idx_be = index.to_be_bytes();
     let idx_le = index.to_le_bytes();
-    let cid_hash = sha256_slices(&[content_id]);
+    let cid36 = &content_id[..36];
+    let cid48_hash = sha256_slices(&[content_id]);
+    let cid36_hash = sha256_slices(&[cid36]);
     let pass_hash = sha256_slices(&[passcode]);
-    let idx_cid_be_hash = sha256_slices(&[&idx_be, content_id]);
-    vec![
-        sha256_slices(&[&idx_cid_be_hash, &pass_hash]),
-        sha256_slices(&[&idx_be, &cid_hash, &pass_hash]),
+    let idx_cid48_be_hash = sha256_slices(&[&idx_be, content_id]);
+    let idx_cid36_be_hash = sha256_slices(&[&idx_be, cid36]);
+    let cid48_idx_be_hash = sha256_slices(&[content_id, &idx_be]);
+    let idx_cid48_le_hash = sha256_slices(&[&idx_le, content_id]);
+    let raw = [
+        sha256_slices(&[&idx_cid48_be_hash, &pass_hash]),
+        sha256_slices(&[&idx_be, &cid48_hash, &pass_hash]),
+        sha256_slices(&[&idx_cid36_be_hash, &pass_hash]),
+        sha256_slices(&[&idx_be, &cid36_hash, &pass_hash]),
+        sha256_slices(&[&cid48_idx_be_hash, &pass_hash]),
         sha256_slices(&[&idx_be, content_id, passcode]),
+        sha256_slices(&[&idx_be, cid36, passcode]),
+        sha256_slices(&[content_id, &idx_be, passcode]),
+        sha256_slices(&[&idx_cid48_le_hash, &pass_hash]),
         sha256_slices(&[&idx_le, content_id, passcode]),
-    ]
+    ];
+    let mut out = Vec::with_capacity(raw.len());
+    for v in raw {
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
 }
 
 fn derive_entry_dk(
@@ -1505,12 +1536,16 @@ fn derive_entry_dk(
     let pass = passcode?;
     let variants = fpkg_compute_key_variants(content_id, pass, index);
     if let Some(table) = entry_keys {
-        let slot_off = 0x20usize + (index as usize) * 0x20;
-        if slot_off + 0x20 <= table.len() {
-            let expected = &table[slot_off..slot_off + 0x20];
-            for v in &variants {
-                if sha256_slices(&[v]).as_slice() == expected {
-                    return Some(*v);
+        for slot_off in [
+            (index as usize) * 0x20,
+            0x20usize + (index as usize) * 0x20,
+        ] {
+            if slot_off + 0x20 <= table.len() {
+                let expected = &table[slot_off..slot_off + 0x20];
+                for v in &variants {
+                    if sha256_slices(&[v]).as_slice() == expected {
+                        return Some(*v);
+                    }
                 }
             }
         }
