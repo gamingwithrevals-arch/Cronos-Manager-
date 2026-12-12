@@ -49,7 +49,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -155,7 +158,6 @@ import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.FastScrollbar
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassChip
-import com.cronoszip.app.ui.components.GlassModalCard
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.bounceClick
@@ -339,7 +341,15 @@ private fun unreadableMessage(path: String): String =
 private fun mountLabelOf(context: Context, treeUri: Uri): String = FileScan.mountLabel(context, treeUri)
 
 private fun pathTitle(context: Context, path: String): String {
-    if (!SafStorage.isSaf(path)) return path
+    if (!SafStorage.isSaf(path)) {
+        val root = internalRoot()
+        return when {
+            path == root -> "Internal"
+            path.startsWith("$root/") -> path.substringAfterLast('/').ifBlank { "Internal" }
+            path == "/" -> "Root /"
+            else -> path.substringAfterLast('/').ifBlank { path }
+        }
+    }
     val uri = Uri.parse(path)
     val tree = treeUriOf(uri) ?: return "Storage"
     val label = mountLabelOf(context, tree)
@@ -608,6 +618,8 @@ fun FileManagerScreen(
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
+    var showQuickCreateSheet by remember { mutableStateOf(false) }
+    var showSortSheet by remember { mutableStateOf(false) }
     var showQuickNewFolder by remember { mutableStateOf(false) }
     var quickFolderName by remember { mutableStateOf("") }
     var showQuickNewFile by remember { mutableStateOf(false) }
@@ -1096,11 +1108,11 @@ fun FileManagerScreen(
             title = activePane.category?.label ?: "Files",
             itemCount = if (granted) activeData.entries.size else null,
             split = split,
-            activeIndex = activeIndex,
-            onSelectPane = { activeIndex = it },
         )
-        Spacer(Modifier.height(6.dp))
-        FilesChipStrip(unifiedLocationChips)
+        if (unifiedLocationChips.size > 1) {
+            Spacer(Modifier.height(6.dp))
+            FilesChipStrip(unifiedLocationChips)
+        }
         Spacer(Modifier.height(6.dp))
         AnimatedVisibility(
             visible = searchOpen,
@@ -1118,16 +1130,6 @@ fun FileManagerScreen(
                 )
                 Spacer(Modifier.height(6.dp))
             }
-        }
-        if (granted && !searchOpen) {
-            BreadcrumbBar(
-                path = activePane.path,
-                root = root,
-                categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
-                fallbackTitle = pathTitle(context, activePane.path),
-                onNavigate = { target -> navigate(activePane, target) },
-            )
-            Spacer(Modifier.height(6.dp))
         }
         if (batch.items.isNotEmpty()) {
             BatchPill(batch = batch, onClick = { showBatch = true })
@@ -1336,6 +1338,19 @@ fun FileManagerScreen(
             }
         }
 
+        if (granted && !searchOpen && activeTransfer == null) {
+            Spacer(Modifier.height(6.dp))
+            BreadcrumbBar(
+                path = activePane.path,
+                root = root,
+                categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                fallbackTitle = pathTitle(context, activePane.path),
+                canGoUp = upTarget != null,
+                onUp = { up(activePane) },
+                onNavigate = { target -> navigate(activePane, target) },
+            )
+        }
+
         val showCommandDock = granted && activeTransfer == null && sel.clipboard == null && !sel.selecting
         AnimatedVisibility(
             visible = showCommandDock,
@@ -1343,13 +1358,11 @@ fun FileManagerScreen(
             exit = cronosDockExit(),
         ) {
             Column {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 BrowserCommandDock(
                     split = split,
                     searchOpen = searchOpen,
                     canCreate = activePane.category == null,
-                    sortMode = sortMode,
-                    descending = descending,
                     onToggleSearch = {
                         if (searchOpen) {
                             query = ""
@@ -1362,13 +1375,8 @@ fun FileManagerScreen(
                         split = !split
                         activeIndex = 0
                     },
-                    onNewFolder = {
-                        quickFolderName = ""
-                        showQuickNewFolder = true
-                    },
-                    onNewFile = { showQuickNewFile = true },
-                    onCycleSort = cycleSort,
-                    onToggleDirection = { descending = !descending },
+                    onCreate = { showQuickCreateSheet = true },
+                    onSort = { showSortSheet = true },
                     onMore = { showBrowserMenu = true },
                 )
             }
@@ -1540,6 +1548,85 @@ fun FileManagerScreen(
         )
     }
 
+    if (showQuickCreateSheet) {
+        CronosBottomSheet(onDismissRequest = { showQuickCreateSheet = false }, glow = CronosCyan) {
+            Text("Create new", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "In ${pathTitle(context, activePane.path)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(12.dp))
+            BrowserActionRow(Icons.Rounded.CreateNewFolder, "New folder", "Create an empty folder here") {
+                showQuickCreateSheet = false
+                quickFolderName = ""
+                showQuickNewFolder = true
+            }
+            BrowserActionRow(Icons.Rounded.NoteAdd, "New file", "Create an empty text or config file here") {
+                showQuickCreateSheet = false
+                showQuickNewFile = true
+            }
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("Cancel", Modifier.fillMaxWidth()) { showQuickCreateSheet = false }
+        }
+    }
+
+    if (showSortSheet) {
+        CronosBottomSheet(onDismissRequest = { showSortSheet = false }, glow = CronosCyan) {
+            Text("Sort files", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            SortMode.entries.forEach { mode ->
+                val picked = mode == sortMode
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (picked) CronosBlue.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
+                        .clickable {
+                            sortMode = mode
+                            showSortSheet = false
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (picked) TextPrimary else TextSecondary,
+                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (picked) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassChip(
+                    text = "Ascending (A→Z)",
+                    selected = !descending,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    descending = false
+                    showSortSheet = false
+                }
+                GlassChip(
+                    text = "Descending (Z→A)",
+                    selected = descending,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    descending = true
+                    showSortSheet = false
+                }
+            }
+        }
+    }
+
     if (showQuickNewFile) {
         NewFileDialog(activePane.path, { message = it; refresh++ }) { showQuickNewFile = false }
     }
@@ -1659,23 +1746,31 @@ private fun PaneView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (highlighted) CronosCyan else Color.White.copy(alpha = 0.22f)),
+                )
+                Spacer(Modifier.width(6.dp))
                 Text(
                     text = category?.label ?: pathTitle(context, pane.path),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (highlighted) CronosCyan else TextSecondary,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (highlighted) TextPrimary else TextSecondary,
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(4.dp))
                 Text(
-                    text = pluralItems(data.entries.size),
+                    text = "${data.entries.size}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = if (highlighted) CronosCyan else TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -1710,7 +1805,7 @@ private fun PaneView(
                 }
                 else -> {
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
                         if (hasUp && category == null) {
                             item(key = "..up..") {
                                 UpRow(compact = compact) {
@@ -1776,7 +1871,8 @@ private fun PaneView(
                     color = TextSecondary,
                 )
                 Spacer(Modifier.height(12.dp))
-                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                val sheetScrollMax = (LocalConfiguration.current.screenHeightDp * 0.52f).dp
+                Column(modifier = Modifier.heightIn(max = sheetScrollMax).verticalScroll(rememberScrollState())) {
                     if (isBundle && !SafStorage.isSaf(item.path)) {
                         ActionSheetRow(Icons.Rounded.Apps, "Install app bundle (XAPK / APKS)", Success) {
                             actionItem = null
@@ -2095,6 +2191,8 @@ private fun BreadcrumbBar(
     root: String,
     categoryLabel: String?,
     fallbackTitle: String,
+    canGoUp: Boolean,
+    onUp: () -> Unit,
     onNavigate: (String) -> Unit,
 ) {
     val crumbs = remember(path, root, categoryLabel) {
@@ -2110,12 +2208,26 @@ private fun BreadcrumbBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glassSurface(14.dp)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .glassSurface(15.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.FolderOpen, null, tint = CronosCyan, modifier = Modifier.size(15.dp))
-        Spacer(Modifier.width(7.dp))
+        if (canGoUp) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(CronosBlue.copy(alpha = 0.22f))
+                    .bounceClick(pressedScale = 0.90f, onClick = onUp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up one folder", tint = CronosCyan, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(7.dp))
+        } else {
+            Icon(Icons.Rounded.FolderOpen, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(7.dp))
+        }
         if (crumbs.isEmpty()) {
             Text(
                 text = categoryLabel ?: fallbackTitle,
@@ -2143,13 +2255,13 @@ private fun BreadcrumbBar(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = !isLast) { onNavigate(crumb.path) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = 5.dp, vertical = 3.dp),
                     )
                     if (!isLast) {
                         Icon(
                             imageVector = Icons.Rounded.ChevronRight,
                             contentDescription = null,
-                            tint = TextSecondary.copy(alpha = 0.55f),
+                            tint = TextSecondary.copy(alpha = 0.50f),
                             modifier = Modifier.size(15.dp),
                         )
                     }
@@ -2164,8 +2276,6 @@ private fun TopBar(
     title: String,
     itemCount: Int?,
     split: Boolean,
-    activeIndex: Int,
-    onSelectPane: (Int) -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp, end = 2.dp),
@@ -2181,9 +2291,19 @@ private fun TopBar(
             modifier = Modifier.weight(1f),
         )
         if (split) {
-            GlassChip(text = "Left", selected = activeIndex == 0) { onSelectPane(0) }
-            Spacer(Modifier.width(6.dp))
-            GlassChip(text = "Right", selected = activeIndex == 1) { onSelectPane(1) }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(CronosBlue.copy(alpha = 0.22f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Dual pane",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CronosCyan,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         } else if (itemCount != null) {
             Box(
                 modifier = Modifier
@@ -2207,114 +2327,89 @@ private fun BrowserCommandDock(
     split: Boolean,
     searchOpen: Boolean,
     canCreate: Boolean,
-    sortMode: SortMode,
-    descending: Boolean,
     onToggleSearch: () -> Unit,
     onToggleSplit: () -> Unit,
-    onNewFolder: () -> Unit,
-    onNewFile: () -> Unit,
-    onCycleSort: () -> Unit,
-    onToggleDirection: () -> Unit,
+    onCreate: () -> Unit,
+    onSort: () -> Unit,
     onMore: () -> Unit,
 ) {
-    LazyRow(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .glassSurface(20.dp)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        item {
-            DockActionChip(
-                icon = Icons.Rounded.Search,
-                label = "Search",
-                active = searchOpen,
-                onClick = onToggleSearch,
-            )
-        }
-        item {
-            DockActionChip(
-                icon = if (split) Icons.Rounded.ViewAgenda else Icons.Rounded.ViewColumn,
-                label = if (split) "Single" else "Dual",
-                active = split,
-                onClick = onToggleSplit,
-            )
-        }
+        DockBarButton(
+            icon = Icons.Rounded.Search,
+            label = "Search",
+            active = searchOpen,
+            modifier = Modifier.weight(1f),
+            onClick = onToggleSearch,
+        )
+        DockBarButton(
+            icon = if (split) Icons.Rounded.ViewAgenda else Icons.Rounded.ViewColumn,
+            label = if (split) "Single" else "Dual",
+            active = split,
+            modifier = Modifier.weight(1f),
+            onClick = onToggleSplit,
+        )
         if (canCreate) {
-            item {
-                DockActionChip(
-                    icon = Icons.Rounded.CreateNewFolder,
-                    label = "Folder",
-                    onClick = onNewFolder,
-                )
-            }
-            item {
-                DockActionChip(
-                    icon = Icons.Rounded.NoteAdd,
-                    label = "File",
-                    onClick = onNewFile,
-                )
-            }
-        }
-        item {
-            DockActionChip(
-                icon = Icons.Rounded.Sort,
-                label = "${sortMode.label} ${if (descending) "↓" else "↑"}",
-                onClick = onCycleSort,
+            DockBarButton(
+                icon = Icons.Rounded.Add,
+                label = "New",
+                modifier = Modifier.weight(1f),
+                onClick = onCreate,
             )
         }
-        item {
-            GlassChip(
-                text = if (descending) "Z→A" else "A→Z",
-                selected = descending,
-                onClick = onToggleDirection,
-            )
-        }
-        item {
-            DockActionChip(
-                icon = Icons.Rounded.MoreHoriz,
-                label = "More",
-                onClick = onMore,
-            )
-        }
+        DockBarButton(
+            icon = Icons.Rounded.Sort,
+            label = "Sort",
+            modifier = Modifier.weight(1f),
+            onClick = onSort,
+        )
+        DockBarButton(
+            icon = Icons.Rounded.MoreHoriz,
+            label = "More",
+            modifier = Modifier.weight(1f),
+            onClick = onMore,
+        )
     }
 }
 
 @Composable
-private fun DockActionChip(
+private fun DockBarButton(
     icon: ImageVector,
     label: String,
     active: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .clip(shape)
-            .background(if (active) CronosBlue.copy(alpha = 0.26f) else GlassWhite.copy(alpha = 0.06f))
-            .border(
-                0.8.dp,
-                if (active) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.10f),
-                shape,
-            )
-            .bounceClick(pressedScale = 0.94f, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(if (active) CronosBlue.copy(alpha = 0.24f) else Color.Transparent)
+            .bounceClick(pressedScale = 0.92f, onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = if (active) CronosCyan else TextPrimary,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(19.dp),
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = if (active) TextPrimary else TextSecondary,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 10.sp,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -2629,8 +2724,7 @@ private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: ()
 
 @Composable
 private fun BatchDialog(batch: BatchState, onStop: () -> Unit, onHide: () -> Unit, onClose: () -> Unit) {
-    Dialog(onDismissRequest = { if (batch.running) onHide() else onClose() }) {
-        GlassModalCard(glow = CronosCyan) {
+    CronosBottomSheet(onDismissRequest = { if (batch.running) onHide() else onClose() }, glow = CronosCyan) {
             Text("Batch extract", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(4.dp))
             Text(
@@ -2654,7 +2748,6 @@ private fun BatchDialog(batch: BatchState, onStop: () -> Unit, onHide: () -> Uni
             } else {
                 PrimaryButton("Close", Modifier.fillMaxWidth(), onClick = onClose)
             }
-        }
     }
 }
 
@@ -2706,13 +2799,13 @@ private fun InfoDialog(
         FileOpener.mimeFor(item.name) == "*/*" -> "File"
         else -> FileOpener.mimeFor(item.name)
     }
-    Dialog(onDismissRequest = onDismiss) {
-        GlassModalCard(glow = CronosCyan) {
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
             Text("Properties", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(8.dp))
             Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
-            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+            val infoScrollMax = (LocalConfiguration.current.screenHeightDp * 0.48f).dp
+            Column(Modifier.heightIn(max = infoScrollMax).verticalScroll(rememberScrollState())) {
                 InfoRow("Type", typeText)
                 InfoRow("Size", sizeText)
                 if (d != null && d.isDirectory) InfoRow("Items inside", "${d.items} (direct)")
@@ -2757,7 +2850,6 @@ private fun InfoDialog(
             }
             Spacer(Modifier.height(16.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
-        }
     }
 }
 

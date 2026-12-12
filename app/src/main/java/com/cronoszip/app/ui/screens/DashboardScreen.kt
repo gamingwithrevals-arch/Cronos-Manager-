@@ -30,11 +30,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -49,7 +49,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
@@ -107,6 +106,7 @@ import com.cronoszip.app.ui.components.VolumeSpace
 import com.cronoszip.app.ui.components.bounceClick
 import com.cronoszip.app.ui.components.cronosOverlayEnter
 import com.cronoszip.app.ui.components.cronosOverlayExit
+import com.cronoszip.app.ui.components.onAccentColor
 import com.cronoszip.app.ui.components.volumeSpace
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -151,7 +151,7 @@ private data class MiniTileSpec(
 fun DashboardScreen(
     onOpenBrowse: (category: String?, folder: String?) -> Unit,
     @Suppress("UNUSED_PARAMETER") onOpenSearch: () -> Unit = {},
-    onOpenExtract: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onOpenExtract: () -> Unit,
     onOpenBackupApps: () -> Unit,
     onOpenLan: () -> Unit,
     onOpenArchive: (String) -> Unit = {},
@@ -195,18 +195,19 @@ fun DashboardScreen(
         }
     }
 
-    val primaryBento = listOf(
-        BentoSpec("Internal", "All folders", Icons.Rounded.Storage, CronosBlue) { onOpenBrowse(null, rootPath) },
+    val quickAccessCards = listOf(
+        BentoSpec("Quick Extract", "All archives", Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
         BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, CronosCyan) { onOpenBrowse("Downloads", null) },
-        BentoSpec("Archives", "ZIP, 7Z, RAR, PKG", Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
-        BentoSpec("APKs", "Install & bundles", Icons.Rounded.Apps, Success) { onOpenBrowse("Apk", null) },
+        BentoSpec("Quick Share", "Wi-Fi & FTP", Icons.Rounded.Wifi, CronosBlue, onOpenLan),
+        BentoSpec("Backup Apps", "Export APK", Icons.Rounded.Apps, Success, onOpenBackupApps),
     )
 
-    val mediaStrip = listOf(
+    val quickMediaRow = listOf(
         MiniTileSpec("Images", Icons.Rounded.Image, CronosBlue) { onOpenBrowse("Images", null) },
         MiniTileSpec("Videos", Icons.Rounded.PlayArrow, Color(0xFFFF4D8D)) { onOpenBrowse("Movies", null) },
         MiniTileSpec("Audio", Icons.Rounded.MusicNote, Color(0xFFFF9F43)) { onOpenBrowse("Music", null) },
         MiniTileSpec("Docs", Icons.Rounded.Description, Warning) { onOpenBrowse("Documents", null) },
+        MiniTileSpec("APKs", Icons.Rounded.Android, Success) { onOpenBrowse("Apk", null) },
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -214,76 +215,72 @@ fun DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = if (compact) 12.dp else 16.dp)
-                .padding(top = 8.dp, bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = if (compact) 12.dp else 16.dp),
         ) {
-            DashHeader(onExtract = onOpenExtract)
-            DashSearchPill(onClick = { showSearch = true })
-
-            if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
-
-            pausedArchives.firstOrNull()?.let { paused ->
-                ResumeBannerCard(
-                    archive = paused,
-                    extraCount = (pausedArchives.size - 1).coerceAtLeast(0),
-                    onClick = { onOpenArchive(paused.archivePath) },
-                )
-            }
-
-            GlassCard(
-                modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
-                contentPadding = PaddingValues(if (compact) 14.dp else 16.dp),
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                DashStorageSummary(space = space, compact = compact)
-            }
+                DashHeader()
 
-            SectionLabel("Quick Access")
-            primaryBento.chunked(2).forEach { pair ->
+                if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
+
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
+                    contentPadding = PaddingValues(if (compact) 14.dp else 16.dp),
+                ) {
+                    DashStorageSummary(space = space, compact = compact)
+                }
+
+                pausedArchives.firstOrNull()?.let { paused ->
+                    ResumeBannerCard(
+                        archive = paused,
+                        extraCount = (pausedArchives.size - 1).coerceAtLeast(0),
+                        onClick = { onOpenArchive(paused.archivePath) },
+                    )
+                }
+
+                if (externalDrives.isNotEmpty()) {
+                    SectionLabel("External Storage", trailing = externalDrives.size.toString())
+                    externalDrives.forEach { drive ->
+                        ExternalDriveCard(drive = drive) {
+                            drive.path?.let { onOpenBrowse(null, it) }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+                SectionLabel("Quick Access")
+
+                quickAccessCards.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        pair.forEach { item ->
+                            BentoPrimaryCard(spec = item, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    pair.forEach { item ->
-                        BentoPrimaryCard(spec = item, modifier = Modifier.weight(1f))
+                    quickMediaRow.forEach { item ->
+                        MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
                     }
                 }
             }
 
-            SectionLabel("Library")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                mediaStrip.forEach { item ->
-                    MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
-                }
-            }
-
-            SectionLabel("Tools")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                BentoPrimaryCard(
-                    spec = BentoSpec("Quick Share", "Wi-Fi & FTP", Icons.Rounded.Wifi, CronosCyan, onOpenLan),
-                    modifier = Modifier.weight(1f),
-                )
-                BentoPrimaryCard(
-                    spec = BentoSpec("Backup Apps", "Export .apks", Icons.Rounded.Apps, Success, onOpenBackupApps),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            if (externalDrives.isNotEmpty()) {
-                SectionLabel("External Storage", trailing = externalDrives.size.toString())
-                externalDrives.forEach { drive ->
-                    ExternalDriveCard(drive = drive) {
-                        drive.path?.let { onOpenBrowse(null, it) }
-                    }
-                }
-            }
+            DashSearchPill(
+                onClick = { showSearch = true },
+                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+            )
         }
 
         AnimatedVisibility(
@@ -357,19 +354,19 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun DashHeader(onExtract: () -> Unit) {
+private fun DashHeader() {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .size(40.dp)
                 .clip(RoundedCornerShape(13.dp))
                 .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.FolderOpen, null, tint = Color.White, modifier = Modifier.size(22.dp))
+            Icon(Icons.Rounded.FolderOpen, null, tint = onAccentColor(), modifier = Modifier.size(21.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -387,34 +384,24 @@ private fun DashHeader(onExtract: () -> Unit) {
                 color = TextSecondary,
             )
         }
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(CronosBlue.copy(alpha = 0.22f))
-                .border(0.8.dp, CronosCyan.copy(alpha = 0.42f), RoundedCornerShape(50))
-                .bounceClick(pressedScale = 0.94f, onClick = onExtract)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Rounded.Archive, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Extract", style = MaterialTheme.typography.labelMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-        }
     }
 }
 
 @Composable
-private fun DashSearchPill(onClick: () -> Unit) {
+private fun DashSearchPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .liquidGlass(radius = 16.dp)
+            .height(48.dp)
+            .liquidGlass(radius = 18.dp, glow = CronosCyan)
             .bounceClick(pressedScale = 0.98f, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = TextSecondary, modifier = Modifier.size(19.dp))
+        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = CronosCyan, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         Text(
             text = "Search files, games, archives…",
@@ -442,12 +429,12 @@ private fun ResumeBannerCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Warning.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = Warning, modifier = Modifier.size(22.dp))
+                Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = Warning, modifier = Modifier.size(21.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -480,23 +467,23 @@ private fun BentoPrimaryCard(
         modifier = modifier.bounceClick(pressedScale = 0.96f, onClick = spec.onClick),
         shape = RoundedCornerShape(20.dp),
         glow = spec.color,
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
                     .background(spec.color.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(21.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(19.dp))
             }
-            Spacer(Modifier.width(11.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = spec.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.labelLarge,
                     color = TextPrimary,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -521,21 +508,21 @@ private fun MiniCategoryTile(
 ) {
     GlassCard(
         modifier = modifier.bounceClick(pressedScale = 0.94f, onClick = spec.onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(17.dp),
         glow = spec.color,
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 11.dp),
     ) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(spec.color.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(19.dp))
+                Icon(spec.icon, contentDescription = spec.title, tint = spec.color, modifier = Modifier.size(17.dp))
             }
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = spec.title,
                 style = MaterialTheme.typography.labelSmall,
@@ -598,50 +585,6 @@ private fun DashboardSearchOverlay(
             .safeDrawingPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            BackCircle(onClick = onDismiss)
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(GlassWhite.copy(alpha = 0.08f))
-                    .border(0.8.dp, CronosCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
-                    .padding(start = 14.dp, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                    singleLine = true,
-                    cursorBrush = SolidColor(CronosCyan),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, color = TextPrimary),
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) {
-                                Text("Search internal, external & app storage…", color = TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            inner()
-                        }
-                    },
-                )
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(17.dp))
-                    }
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -723,6 +666,50 @@ private fun DashboardSearchOverlay(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BackCircle(onClick = onDismiss)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(GlassWhite.copy(alpha = 0.08f))
+                    .border(0.8.dp, CronosCyan.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    singleLine = true,
+                    cursorBrush = SolidColor(CronosCyan),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, color = TextPrimary),
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
+                                Text("Search internal, external & app storage…", color = TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            inner()
+                        }
+                    },
+                )
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = TextSecondary, modifier = Modifier.size(17.dp))
                     }
                 }
             }

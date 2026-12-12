@@ -9,8 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,8 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,31 +39,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.cronoszip.app.service.etaText
-import com.cronoszip.app.ui.components.BackCircle
-import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.CronosBottomSheet
 import com.cronoszip.app.ui.components.PrimaryButton
+import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
+import com.cronoszip.app.ui.components.StatusPill
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
+import com.cronoszip.app.util.prettyFormat
 import com.cronoszip.app.viewmodel.CronosViewModel
 
 private const val ARCHIVE_MAX_SHOWN = 300
-
-private data class DuplicateOption(val mode: String, val label: String)
-
-private val duplicateOptions = listOf(
-    DuplicateOption("none", "Ask"),
-    DuplicateOption("replace", "Replace"),
-    DuplicateOption("skip", "Skip"),
-    DuplicateOption("both", "Keep both"),
-)
 
 private fun archiveNameOf(path: String): String = path.substringAfterLast('/').ifEmpty { path }
 
@@ -93,6 +80,7 @@ fun ArchiveViewerScreen(
     val listing = detailsState.list?.takeIf { it.archive == path }
     val loadError = if (listing == null) detailsState.error else null
     val entries = listing?.entries.orEmpty()
+    val formatStr = listing?.format ?: activeCheck?.format.orEmpty()
 
     BackHandler(enabled = query.isNotBlank()) {
         query = ""
@@ -156,25 +144,15 @@ fun ArchiveViewerScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            BackCircle(onClick = onBack)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "CRONOS MANAGER",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CronosCyan,
-                    letterSpacing = 1.4.sp,
-                )
-                Text(
-                    text = listing?.displayName ?: activeCheck?.displayName ?: archiveNameOf(path),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        ScreenHeader(
+            title = "Archive",
+            onBack = onBack,
+            trailing = {
+                if (formatStr.isNotBlank()) {
+                    StatusPill(text = prettyFormat(formatStr), color = CronosCyan)
+                }
+            },
+        )
 
         Column(
             modifier = Modifier
@@ -182,20 +160,22 @@ fun ArchiveViewerScreen(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
         ) {
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(6.dp))
             ArchiveHeroCard(
                 name = listing?.displayName ?: activeCheck?.displayName ?: archiveNameOf(path),
-                format = listing?.format ?: activeCheck?.format.orEmpty(),
+                format = formatStr,
                 entries = listing?.entryCount ?: activeCheck?.entryCount ?: 0,
                 packed = listing?.archiveSize ?: activeCheck?.archiveSize ?: 0L,
                 unpacked = listing?.totalSize ?: activeCheck?.uncompressedSize ?: 0L,
             )
+
             loadError?.let {
                 Spacer(Modifier.height(10.dp))
                 Text(text = it, style = MaterialTheme.typography.bodySmall, color = Warning)
             }
+
             if (started) {
-                ArchiveSectionLabel("Progress")
+                Spacer(Modifier.height(12.dp))
                 ArchiveProgressCard(
                     status = when {
                         running -> "Extracting · ${etaText(extraction.done, extraction.total, extraction.speed)}"
@@ -212,52 +192,30 @@ fun ArchiveViewerScreen(
                     count = extracted.size,
                 )
             }
-            ArchiveSectionLabel("Space plan")
+
+            Spacer(Modifier.height(12.dp))
             ArchivePlanCard(
                 plan = activeCheck?.plan,
                 refreshing = viewModel.isRefreshingPlan,
                 inPlaceRefusal = activeCheck?.inPlaceRefusal,
             )
-            ArchiveSectionLabel("Destination")
-            ArchiveDestinationCard(
+
+            ArchiveSectionLabel("Extraction Settings")
+            ArchiveUnifiedSettingsCard(
                 output = activeCheck?.output.orEmpty(),
-                enabled = !running && activeCheck != null,
-                onChange = onChooseFolder,
-            )
-            ArchiveSectionLabel("Options")
-            ArchiveOptionsCard(
                 keepArchive = options.keepArchive,
                 keepFreeBytes = options.keepFree,
-                enabled = !running && activeCheck != null && activeCheck.resuming != true,
+                replaceMode = options.replaceMode,
+                enabled = !running && activeCheck != null,
+                canChangeOptions = !running && activeCheck != null && activeCheck.resuming != true,
+                onChangeFolder = onChooseFolder,
                 onKeepArchive = { viewModel.updateOptions(options.copy(keepArchive = it)) },
                 onKeepFree = { viewModel.updateOptions(options.copy(keepFree = it)) },
+                onReplaceMode = { viewModel.updateReplaceMode(it) },
             )
-            Spacer(Modifier.height(10.dp))
-            Column(modifier = Modifier.fillMaxWidth().archiveSurface(24.dp).padding(14.dp)) {
-                Text(
-                    text = "If files already exist",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "Choose how duplicate files in the destination folder are handled.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(10.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(duplicateOptions) { opt ->
-                        GlassChip(
-                            text = opt.label,
-                            selected = options.replaceMode == opt.mode,
-                            onClick = { if (!running) viewModel.updateReplaceMode(opt.mode) },
-                        )
-                    }
-                }
-            }
+
             ArchiveSectionLabel("Contents")
-            Column(modifier = Modifier.fillMaxWidth().archiveSurface(24.dp).padding(14.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().liquidGlass(22.dp).padding(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
                     verticalAlignment = Alignment.CenterVertically,
@@ -267,6 +225,7 @@ fun ArchiveViewerScreen(
                         text = "$count ${if (count == 1) "file or folder" else "files and folders"}",
                         style = MaterialTheme.typography.titleSmall,
                         color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
                     Icon(
@@ -312,13 +271,13 @@ fun ArchiveViewerScreen(
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
         }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.8.dp)
                 .background(Color.White.copy(alpha = 0.08f)),
         )
         Spacer(Modifier.height(10.dp))
@@ -345,8 +304,8 @@ fun ArchiveViewerScreen(
             else -> PrimaryButton(
                 text = when {
                     blockedInPlace -> "Enable Keep archive first"
-                    options.keepArchive -> "Extract and keep archive"
-                    else -> "Extract this archive"
+                    options.keepArchive -> "Extract & keep archive"
+                    else -> "Extract archive"
                 },
                 icon = Icons.Rounded.Upload,
                 modifier = Modifier.fillMaxWidth(),
@@ -359,51 +318,52 @@ fun ArchiveViewerScreen(
                 },
             )
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
     }
 
     if (showConflictDialog) {
         CronosBottomSheet(onDismissRequest = { showConflictDialog = false }, glow = Warning) {
-                Text(
-                    text = "Files already exist",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = extraction.errorMessage
-                        ?: "Some files already exist in the destination folder. How should Cronos Manager handle them?",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(14.dp))
-                PrimaryButton(
-                    text = "Replace existing",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { extractWithMode("replace") },
-                )
-                Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Skip existing",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { extractWithMode("skip") },
-                )
-                Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Keep both",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { extractWithMode("both") },
-                )
-                Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Cancel",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        showConflictDialog = false
-                        viewModel.resetExtraction()
-                        started = false
-                    },
-                )
+            Text(
+                text = "Files already exist",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = extraction.errorMessage
+                    ?: "Some files already exist in the destination folder. How should Cronos Manager handle them?",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(14.dp))
+            PrimaryButton(
+                text = "Replace existing",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { extractWithMode("replace") },
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Skip existing",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { extractWithMode("skip") },
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Keep both",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { extractWithMode("both") },
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Cancel",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    showConflictDialog = false
+                    viewModel.resetExtraction()
+                    started = false
+                },
+            )
         }
     }
 }

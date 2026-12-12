@@ -197,7 +197,7 @@ fun ExtractSetupScreen(
                 trailing = if (viewModel.isRefreshingPlan) "Rechecking…" else null,
             )
         }
-        item { SpacePlanCard(check = check, refreshing = viewModel.isRefreshingPlan) }
+        item { ArchivePlanCard(plan = check.plan, refreshing = viewModel.isRefreshingPlan, inPlaceRefusal = check.inPlaceRefusal) }
 
         if (check.inPlaceRefusal != null && !options.keepArchive) {
             item {

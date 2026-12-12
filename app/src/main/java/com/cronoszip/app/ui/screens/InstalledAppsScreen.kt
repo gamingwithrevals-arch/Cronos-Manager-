@@ -72,6 +72,7 @@ import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.bounceClick
 import com.cronoszip.app.ui.components.cronosDockEnter
 import com.cronoszip.app.ui.components.cronosDockExit
+import com.cronoszip.app.ui.components.onAccentColor
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
 import com.cronoszip.app.ui.theme.GlassWhite
@@ -570,7 +571,7 @@ private fun AppsSegmentPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = if (selected) Color.White else TextSecondary,
+            color = if (selected) onAccentColor() else TextSecondary,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
