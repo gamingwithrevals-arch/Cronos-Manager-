@@ -63,7 +63,7 @@ class FtpRemote(
     private var client: FTPClient = newClient()
 
     private fun newClient(): FTPClient = FTPClient().apply {
-        socketFactory = FastSocketFactory()
+        setSocketFactory(FastSocketFactory())
         connectTimeout = 10_000
         defaultTimeout = 60_000
         controlEncoding = "UTF-8"
