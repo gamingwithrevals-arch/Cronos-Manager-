@@ -20,6 +20,7 @@ import java.net.BindException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +45,7 @@ object LanShare {
 
 class LanServerService : Service() {
     private var server: FtpServer? = null
+    private var activePort: Int = LanShare.DEFAULT_PORT
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -55,7 +57,12 @@ class LanServerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (server == null) startSharing()
+        if (server == null) {
+            startSharing()
+        } else {
+            val addresses = localAddresses()
+            LanShare.publish(LanShare.Status(running = true, addresses = addresses, port = activePort))
+        }
         return START_STICKY
     }
 
@@ -108,6 +115,7 @@ class LanServerService : Service() {
             return
         }
 
+        activePort = boundPort
         acquireLocks()
         val label = addresses.firstOrNull()?.let { "ftp://$it:$boundPort" } ?: "Port $boundPort (no Wi-Fi)"
         promoteToForeground(notification(label))
@@ -129,6 +137,7 @@ class LanServerService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
+    @Suppress("DEPRECATION")
     private fun acquireLocks() {
         val power = getSystemService(PowerManager::class.java)
         wakeLock = power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CronosManager:lan")?.apply {
@@ -187,14 +196,26 @@ class LanServerService : Service() {
     }
 
     private fun localAddresses(): List<String> {
-        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
-        return Collections.list(interfaces)
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { Collections.list(it.inetAddresses) }
-            .filterIsInstance<Inet4Address>()
-            .filter { !it.isLoopbackAddress }
-            .mapNotNull { it.hostAddress }
-            .distinct()
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return emptyList()
+        val scored = mutableListOf<Pair<Int, String>>()
+        for (iface in Collections.list(interfaces)) {
+            if (!iface.isUp || iface.isLoopback) continue
+            val name = iface.name.lowercase(Locale.ROOT)
+            val priority = when {
+                name.startsWith("wlan") || name.startsWith("swlan") || name.startsWith("ap") || name.startsWith("softap") -> 0
+                name.startsWith("eth") || name.startsWith("usb") || name.startsWith("rndis") -> 1
+                name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet") || name.startsWith("ccmni") -> 4
+                else -> 2
+            }
+            for (addr in Collections.list(iface.inetAddresses)) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    val host = addr.hostAddress ?: continue
+                    val ipBonus = if (host.startsWith("192.168.")) 0 else 1
+                    scored.add((priority * 2 + ipBonus) to host)
+                }
+            }
+        }
+        return scored.sortedBy { it.first }.map { it.second }.distinct()
     }
 
     companion object {
