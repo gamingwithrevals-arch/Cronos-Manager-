@@ -107,7 +107,7 @@ fun ArchiveHeroCard(name: String, format: String, entries: Int, packed: Long, un
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.MiddleEllipsis,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "$fmtLabel · $entries ${if (entries == 1) "entry" else "entries"}",
@@ -192,7 +192,7 @@ fun ArchivePlanCard(
 
             val note = when {
                 inPlaceRefusal != null && !plan.keepArchive ->
-                    "$inPlaceRefusal Enable "Keep the archive" below to extract."
+                    "$inPlaceRefusal Enable \"Keep the archive\" below to extract."
                 plan.archiveKeptWhole ->
                     "Compressed tar streams stay whole until finished, so standard extraction space is needed."
                 !plan.reclaims ->
