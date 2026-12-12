@@ -86,6 +86,8 @@
                 <data android:mimeType="application/gzip" />
                 <data android:mimeType="application/x-gzip" />
                 <data android:mimeType="application/x-xz" />
+                <data android:mimeType="application/x-bzip2" />
+                <data android:mimeType="application/zstd" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -102,6 +104,13 @@
                 <data android:pathPattern=".*\\.gz" />
                 <data android:pathPattern=".*\\.tgz" />
                 <data android:pathPattern=".*\\.xz" />
+                <data android:pathPattern=".*\\.txz" />
+                <data android:pathPattern=".*\\.bz2" />
+                <data android:pathPattern=".*\\.tbz2" />
+                <data android:pathPattern=".*\\.tbz" />
+                <data android:pathPattern=".*\\.zst" />
+                <data android:pathPattern=".*\\.tzst" />
+                <data android:pathPattern=".*\\.z01" />
                 <data android:pathPattern=".*\\.pkg" />
             </intent-filter>
             <intent-filter>
