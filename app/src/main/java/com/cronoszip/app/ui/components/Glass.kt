@@ -3,6 +3,11 @@ package com.cronoszip.app.ui.components
 import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -208,9 +214,13 @@ fun CronosBottomSheet(
                     .fillMaxWidth()
                     .widthIn(max = 540.dp)
                     .heightIn(max = maxSheetHeight)
+                    .sheetSlideIn()
                     .clip(sheetShape)
                     .background(sheetBg)
                     .border(0.8.dp, sheetRim, sheetShape)
+                    .animateContentSize(
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
+                    )
                     .padding(contentPadding),
             ) {
                 Box(
@@ -325,20 +335,29 @@ fun GlassChip(
     onClick: (() -> Unit)? = null,
 ) {
     val shape = RoundedCornerShape(50)
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.06f),
+        animationSpec = tween(180),
+        label = "chipBg",
+    )
+    val rimColor by animateColorAsState(
+        targetValue = if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.11f),
+        animationSpec = tween(180),
+        label = "chipRim",
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) TextPrimary else TextSecondary,
+        animationSpec = tween(180),
+        label = "chipLabel",
+    )
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                if (selected) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.06f),
-            )
-            .border(
-                0.8.dp,
-                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.11f),
-                shape,
-            )
+            .background(bgColor)
+            .border(0.8.dp, rimColor, shape)
             .then(
                 if (onClick != null) {
-                    Modifier.bounceClick(pressedScale = 0.94f, onClick = onClick)
+                    Modifier.bounceClick(pressedScale = 0.93f, onClick = onClick)
                 } else {
                     Modifier
                 },
@@ -348,7 +367,7 @@ fun GlassChip(
     ) {
         Text(
             text = text,
-            color = if (selected) TextPrimary else TextSecondary,
+            color = labelColor,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -499,14 +518,19 @@ fun PlanBar(
 ) {
     val required = (needed + keepFree).coerceAtLeast(1L)
     val scale = maxOf(maxOf(free, required), 1L).toFloat()
+    val spec = if (MotionPrefs.enabled) spring<Float>(dampingRatio = 0.80f, stiffness = 360f) else tween(0)
+    val needFraction by animateFloatAsState(targetValue = (needed.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planNeed")
+    val keepFraction by animateFloatAsState(targetValue = (keepFree.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planKeep")
+    val freeFraction by animateFloatAsState(targetValue = (free.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planFree")
+
     Canvas(modifier = modifier.fillMaxWidth().height(12.dp)) {
         val radius = size.height / 2f
         drawRoundRect(
             color = Color.White.copy(alpha = 0.08f),
             cornerRadius = CornerRadius(radius),
         )
-        val needWidth = size.width * (needed.toFloat() / scale)
-        val keepWidth = size.width * (keepFree.toFloat() / scale)
+        val needWidth = size.width * needFraction
+        val keepWidth = size.width * keepFraction
         if (needWidth > 0f) {
             drawRoundRect(
                 brush = if (fits) {
@@ -527,7 +551,7 @@ fun PlanBar(
                 cornerRadius = CornerRadius(radius),
             )
         }
-        val freeX = (size.width * (free.toFloat() / scale)).coerceIn(0f, size.width)
+        val freeX = (size.width * freeFraction).coerceIn(0f, size.width)
         drawLine(
             color = Color.White.copy(alpha = 0.90f),
             start = Offset(freeX, 0f),
@@ -543,6 +567,11 @@ fun ProgressRing(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = if (MotionPrefs.enabled) tween(220) else tween(0),
+        label = "ringProgress",
+    )
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val stroke = 12.dp.toPx()
@@ -557,7 +586,7 @@ fun ProgressRing(
                 size = arcSize,
                 style = Stroke(width = stroke, cap = StrokeCap.Round),
             )
-            val sweep = 360f * progress.coerceIn(0f, 1f)
+            val sweep = 360f * animatedProgress
             drawArc(
                 brush = Brush.sweepGradient(
                     colors = listOf(CronosBlue, CronosCyan, Color.White, CronosBlue),
@@ -588,7 +617,7 @@ fun CheckingOverlay(
             .clickable(interactionSource = interaction, indication = null, onClick = {}),
         contentAlignment = Alignment.Center,
     ) {
-        GlassModalCard(modifier = Modifier.widthIn(max = 320.dp)) {
+        GlassModalCard(modifier = Modifier.widthIn(max = 320.dp).sheetSlideIn()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(34.dp),
