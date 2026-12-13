@@ -54,7 +54,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Archive
@@ -83,6 +85,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -223,15 +226,30 @@ private object FolderSizeCache {
 }
 
 private val TEXT_EDITOR_EXTENSIONS = setOf(
-    "ini", "cfg", "conf", "config", "txt", "log", "json", "xml",
-    "properties", "prop", "sh", "bat", "cmd", "md", "yaml", "yml",
-    "toml", "env", "csv", "reg", "desktop", "kt", "java", "py", "js", "html", "css",
+    "ini", "cfg", "conf", "config", "txt", "log", "json", "xml", "settings", "dxvk",
+    "properties", "prop", "sh", "bat", "cmd", "md", "yaml", "yml", "toml", "env",
+    "csv", "tsv", "reg", "desktop", "vdf", "acf", "sii", "ltx", "lua", "fx", "hlsl",
+    "glsl", "vert", "frag", "plist", "gradle", "kts", "kt", "java", "rs", "c", "h",
+    "cpp", "hpp", "py", "js", "ts", "jsx", "tsx", "html", "htm", "css", "scss",
+    "sql", "smali", "pro", "mk", "cmake", "gitignore", "editorconfig", "rc", "inf",
+    "manifest", "nfo", "readme", "license", "lst", "dat", "opt", "prefs",
+)
+
+private val KNOWN_BINARY_EXTENSIONS = setOf(
+    "apk", "xapk", "apks", "apkm", "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz",
+    "bz2", "zst", "pkg", "iso", "img", "bin", "exe", "dll", "so", "o", "a", "dex",
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "ico", "mp4", "mkv", "avi",
+    "mov", "webm", "3gp", "mp3", "m4a", "flac", "ogg", "wav", "aac", "opus", "pdf",
+    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "ttf", "otf", "woff", "woff2", "db", "sqlite",
 )
 
 private fun isTextEditable(name: String): Boolean {
     val ext = name.substringAfterLast('.', "").lowercase()
     return ext in TEXT_EDITOR_EXTENSIONS || (name.startsWith(".") && !name.substring(1).contains('.'))
 }
+
+private fun isApkFile(name: String): Boolean =
+    name.endsWith(".apk", ignoreCase = true)
 
 private enum class Category(val label: String, val extensions: Set<String>, val emptyText: String) {
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
@@ -681,6 +699,9 @@ fun FileManagerScreen(
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
+    var inspectApkRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var stagedDiffItem by remember { mutableStateOf<FileItem?>(null) }
+    var activeDiffPair by remember { mutableStateOf<Pair<FileItem, FileItem>?>(null) }
     var showQuickCreateSheet by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showQuickNewFolder by remember { mutableStateOf(false) }
@@ -792,13 +813,26 @@ fun FileManagerScreen(
                 FileOpener.stageForAccess(context, item.path, item.size)
                     .onSuccess { staged ->
                         message = null
-                        FileOpener.open(context, staged.absolutePath).onFailure { err ->
-                            message = err.message ?: "Could not open ${item.name}."
+                        FileOpener.open(context, staged.absolutePath).onFailure {
+                            editingTextItem = item
                         }
                     }
                     .onFailure { err ->
                         message = err.message ?: "Could not open ${item.name}."
                     }
+            }
+            return
+        }
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        val hasNoExt = !item.name.contains('.') || ext.isEmpty()
+        if (hasNoExt || ext !in KNOWN_BINARY_EXTENSIONS) {
+            scope.launch {
+                val isText = withContext(Dispatchers.IO) { sniffFileIsText(File(item.path)) }
+                if (isText) {
+                    editingTextItem = item
+                } else {
+                    FileOpener.open(context, item.path).onFailure { editingTextItem = item }
+                }
             }
             return
         }
@@ -1250,7 +1284,7 @@ fun FileManagerScreen(
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = ::handleInstallBundle,
-                        onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onEditText = { editingTextItem = it }, onInspectApk = { item, startTab -> inspectApkRequest = item.path to startTab }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -1261,7 +1295,7 @@ fun FileManagerScreen(
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = ::handleInstallBundle,
-                        onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onEditText = { editingTextItem = it }, onInspectApk = { item, startTab -> inspectApkRequest = item.path to startTab }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -1273,7 +1307,7 @@ fun FileManagerScreen(
                     onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                     onShare = { sharePaths(listOf(it.path)) },
                     onInstallBundle = ::handleInstallBundle,
-                    onEditText = { editingTextItem = it }, onMessage = { message = it }, onChanged = { refresh++ },
+                    onEditText = { editingTextItem = it }, onInspectApk = { item, startTab -> inspectApkRequest = item.path to startTab }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                     onClipboard = ::setClipboard, onDelete = ::deletePaths,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1338,6 +1372,27 @@ fun FileManagerScreen(
                     },
                     onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
                     onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
+                    canCompare = sel.selected.size == 2 && sel.selected.all { path ->
+                        val entry = activeData.entries.firstOrNull { it.path == path }
+                        entry?.directory != true && (SafStorage.isSaf(path) || File(path).isFile)
+                    },
+                    onCompare = {
+                        val pair = sel.selected.take(2).map { path ->
+                            activeData.entries.firstOrNull { it.path == path } ?: FileItem(
+                                name = File(path).name,
+                                path = path,
+                                directory = false,
+                                size = File(path).length(),
+                                modified = File(path).lastModified(),
+                                archive = false,
+                            )
+                        }
+                        if (pair.size == 2) {
+                            sel.selecting = false
+                            sel.selected.clear()
+                            activeDiffPair = pair[0] to pair[1]
+                        }
+                    },
                     onBatchRename = {
                         when {
                             sel.selected.isEmpty() -> message = "Tap items to select them first."
@@ -1470,7 +1525,41 @@ fun FileManagerScreen(
                 refresh++
             },
             onError = { message = it },
+            onCompare = { current ->
+                editingTextItem = null
+                val base = stagedDiffItem
+                if (base != null && base.path != current.path) {
+                    activeDiffPair = base to current
+                    stagedDiffItem = null
+                } else {
+                    stagedDiffItem = current
+                    message = "Staged ${current.name} for Diff — open ⋮ on another file and tap Compare."
+                }
+            },
             onDismiss = { editingTextItem = null },
+        )
+    }
+
+    inspectApkRequest?.let { (apkPath, startTab) ->
+        ApkInspectorSheet(
+            apkPath = apkPath,
+            initialTab = startTab,
+            onInstallApk = { pathToInstall ->
+                FileOpener.open(context, pathToInstall).onFailure { err ->
+                    message = err.message ?: "Could not launch APK installer."
+                }
+            },
+            onChanged = { refresh++ },
+            onMessage = { msg -> message = msg },
+            onDismiss = { inspectApkRequest = null },
+        )
+    }
+
+    activeDiffPair?.let { (left, right) ->
+        FileDiffScreen(
+            leftItem = left,
+            rightItem = right,
+            onDismiss = { activeDiffPair = null },
         )
     }
 
@@ -1786,6 +1875,9 @@ private fun PaneView(
     onShare: (FileItem) -> Unit,
     onInstallBundle: (FileItem) -> Unit,
     onEditText: (FileItem) -> Unit,
+    onInspectApk: (FileItem, Int) -> Unit,
+    stagedDiffName: String?,
+    onCompareItem: (FileItem) -> Unit,
     onMessage: (String) -> Unit,
     onChanged: () -> Unit,
     onClipboard: (List<String>, Boolean) -> Unit,
@@ -1956,16 +2048,38 @@ private fun PaneView(
                             onInstallBundle(item)
                         }
                     }
+                    if (!item.directory && isApkFile(item.name) && !SafStorage.isSaf(item.path) && !needsPrivilegedStage(item.path)) {
+                        ActionSheetRow(Icons.Rounded.Android, "Inspect APK / Signature", Success) {
+                            actionItem = null
+                            onInspectApk(item, 0)
+                        }
+                        ActionSheetRow(Icons.Rounded.VerifiedUser, "Edit Package & Auto-Sign APK", CronosCyan) {
+                            actionItem = null
+                            onInspectApk(item, 1)
+                        }
+                    }
                     if (isArch) {
                         ActionSheetRow(Icons.Rounded.Archive, "Extract archive", CronosCyan) {
                             actionItem = null
                             onExtractArchive(item)
                         }
                     }
-                    if (!item.directory && isTextEditable(item.name)) {
-                        ActionSheetRow(Icons.Rounded.Edit, "Edit / View Text", CronosCyan) {
+                    if (!item.directory) {
+                        ActionSheetRow(
+                            Icons.Rounded.Edit,
+                            if (isTextEditable(item.name)) "Edit / View Text" else "Open as Text / Config",
+                            CronosCyan,
+                        ) {
                             actionItem = null
                             onEditText(item)
+                        }
+                        ActionSheetRow(
+                            Icons.Rounded.CompareArrows,
+                            if (stagedDiffName != null && stagedDiffName != item.name) "Compare with $stagedDiffName" else "Compare (Diff)…",
+                            CronosBlue,
+                        ) {
+                            actionItem = null
+                            onCompareItem(item)
                         }
                     }
                     if (!item.directory) {
@@ -2588,9 +2702,11 @@ private fun SelectionDock(
     archiveCount: Int,
     split: Boolean,
     sideLabel: String,
+    canCompare: Boolean,
     onSelectAll: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
+    onCompare: () -> Unit,
     onBatchRename: () -> Unit,
     onShare: () -> Unit,
     onZip: () -> Unit,
@@ -2618,6 +2734,7 @@ private fun SelectionDock(
                 item { GlassChip("Copy", selected = count > 0) { trigger(onCopy) } }
                 item { GlassChip("Move", selected = count > 0) { trigger(onMove) } }
             }
+            if (canCompare) { item { GlassChip("Compare (Diff)", selected = true) { trigger(onCompare) } } }
             item { GlassChip("Rename", selected = count > 0) { trigger(onBatchRename) } }
             item { GlassChip("Share") { trigger(onShare) } }
             item { GlassChip("Pack", selected = count > 0) { trigger(onZip) } }
