@@ -13,7 +13,6 @@ struct Record {
     output: PathBuf,
 }
 
-#[cfg(target_os = "android")]
 fn android_state_dir() -> Option<PathBuf> {
     let raw = fs::read("/proc/self/cmdline").ok()?;
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
