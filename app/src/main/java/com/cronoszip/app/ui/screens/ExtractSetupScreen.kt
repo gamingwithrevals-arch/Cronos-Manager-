@@ -27,7 +27,6 @@ import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -51,7 +50,6 @@ import com.cronoszip.app.data.CheckData
 import com.cronoszip.app.ui.components.GlassCard
 import com.cronoszip.app.ui.components.GlassChip
 import com.cronoszip.app.ui.components.CronosBottomSheet
-import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.ScreenHeader
 import com.cronoszip.app.ui.components.SecondaryButton
@@ -383,43 +381,6 @@ private fun PlanMetric(label: String, value: String, modifier: Modifier) {
     }
 }
 
-@Composable
-private fun SpacePlanCard(check: CheckData, refreshing: Boolean) {
-    val plan = check.plan
-    GlassCard(glow = if (plan.fits) CronosBlue else Danger, contentPadding = PaddingValues(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Will it fit?", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            Spacer(Modifier.weight(1f))
-            if (refreshing) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = CronosCyan, strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-            }
-            StatusPill(text = if (plan.fits) "Fits" else "Not enough space", color = if (plan.fits) Success else Danger)
-        }
-        Spacer(Modifier.height(12.dp))
-        PlanBar(free = plan.free, needed = plan.needed, keepFree = plan.keepFree, fits = plan.fits)
-        Spacer(Modifier.height(12.dp))
-        SpaceRow("Free now", formatBytes(plan.free))
-        SpaceRow("Archive peak needed", formatBytes(plan.needed))
-        SpaceRow("Kept free (reserve)", formatBytes(plan.keepFree))
-        SpaceRow("Total free required", formatBytes(plan.required))
-        if (plan.fits) {
-            SpaceRow("Free when finished", formatBytes(plan.freeAfter), color = Success)
-        } else {
-            SpaceRow("Still needed", formatBytes((plan.required - plan.free).coerceAtLeast(0L)), color = Danger)
-        }
-        if (plan.archiveKeptWhole) {
-            Spacer(Modifier.height(10.dp))
-            InfoNote(Icons.Rounded.Info, Warning, "Compressed tar streams stay whole until the end, so standard extraction space is needed.")
-        } else if (!plan.reclaims) {
-            Spacer(Modifier.height(10.dp))
-            InfoNote(Icons.Rounded.Info, Warning, "Destination is on another volume, so standard extraction space is needed.")
-        } else if (plan.solidBlockBound) {
-            Spacer(Modifier.height(10.dp))
-            InfoNote(Icons.Rounded.Info, Warning, "A solid block is larger than free space; space is freed once the block finishes decoding.")
-        }
-    }
-}
 
 @Composable
 private fun SpaceRow(label: String, value: String, color: Color = TextPrimary) {

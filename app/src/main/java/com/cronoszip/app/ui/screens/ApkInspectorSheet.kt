@@ -888,7 +888,7 @@ fun ApkCompareSheet(
                     Text(error ?: "Comparison unavailable.", style = MaterialTheme.typography.bodyMedium, color = Danger)
                 }
                 else -> {
-                    val (a, b) = pair!!
+                    val (a, b) = pair ?: return@Box
                     val addedPerms = (b.permissions.toSet() - a.permissions.toSet()).sorted()
                     val removedPerms = (a.permissions.toSet() - b.permissions.toSet()).sorted()
                     val sigA = a.certificates.firstOrNull()?.sha256
