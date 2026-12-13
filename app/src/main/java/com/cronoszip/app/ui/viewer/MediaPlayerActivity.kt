@@ -74,6 +74,7 @@ import com.cronoszip.app.ui.theme.TextSecondary
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.delay
+import com.cronoszip.app.ui.components.bounceClick
 
 /** Which files the built-in player understands. Both video and music use one player. */
 object MediaKinds {
@@ -343,7 +344,7 @@ private fun BottomControls(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(Color.White.copy(alpha = 0.1f))
-                    .clickable(onClick = onSpeed)
+                    .bounceClick(pressedScale = 0.92f, onClick = onSpeed)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Text(
@@ -451,7 +452,7 @@ private fun RoundControl(
                     else -> Color.White.copy(alpha = 0.04f)
                 },
             )
-            .clickable(enabled = enabled, onClick = onClick),
+            .bounceClick(enabled = enabled, pressedScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

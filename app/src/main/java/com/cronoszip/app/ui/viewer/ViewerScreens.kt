@@ -4,7 +4,6 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +66,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.cronoszip.app.ui.components.bounceClick
 
 /** Which file types the built-in viewers open. Everything else goes to other apps. */
 object ViewerTypes {
@@ -401,7 +401,7 @@ private fun NavButton(
             .size(48.dp)
             .clip(CircleShape)
             .background(GlassWhite.copy(alpha = 0.06f))
-            .clickable(enabled = enabled, onClick = onClick),
+            .bounceClick(enabled = enabled, pressedScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
