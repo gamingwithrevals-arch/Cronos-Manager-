@@ -98,6 +98,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.cronoszip.app.ui.components.bounceClick
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.rounded.CleaningServices
+import com.cronoszip.app.data.CacheCleanResult
+import com.cronoszip.app.data.CacheCleaner
+import com.cronoszip.app.data.CacheScanReport
 
 @Composable
 fun StorageUsageRing(
@@ -393,7 +398,7 @@ private fun AnalyzerTabPill(
                 shape,
             )
             .bounceClick(pressedScale = 0.95f, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 7.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -439,6 +444,13 @@ fun StorageAnalyzerDialog(
     var duplicatesLoading by remember { mutableStateOf(false) }
     var duplicateStatus by remember { mutableStateOf("Checking duplicates…") }
     var deepScanning by remember { mutableStateOf(initialCached?.deepScanned != true) }
+    val scope = rememberCoroutineScope()
+    var cacheReport by remember { mutableStateOf<CacheScanReport?>(null) }
+    var cacheScanning by remember { mutableStateOf(false) }
+    var cacheCleaning by remember { mutableStateOf(false) }
+    var cacheResult by remember { mutableStateOf<CacheCleanResult?>(null) }
+    var cacheError by remember { mutableStateOf<String?>(null) }
+    var shizukuReady by remember { mutableStateOf(PrivilegedFileAccess.canUseElevatedAccess()) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -473,6 +485,17 @@ fun StorageAnalyzerDialog(
         } else {
             deepScanning = false
         }
+    }
+
+    LaunchedEffect(tab, refreshTick) {
+        if (tab != 5) return@LaunchedEffect
+        shizukuReady = withContext(Dispatchers.IO) {
+            val status = PrivilegedFileAccess.detect(forceRefresh = true)
+            PrivilegedFileAccess.isRootActive() || status.shizukuGranted
+        }
+        cacheScanning = true
+        cacheReport = CacheCleaner.scan(context)
+        cacheScanning = false
     }
 
     LaunchedEffect(tab, indexedFiles, refreshTick) {
@@ -578,14 +601,17 @@ fun StorageAnalyzerDialog(
             Spacer(Modifier.height(12.dp))
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AnalyzerTabPill("Overview", selected = tab == 0, modifier = Modifier.weight(1.05f)) { tab = 0 }
-                AnalyzerTabPill("Map", selected = tab == 4, modifier = Modifier.weight(0.74f)) { tab = 4 }
-                AnalyzerTabPill("Folders", selected = tab == 1, modifier = Modifier.weight(0.95f)) { tab = 1 }
-                AnalyzerTabPill("Large", selected = tab == 2, modifier = Modifier.weight(0.82f)) { tab = 2 }
-                AnalyzerTabPill("Dups", selected = tab == 3, modifier = Modifier.weight(0.78f)) { tab = 3 }
+                AnalyzerTabPill("Overview", selected = tab == 0) { tab = 0 }
+                AnalyzerTabPill("Cache", selected = tab == 5) { tab = 5 }
+                AnalyzerTabPill("Map", selected = tab == 4) { tab = 4 }
+                AnalyzerTabPill("Folders", selected = tab == 1) { tab = 1 }
+                AnalyzerTabPill("Large", selected = tab == 2) { tab = 2 }
+                AnalyzerTabPill("Duplicates", selected = tab == 3) { tab = 3 }
             }
             Spacer(Modifier.height(10.dp))
 
@@ -730,6 +756,193 @@ fun StorageAnalyzerDialog(
                                     Text(formatBytes(size), style = MaterialTheme.typography.labelSmall, color = CronosCyan)
                                 }
                             }
+                        }
+                    }
+                    tab == 5 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                        val cr = cacheReport
+                        val canClean = shizukuReady && !cacheCleaning
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(GlassWhite.copy(alpha = 0.05f))
+                                .border(0.9.dp, CronosCyan.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                                .padding(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(CronosCyan.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = when {
+                                            cacheScanning && cr == null -> "Scanning app caches…"
+                                            cr != null && cr.hasUsageAccess -> formatBytes(cr.totalCacheBytes)
+                                            else -> "Ready to trim"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = if (shizukuReady) "Shizuku / Root active · Safe cache trim" else "Requires Shizuku or Root access",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (shizukuReady) Success else Warning,
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Uses Android's built-in pm trim-caches to clear temporary app cache only. App data, accounts, and settings are never touched.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                            Spacer(Modifier.height(12.dp))
+
+                            if (shizukuReady) {
+                                PrimaryButton(
+                                    text = if (cacheCleaning) "Cleaning all app caches…" else "Clean all app cache",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = canClean,
+                                ) {
+                                    cacheCleaning = true
+                                    cacheError = null
+                                    cacheResult = null
+                                    scope.launch {
+                                        val res = CacheCleaner.cleanAll(context, rootPath)
+                                        res.onSuccess { cleanRes ->
+                                            cacheResult = cleanRes
+                                            cacheReport = CacheCleaner.scan(context)
+                                            forceRefresh = true
+                                            refreshTick++
+                                        }.onFailure { err ->
+                                            cacheError = err.message ?: "Cache clean failed."
+                                        }
+                                        cacheCleaning = false
+                                    }
+                                }
+                            } else {
+                                PrimaryButton(
+                                    text = if (ShizukuHelper.isRunning()) "Grant Shizuku permission" else "Enable Shizuku in Settings",
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (ShizukuHelper.isRunning()) {
+                                        ShizukuHelper.requestPermission()
+                                    }
+                                }
+                            }
+
+                            cacheResult?.let { res ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = if (res.freedBytes > 0L) {
+                                        "Freed ${formatBytes(res.freedBytes)} via ${res.method}."
+                                    } else {
+                                        "Cache trim finished via ${res.method}. Storage is already clean."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Success,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            cacheError?.let { err ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Danger,
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        if (cr != null && !cr.hasUsageAccess) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(CronosCyan.copy(alpha = 0.12f))
+                                    .bounceClick(pressedScale = 0.97f) {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Grant Usage Access to see exact cache size per app",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CronosCyan,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(Icons.Rounded.ChevronRight, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
+                            }
+                        } else if (cr != null && cr.apps.isNotEmpty()) {
+                            Text(
+                                text = "Top app caches",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 2.dp, bottom = 6.dp),
+                            )
+                            cr.apps.take(25).forEach { app ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(GlassWhite.copy(alpha = 0.04f))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = app.label,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = formatBytes(app.cacheBytes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CronosCyan,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        } else if (!cacheScanning) {
+                            Text(
+                                text = "No large app caches (>512 KB) detected.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            )
                         }
                     }
                     tab == 4 -> StorageHeatMapView(
