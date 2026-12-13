@@ -6,12 +6,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /**
- * Keeps the app running in the background while an extraction is in progress. The extraction itself
- * is still driven by the view model. This service only holds the process in the foreground.
+ * Keeps the process at foreground priority with a partial WakeLock while single or batch
+ * extractions run so Android Doze does not throttle CPU or FUSE I/O when the screen turns off.
  */
 class ExtractionService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -26,7 +29,30 @@ class ExtractionService : Service() {
         } else {
             startForeground(ExtractionNotifications.PROGRESS_ID, notification)
         }
+        acquireWakeLock()
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        val current = wakeLock
+        if (current != null && current.isHeld) return
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CronosManager:Extraction").apply {
+            setReferenceCounted(false)
+            runCatching { acquire(6L * 60L * 60L * 1000L) }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { wl ->
+            runCatching { if (wl.isHeld) wl.release() }
+        }
+        wakeLock = null
     }
 
     companion object {
