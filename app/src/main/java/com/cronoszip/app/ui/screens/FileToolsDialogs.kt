@@ -581,10 +581,11 @@ fun StorageAnalyzerDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AnalyzerTabPill("Overview", selected = tab == 0, modifier = Modifier.weight(1f)) { tab = 0 }
-                AnalyzerTabPill("Folders", selected = tab == 1, modifier = Modifier.weight(0.92f)) { tab = 1 }
+                AnalyzerTabPill("Overview", selected = tab == 0, modifier = Modifier.weight(1.05f)) { tab = 0 }
+                AnalyzerTabPill("Map", selected = tab == 4, modifier = Modifier.weight(0.74f)) { tab = 4 }
+                AnalyzerTabPill("Folders", selected = tab == 1, modifier = Modifier.weight(0.95f)) { tab = 1 }
                 AnalyzerTabPill("Large", selected = tab == 2, modifier = Modifier.weight(0.82f)) { tab = 2 }
-                AnalyzerTabPill("Duplicates", selected = tab == 3, modifier = Modifier.weight(1.1f)) { tab = 3 }
+                AnalyzerTabPill("Dups", selected = tab == 3, modifier = Modifier.weight(0.78f)) { tab = 3 }
             }
             Spacer(Modifier.height(10.dp))
 
@@ -731,6 +732,19 @@ fun StorageAnalyzerDialog(
                             }
                         }
                     }
+                    tab == 4 -> StorageHeatMapView(
+                        rootPath = rootPath,
+                        indexedFiles = indexedFiles,
+                        deepScanning = deepScanning,
+                        onOpenFolder = { path ->
+                            onDismiss()
+                            onOpenFolder(path)
+                        },
+                        onDeleteFile = { path ->
+                            onDismiss()
+                            onDeleteFiles(listOf(path))
+                        },
+                    )
                     tab == 2 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (deepScanning && data.largeFiles.isEmpty()) {
                             Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
