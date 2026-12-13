@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,6 +56,7 @@ import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.ui.theme.Warning
 import com.cronoszip.app.util.prettyFormat
 import com.cronoszip.app.viewmodel.CronosViewModel
+import com.cronoszip.app.ui.components.bounceClick
 
 private const val ARCHIVE_MAX_SHOWN = 300
 
@@ -227,7 +227,7 @@ fun ArchiveViewerScreen(
             Box(Modifier.staggeredEntrance(3)) { ArchiveSectionLabel("Contents") }
             Column(modifier = Modifier.fillMaxWidth().liquidGlass(22.dp).padding(14.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                    modifier = Modifier.fillMaxWidth().bounceClick(pressedScale = 0.98f) { expanded = !expanded },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val count = listing?.entryCount ?: activeCheck?.entryCount ?: entries.size

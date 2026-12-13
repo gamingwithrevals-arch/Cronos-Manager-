@@ -22,7 +22,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -908,7 +907,7 @@ private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
                 style = MaterialTheme.typography.labelMedium,
                 color = Danger,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(onClick = onCancel).padding(horizontal = 6.dp, vertical = 2.dp),
+                modifier = Modifier.bounceClick(pressedScale = 0.92f, onClick = onCancel).padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
     }
@@ -926,7 +925,7 @@ private fun RemoteEntryRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(13.dp))
             .background(if (selected) CronosBlue.copy(alpha = 0.16f) else Color.Transparent)
-            .clickable(onClick = onOpen)
+            .bounceClick(pressedScale = 0.98f, onClick = onOpen)
             .padding(horizontal = 6.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -66,6 +66,7 @@ import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.util.formatCount
 import com.cronoszip.app.util.prettyFormat
 import com.cronoszip.app.viewmodel.CronosViewModel
+import com.cronoszip.app.ui.components.staggeredEntrance
 
 @Composable
 fun ExtractSetupScreen(
@@ -114,7 +115,7 @@ fun ExtractSetupScreen(
         }
 
         item {
-            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(0), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -173,7 +174,7 @@ fun ExtractSetupScreen(
 
         item { SectionLabel(text = "Destination") }
         item {
-            GlassCard(contentPadding = PaddingValues(14.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(1), contentPadding = PaddingValues(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Folder, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(21.dp))
                     Spacer(Modifier.width(10.dp))
@@ -208,7 +209,7 @@ fun ExtractSetupScreen(
 
         item { SectionLabel(text = "Options") }
         item {
-            GlassCard(contentPadding = PaddingValues(16.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(2), contentPadding = PaddingValues(16.dp)) {
                 OptionSwitch(
                     title = "Keep the archive",
                     body = if (options.keepArchive) {

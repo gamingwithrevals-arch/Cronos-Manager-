@@ -1,7 +1,6 @@
 package com.cronoszip.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +71,8 @@ import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.util.prettyFormat
 import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.launch
+import com.cronoszip.app.ui.components.bounceClick
+import com.cronoszip.app.ui.components.staggeredEntrance
 
 @Composable
 fun TasksScreen(
@@ -182,7 +183,7 @@ fun TasksScreen(
         }
 
         if (!hasAnyActive) {
-            GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+            GlassCard(modifier = Modifier.fillMaxWidth().staggeredEntrance(0), contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
@@ -423,7 +424,7 @@ private fun TaskHistoryRow(entry: HistoryEntry, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .bounceClick(pressedScale = 0.98f, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

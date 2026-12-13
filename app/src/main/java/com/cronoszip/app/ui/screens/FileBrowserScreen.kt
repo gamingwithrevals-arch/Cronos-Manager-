@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +71,7 @@ import com.cronoszip.app.util.formatTime
 import com.cronoszip.app.util.hasStorageAccess
 import com.cronoszip.app.util.requestAllFilesAccess
 import com.cronoszip.app.viewmodel.CronosViewModel
+import com.cronoszip.app.ui.components.bounceClick
 
 private const val ARCHIVE_FOOTER =
     "Showing folders & archives: ZIP, 7Z, TAR, TAR.GZ, TAR.XZ, TAR.ZST, TAR.BZ2, RAR, PKG, .z01 & .001+ sets."
@@ -302,7 +302,7 @@ private fun CompactFolderList(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onNavigate(parent) }
+                            .bounceClick(pressedScale = 0.98f) { onNavigate(parent) }
                             .padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -356,7 +356,7 @@ private fun CompactBrowserRow(item: FileItem, divider: Boolean, onClick: () -> U
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .bounceClick(pressedScale = 0.98f, onClick = onClick)
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

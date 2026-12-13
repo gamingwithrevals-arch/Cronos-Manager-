@@ -2,7 +2,6 @@ package com.cronoszip.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +50,7 @@ import com.cronoszip.app.ui.theme.Success
 import com.cronoszip.app.ui.theme.TextPrimary
 import com.cronoszip.app.ui.theme.TextSecondary
 import com.cronoszip.app.viewmodel.CronosViewModel
+import com.cronoszip.app.ui.components.staggeredEntrance
 
 private val customSwatches = listOf(
     0xFF2F7CFF.toInt(),
@@ -88,7 +88,7 @@ fun ThemeScreen(
             onBack = onBack,
         )
 
-        GlassCard(glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+        GlassCard(modifier = Modifier.staggeredEntrance(0), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -134,7 +134,7 @@ fun ThemeScreen(
         }
 
         SectionLabel("Color Style")
-        GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+        GlassCard(modifier = Modifier.staggeredEntrance(1), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
             ThemeMode.entries.forEachIndexed { index, mode ->
                 if (index > 0) {
                     Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.07f)))
@@ -143,7 +143,7 @@ fun ThemeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { AppPrefs.setTheme(context, mode) }
+                        .bounceClick(pressedScale = 0.98f) { AppPrefs.setTheme(context, mode) }
                         .padding(vertical = 12.dp),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -208,11 +208,11 @@ fun ThemeScreen(
         }
 
         SectionLabel("Display & Motion")
-        GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+        GlassCard(modifier = Modifier.staggeredEntrance(2), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { AppPrefs.setAmoled(context, !AppPrefs.amoled) }
+                    .bounceClick(pressedScale = 0.98f) { AppPrefs.setAmoled(context, !AppPrefs.amoled) }
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -227,7 +227,7 @@ fun ThemeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { viewModel.updateSettings(settings.copy(animations = !settings.animations)) }
+                    .bounceClick(pressedScale = 0.98f) { viewModel.updateSettings(settings.copy(animations = !settings.animations)) }
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

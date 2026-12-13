@@ -23,7 +23,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1804,7 +1803,7 @@ fun FileManagerScreen(
                         .padding(vertical = 2.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (picked) CronosBlue.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
-                        .clickable {
+                        .bounceClick(pressedScale = 0.96f) {
                             if (sortMode != mode) {
                                 sortMode = mode
                                 descending = mode == SortMode.Size || mode == SortMode.Date
@@ -1963,7 +1962,7 @@ private fun PaneView(
                 if (highlighted && compact) Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
                 else Modifier,
             )
-            .clickable(enabled = compact) { onActivate() }
+            .bounceClick(enabled = compact, pressedScale = 0.985f) { onActivate() }
             .padding(if (compact) 6.dp else 9.dp),
     ) {
         if (compact) {
@@ -2319,7 +2318,7 @@ private fun SearchPanel(
                 items(results, key = { it.path }) { item ->
                     val location = remember(item.path) { FileScan.searchSubtitle(context, item) }
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPickItem(item) }.padding(horizontal = 6.dp, vertical = 7.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bounceClick(pressedScale = 0.98f) { onPickItem(item) }.padding(horizontal = 6.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         FileThumb(item = item, size = 32.dp)
@@ -2505,7 +2504,7 @@ private fun BreadcrumbBar(
                         maxLines = 1,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isLast) { onNavigate(crumb.path) }
+                            .bounceClick(enabled = !isLast, pressedScale = 0.94f) { onNavigate(crumb.path) }
                             .padding(horizontal = 5.dp, vertical = 3.dp),
                     )
                     if (!isLast) {
@@ -2774,7 +2773,7 @@ private fun SelectionDock(
     Column(Modifier.fillMaxWidth().glassSurface(22.dp).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("$count selected", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
-            Text("Done", style = MaterialTheme.typography.labelLarge, color = CronosCyan, modifier = Modifier.clickable(onClick = onDone).padding(4.dp))
+            Text("Done", style = MaterialTheme.typography.labelLarge, color = CronosCyan, modifier = Modifier.bounceClick(pressedScale = 0.92f, onClick = onDone).padding(4.dp))
         }
         Spacer(Modifier.height(8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2818,7 +2817,7 @@ private fun BrowserActionsDialog(
                     .padding(vertical = 3.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(GlassWhite.copy(alpha = 0.05f))
-                    .clickable { onToggleHidden(!showHidden) }
+                    .bounceClick(pressedScale = 0.97f) { onToggleHidden(!showHidden) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -3134,7 +3133,7 @@ private fun HashRow(label: String, digest: String, onCopy: () -> Unit) {
             .padding(vertical = 3.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .clickable(onClick = onCopy)
+            .bounceClick(pressedScale = 0.96f, onClick = onCopy)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -9,7 +9,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -85,6 +84,8 @@ import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
+import com.cronoszip.app.ui.components.bounceClick
+import com.cronoszip.app.ui.components.staggeredEntrance
 
 @Composable
 fun SettingsScreen(
@@ -152,7 +153,7 @@ fun SettingsScreen(
 
         item { SectionLabel("Engine & Permissions") }
         item {
-            GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(0), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -228,11 +229,11 @@ fun SettingsScreen(
 
         item { SectionLabel("Appearance") }
         item {
-            GlassCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(1), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenTheme)
+                        .bounceClick(pressedScale = 0.98f, onClick = onOpenTheme)
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -253,7 +254,7 @@ fun SettingsScreen(
 
         item { SectionLabel("Root & Shizuku") }
         item {
-            GlassCard(contentPadding = PaddingValues(14.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(2), contentPadding = PaddingValues(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SettingIconBadge(Icons.Rounded.Shield, Success)
                     Spacer(Modifier.width(12.dp))
@@ -330,7 +331,7 @@ fun SettingsScreen(
 
         item { SectionLabel("Extraction Safety & Defaults") }
         item {
-            GlassCard(contentPadding = PaddingValues(16.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(3), contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SettingIconBadge(Icons.Rounded.Shield, CronosCyan)
                     Spacer(Modifier.width(12.dp))
@@ -375,7 +376,7 @@ fun SettingsScreen(
 
         item { SectionLabel("About") }
         item {
-            GlassCard(glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+            GlassCard(modifier = Modifier.staggeredEntrance(4), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Cronos Manager", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
@@ -432,7 +433,7 @@ private fun SettingSwitch(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .bounceClick(enabled = enabled, pressedScale = 0.98f) { onCheckedChange(!checked) }
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

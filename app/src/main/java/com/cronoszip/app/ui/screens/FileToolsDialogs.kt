@@ -8,7 +8,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -98,6 +97,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.cronoszip.app.ui.components.bounceClick
 
 @Composable
 fun StorageUsageRing(
@@ -392,7 +392,7 @@ private fun AnalyzerTabPill(
                 if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
                 shape,
             )
-            .clickable(onClick = onClick)
+            .bounceClick(pressedScale = 0.95f, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -611,7 +611,7 @@ fun StorageAnalyzerDialog(
                                     .background(GlassWhite.copy(alpha = 0.04f))
                                     .then(
                                         if (tappable) {
-                                            Modifier.clickable {
+                                            Modifier.bounceClick(pressedScale = 0.98f) {
                                                 when {
                                                     stat.browseCategory != null -> {
                                                         onDismiss()
@@ -671,7 +671,7 @@ fun StorageAnalyzerDialog(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(CronosCyan.copy(alpha = 0.12f))
-                                    .clickable {
+                                    .bounceClick(pressedScale = 0.97f) {
                                         runCatching {
                                             context.startActivity(
                                                 Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
@@ -708,7 +708,7 @@ fun StorageAnalyzerDialog(
                                         .padding(vertical = 3.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(GlassWhite.copy(alpha = 0.05f))
-                                        .clickable {
+                                        .bounceClick(pressedScale = 0.98f) {
                                             onDismiss()
                                             onOpenFolder(File(rootPath, name).absolutePath)
                                         }
