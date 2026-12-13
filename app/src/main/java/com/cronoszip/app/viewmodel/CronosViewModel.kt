@@ -282,7 +282,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun beginExtraction(config: ExtractConfig) {
         val check = currentCheck
-        lastSampleDone = 0L
+        lastSampleDone = -1L
         lastSampleAt = SystemClock.elapsedRealtime()
         _extraction.value = ExtractionState(
             running = true,
@@ -403,13 +403,18 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     val done = event.done ?: state.done
                     val total = event.total ?: state.total
                     var speed = state.speed
-                    val delta = done - lastSampleDone
-                    val elapsed = now - lastSampleAt
-                    if (delta >= 0 && elapsed >= 250) {
-                        val instant = delta * 1000.0 / elapsed.toDouble()
-                        speed = if (state.speed <= 0.0) instant else state.speed * 0.72 + instant * 0.28
+                    if (lastSampleDone < 0L) {
                         lastSampleDone = done
                         lastSampleAt = now
+                    } else {
+                        val delta = done - lastSampleDone
+                        val elapsed = now - lastSampleAt
+                        if (delta >= 0 && elapsed >= 250) {
+                            val instant = delta * 1000.0 / elapsed.toDouble()
+                            speed = if (state.speed <= 0.0) instant else state.speed * 0.72 + instant * 0.28
+                            lastSampleDone = done
+                            lastSampleAt = now
+                        }
                     }
                     state.copy(
                         done = done,
