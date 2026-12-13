@@ -33,12 +33,12 @@
 //! such as a solid 7z block, is still decoded whole, and what was not
 //! selected is read and discarded.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
@@ -54,7 +54,7 @@ use crate::{folders, fsutil, platform, replace};
 
 /// Larger batches extract in parallel better, smaller ones redo less work
 /// after a crash and keep the archive shrinking in fine steps.
-const BATCH_MAX_UNITS: usize = 512;
+const BATCH_MAX_UNITS: usize = 4096;
 const BATCH_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const BUF_SIZE: usize = 1024 * 1024;
 const MAX_SYMLINK: u64 = 64 * 1024;
@@ -2001,28 +2001,7 @@ impl Run<'_> {
     fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Vec<Link>>> {
         let on_bytes = &*self.progress.on_bytes;
         if self.job.format.serial() {
-            let mut sink = DiskSink {
-                out,
-                stop: self.stop,
-                on_bytes,
-                buf: vec![0; BUF_SIZE],
-                links: Vec::new(),
-                only: self.job.selection(),
-            };
-            let mut worker = self
-                .job
-                .format
-                .worker(1)
-                .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
-            // Lowest first, so the worker reads the archive front to back.
-            for unit in batch.iter().rev() {
-                match worker.extract(self.job.decodable(unit), &mut sink) {
-                    Ok(()) => {}
-                    Err(e) if is_interrupt(&e) => return Ok(None),
-                    Err(e) => return Err(e),
-                }
-            }
-            return Ok(Some(sink.links));
+            return self.extract_serial_batch(batch, out, on_bytes);
         }
         let threads = threads_per_unit(batch.len());
         let results: Vec<Result<Vec<Link>>> = batch
@@ -2036,6 +2015,7 @@ impl Run<'_> {
                         buf: vec![0; BUF_SIZE],
                         links: Vec::new(),
                         only: self.job.selection(),
+                        created_dirs: HashSet::new(),
                     };
                     (self.job.format.worker(threads), sink)
                 },
@@ -2059,6 +2039,160 @@ impl Run<'_> {
             }
         }
         Ok((!interrupted).then_some(links))
+    }
+
+    /// Extracts a serial-decoder batch (such as RAR) with a bounded parallel
+    /// writer pool so decoded files write to Android FUSE concurrently while
+    /// UnRAR keeps decoding non-stop.
+    fn extract_serial_batch(
+        &self,
+        batch: &[Unit],
+        out: &Path,
+        on_bytes: &(dyn Fn(u64) + Sync),
+    ) -> Result<Option<Vec<Link>>> {
+        const MAX_QUEUED_BYTES: usize = 48 * 1024 * 1024;
+        let mut worker = self
+            .job
+            .format
+            .worker(1)
+            .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
+        let writer_count = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(2, 6);
+        let shared = Arc::new((
+            Mutex::new(WriteQueue {
+                jobs: VecDeque::new(),
+                queued_bytes: 0,
+                closed: false,
+                error: None,
+            }),
+            Condvar::new(),
+        ));
+        let stop = self.stop;
+
+        struct QueueCloseGuard(Arc<(Mutex<WriteQueue>, Condvar)>);
+        impl Drop for QueueCloseGuard {
+            fn drop(&mut self) {
+                let (lock, cv) = &*self.0;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                guard.closed = true;
+                cv.notify_all();
+            }
+        }
+
+        let outcome: Result<Option<Vec<Link>>> = std::thread::scope(|scope| {
+            for _ in 0..writer_count {
+                let q = Arc::clone(&shared);
+                scope.spawn(move || {
+                    let mut created_dirs = HashSet::new();
+                    loop {
+                        let job = {
+                            let (lock, cv) = &*q;
+                            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                if guard.error.is_some() || stop.load(Ordering::Relaxed) {
+                                    guard.jobs.clear();
+                                    guard.queued_bytes = 0;
+                                    cv.notify_all();
+                                    return;
+                                }
+                                if let Some(next) = guard.jobs.pop_front() {
+                                    let charge = next.1.len().max(4096);
+                                    guard.queued_bytes = guard.queued_bytes.saturating_sub(charge);
+                                    cv.notify_one();
+                                    break Some(next);
+                                }
+                                if guard.closed {
+                                    break None;
+                                }
+                                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+                        let Some((item, data)) = job else {
+                            return;
+                        };
+                        if let Err(err) = write_buffered_file(
+                            &item,
+                            &data,
+                            out,
+                            &mut created_dirs,
+                            on_bytes,
+                        )
+                        .with_context(|| format!("extracting '{}'", item.path.display()))
+                        {
+                            let (lock, cv) = &*q;
+                            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if guard.error.is_none() {
+                                guard.error = Some(err);
+                            }
+                            guard.jobs.clear();
+                            guard.queued_bytes = 0;
+                            cv.notify_all();
+                            return;
+                        }
+                    }
+                });
+            }
+
+            let _close_guard = QueueCloseGuard(Arc::clone(&shared));
+            let mut sink = AsyncDiskSink {
+                inner: DiskSink {
+                    out,
+                    stop,
+                    on_bytes,
+                    buf: vec![0; BUF_SIZE],
+                    links: Vec::new(),
+                    only: self.job.selection(),
+                    created_dirs: HashSet::new(),
+                },
+                queue: Arc::clone(&shared),
+                max_queued_bytes: MAX_QUEUED_BYTES,
+            };
+            let mut decode_res: Result<bool> = Ok(false);
+            // Lowest first, so the worker reads the archive front to back.
+            for unit in batch.iter().rev() {
+                match worker.extract(self.job.decodable(unit), &mut sink) {
+                    Ok(()) => {}
+                    Err(e) if is_interrupt(&e) => {
+                        decode_res = Ok(true);
+                        break;
+                    }
+                    Err(e) => {
+                        decode_res = Err(e);
+                        break;
+                    }
+                }
+            }
+            {
+                let (lock, cv) = &*shared;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                guard.closed = true;
+                if decode_res.is_err() || matches!(decode_res, Ok(true)) {
+                    guard.jobs.clear();
+                    guard.queued_bytes = 0;
+                }
+                cv.notify_all();
+            }
+            // All scoped writer threads join cleanly before `scope` returns.
+            match decode_res {
+                Ok(true) => Ok(None),
+                Ok(false) => Ok(Some(sink.inner.links)),
+                Err(e) => Err(e),
+            }
+        });
+
+        let writer_err = shared.0.lock().unwrap_or_else(|e| e.into_inner()).error.take();
+        if let Some(err) = writer_err {
+            return if is_interrupt(&err) {
+                Ok(None)
+            } else {
+                Err(err)
+            };
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        outcome
     }
 
     fn finish(mut self, out: &Path) -> Result<Option<String>> {
@@ -2096,45 +2230,59 @@ impl Run<'_> {
 /// Links are made at the very end, once the archive is gone, so link
 /// entries have nothing on disk yet.
 fn verify_extracted(batch: &[Unit], out: &Path) -> Result<()> {
-    for item in batch.iter().flat_map(|u| &u.items) {
-        if item.kind != Kind::File {
-            continue;
-        }
-        let dest = out.join(&item.path);
-        // Never follows a link: what matters is what sits at the name.
-        let meta = match fs::symlink_metadata(&dest) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
-                "'{}' disappeared while it was extracted. Antivirus software sometimes removes \
-                 files as they are written. The archive still holds it ({} bytes), so running \
-                 the same command again extracts it",
-                item.path.display(),
-                item.size
-            ),
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("checking '{}' after extracting it", item.path.display())
-                });
+    if batch.len() == 1 && batch[0].items.len() > 64 {
+        batch[0]
+            .items
+            .par_iter()
+            .try_for_each(|item| verify_one(item, out))
+    } else {
+        batch.par_iter().try_for_each(|u| {
+            for item in &u.items {
+                verify_one(item, out)?;
             }
-        };
-        if !meta.is_file() {
-            bail!(
-                "'{}' is no longer a file after it was extracted, but the archive has a file \
-                 there. The archive still holds it, so move what is in its place away and run \
-                 the same command again",
-                item.path.display()
-            );
+            Ok(())
+        })
+    }
+}
+
+fn verify_one(item: &Item, out: &Path) -> Result<()> {
+    if item.kind != Kind::File {
+        return Ok(());
+    }
+    let dest = out.join(&item.path);
+    // Never follows a link: what matters is what sits at the name.
+    let meta = match fs::symlink_metadata(&dest) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
+            "'{}' disappeared while it was extracted. Antivirus software sometimes removes \
+             files as they are written. The archive still holds it ({} bytes), so running \
+             the same command again extracts it",
+            item.path.display(),
+            item.size
+        ),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!("checking '{}' after extracting it", item.path.display())
+            });
         }
-        if meta.len() != item.size {
-            bail!(
-                "'{}' changed while it was extracted: the archive records {} bytes, but the \
-                 file has {}. The archive still holds it, so move it away and run the same \
-                 command again",
-                item.path.display(),
-                item.size,
-                meta.len()
-            );
-        }
+    };
+    if !meta.is_file() {
+        bail!(
+            "'{}' is no longer a file after it was extracted, but the archive has a file \
+             there. The archive still holds it, so move what is in its place away and run \
+             the same command again",
+            item.path.display()
+        );
+    }
+    if meta.len() != item.size {
+        bail!(
+            "'{}' changed while it was extracted: the archive records {} bytes, but the \
+             file has {}. The archive still holds it, so move it away and run the same \
+             command again",
+            item.path.display(),
+            item.size,
+            meta.len()
+        );
     }
     Ok(())
 }
@@ -2325,6 +2473,112 @@ pub(crate) fn link_on_the_way(out: &Path, rel: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+struct WriteQueue {
+    jobs: VecDeque<(Item, Vec<u8>)>,
+    queued_bytes: usize,
+    closed: bool,
+    error: Option<anyhow::Error>,
+}
+
+fn ensure_parent_dir(cache: &mut HashSet<PathBuf>, dest: &Path) -> io::Result<()> {
+    let Some(parent) = dest.parent() else {
+        return Ok(());
+    };
+    if parent.as_os_str().is_empty() || cache.contains(parent) {
+        return Ok(());
+    }
+    fs::create_dir_all(parent)?;
+    cache.insert(parent.to_path_buf());
+    Ok(())
+}
+
+fn write_buffered_file(
+    item: &Item,
+    data: &[u8],
+    out: &Path,
+    created_dirs: &mut HashSet<PathBuf>,
+    on_bytes: &(dyn Fn(u64) + Sync),
+) -> Result<()> {
+    let len = data.len() as u64;
+    if len > item.size {
+        bail!("it is larger than the archive records");
+    }
+    if len < item.size {
+        bail!("it is smaller than the archive records");
+    }
+    let dest = out.join(&item.path);
+    ensure_parent_dir(created_dirs, &dest)?;
+    let part = part_path(&dest);
+    let mut dst = create_part(&part)?;
+    let result = (|| -> Result<()> {
+        if !data.is_empty() {
+            dst.write_all(data)?;
+        }
+        if let Some(t) = item.mtime {
+            dst.set_modified(t)?;
+        }
+        platform::apply_mode(&dst, item.mode)?;
+        if platform::SYNC_EACH_FILE {
+            dst.sync_all()?;
+        }
+        Ok(())
+    })();
+    drop(dst);
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+        return result;
+    }
+    fs::rename(&part, &dest)?;
+    if len > 0 {
+        on_bytes(len);
+    }
+    Ok(())
+}
+
+struct AsyncDiskSink<'a> {
+    inner: DiskSink<'a>,
+    queue: Arc<(Mutex<WriteQueue>, Condvar)>,
+    max_queued_bytes: usize,
+}
+
+impl Sink for AsyncDiskSink<'_> {
+    fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()> {
+        self.inner.item(item, data)
+    }
+
+    fn item_bytes(&mut self, item: &Item, data: Vec<u8>) -> Result<()> {
+        if self.inner.only.is_some_and(|o| !picks(o, &item.path)) {
+            return Ok(());
+        }
+        if item.kind != Kind::File {
+            let mut cursor = io::Cursor::new(data);
+            return self.inner.item(item, &mut cursor);
+        }
+        if self.inner.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        let charge = data.len().max(4096);
+        let (lock, cv) = &*self.queue;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.queued_bytes >= self.max_queued_bytes
+            && guard.error.is_none()
+            && !self.inner.stop.load(Ordering::Relaxed)
+        {
+            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        if let Some(err) = guard.error.take() {
+            return Err(err);
+        }
+        if self.inner.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        guard.queued_bytes += charge;
+        guard.jobs.push_back((item.clone(), data));
+        cv.notify_one();
+        Ok(())
+    }
+}
+
 struct DiskSink<'a> {
     out: &'a Path,
     stop: &'a AtomicBool,
@@ -2333,6 +2587,7 @@ struct DiskSink<'a> {
     links: Vec<Link>,
     /// The selection, if only some entries are extracted.
     only: Option<&'a [PathBuf]>,
+    created_dirs: HashSet<PathBuf>,
 }
 
 impl Sink for DiskSink<'_> {
@@ -2343,6 +2598,23 @@ impl Sink for DiskSink<'_> {
                 .with_context(|| format!("reading past '{}'", item.path.display()));
         }
         self.write(item, data)
+            .with_context(|| format!("extracting '{}'", item.path.display()))
+    }
+
+    fn item_bytes(&mut self, item: &Item, data: Vec<u8>) -> Result<()> {
+        if self.only.is_some_and(|o| !picks(o, &item.path)) {
+            return Ok(());
+        }
+        if item.kind != Kind::File {
+            let mut cursor = io::Cursor::new(data);
+            return self
+                .write(item, &mut cursor)
+                .with_context(|| format!("extracting '{}'", item.path.display()));
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        write_buffered_file(item, &data, self.out, &mut self.created_dirs, self.on_bytes)
             .with_context(|| format!("extracting '{}'", item.path.display()))
     }
 }
@@ -2365,7 +2637,10 @@ impl DiskSink<'_> {
         let dest = self.out.join(&item.path);
         match &item.kind {
             Kind::Dir => {
-                fs::create_dir_all(&dest)?;
+                if !self.created_dirs.contains(&dest) {
+                    fs::create_dir_all(&dest)?;
+                    self.created_dirs.insert(dest);
+                }
                 return Ok(());
             }
             Kind::Symlink => {
@@ -2390,9 +2665,7 @@ impl DiskSink<'_> {
             Kind::File => {}
         }
 
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        ensure_parent_dir(&mut self.created_dirs, &dest)?;
         let part = part_path(&dest);
         // Only a part file this call created is removed on failure.
         let dst = create_part(&part)?;
