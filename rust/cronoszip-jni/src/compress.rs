@@ -2,7 +2,7 @@
 //! optional AES-256 ZIP encryption, and optional multi-volume splitting (.001, .002, ...).
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -135,6 +135,21 @@ fn add_7z_path(
     Ok(())
 }
 
+const COMPRESS_WRITE_BUF: usize = 512 * 1024;
+const COMPRESS_COPY_BUF: usize = 256 * 1024;
+
+fn copy_buffered<R: Read, W: Write>(reader: &mut R, writer: &mut W, buf: &mut [u8]) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        writer.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
 fn write_zip(
     part: &Path,
     inputs: &[String],
@@ -142,33 +157,36 @@ fn write_zip(
     password: Option<&str>,
 ) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
-    let mut writer = ZipWriter::new(file);
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
     let method = if level == 0 {
         CompressionMethod::Stored
     } else {
         CompressionMethod::Deflated
     };
     let pwd = password.filter(|p| !p.is_empty());
+    let mut buf = vec![0u8; COMPRESS_COPY_BUF];
 
     let mut count = 0usize;
     let mut bytes = 0u64;
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_zip_path(&mut writer, &path, &name, method, level, pwd, &mut count, &mut bytes)?;
+        add_zip_path(&mut writer, &path, &name, method, level, pwd, &mut buf, &mut count, &mut bytes)?;
     }
-    writer.finish().context("finishing ZIP archive")?;
+    let mut buffered = writer.finish().context("finishing ZIP archive")?;
+    buffered.flush().context("flushing ZIP archive")?;
     Ok((count, bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn add_zip_path(
-    writer: &mut ZipWriter<File>,
+fn add_zip_path<W: Write + std::io::Seek>(
+    writer: &mut ZipWriter<W>,
     path: &Path,
     name: &str,
     method: CompressionMethod,
     level: i64,
     password: Option<&str>,
+    buf: &mut [u8],
     count: &mut usize,
     bytes: &mut u64,
 ) -> Result<()> {
@@ -198,6 +216,7 @@ fn add_zip_path(
                 method,
                 level,
                 password,
+                buf,
                 count,
                 bytes,
             )?;
@@ -214,7 +233,7 @@ fn add_zip_path(
                 .with_context(|| format!("adding {name}"))?;
         }
         let mut source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let copied = io::copy(&mut source, writer)?;
+        let copied = copy_buffered(&mut source, writer, buf)?;
         *bytes += copied;
         *count += 1;
     }
@@ -223,7 +242,7 @@ fn add_zip_path(
 
 fn write_tar(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
-    let mut builder = tar::Builder::new(file);
+    let mut builder = tar::Builder::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
     let mut count = 0usize;
     let mut bytes = 0u64;
     for input in inputs {
@@ -231,13 +250,17 @@ fn write_tar(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
         let name = file_name_of(&path);
         add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes)?;
     }
-    builder.finish().context("finishing TAR archive")?;
+    let mut buffered = builder.into_inner().context("finishing TAR archive")?;
+    buffered.flush().context("flushing TAR archive")?;
     Ok((count, bytes))
 }
 
 fn write_targz(part: &Path, inputs: &[String], level: u32) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
-    let encoder = GzEncoder::new(file, Compression::new(level.min(9)));
+    let encoder = GzEncoder::new(
+        BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
+        Compression::new(level.min(9)),
+    );
     let mut builder = tar::Builder::new(encoder);
     let mut count = 0usize;
     let mut bytes = 0u64;
@@ -247,7 +270,8 @@ fn write_targz(part: &Path, inputs: &[String], level: u32) -> Result<(usize, u64
         add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes)?;
     }
     let encoder = builder.into_inner().context("finishing TAR stream")?;
-    encoder.finish().context("finishing GZIP stream")?;
+    let mut buffered = encoder.finish().context("finishing GZIP archive")?;
+    buffered.flush().context("flushing GZIP archive")?;
     Ok((count, bytes))
 }
 
@@ -284,7 +308,7 @@ fn add_tar_path<W: Write>(
 fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Result<()> {
     let mut reader = File::open(part).context("opening archive for splitting")?;
     let mut index = 1usize;
-    let mut buf = vec![0u8; 256 * 1024];
+    let mut buf = vec![0u8; COMPRESS_WRITE_BUF];
 
     loop {
         let mut written_in_vol = 0u64;
