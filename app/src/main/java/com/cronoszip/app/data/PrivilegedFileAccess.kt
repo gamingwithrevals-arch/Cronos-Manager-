@@ -485,6 +485,14 @@ object PrivilegedFileAccess {
         }
     }
 
+    fun runElevatedShell(script: String): Result<String> =
+        runScript(script, emptyList(), null).map { result ->
+            if (result.exitCode != 0) {
+                throw IllegalStateException(result.errorMessage("Elevated command failed."))
+            }
+            result.stdout.trim()
+        }
+
     private fun runScriptResult(script: String, args: List<String>, input: ByteArray? = null): Result<Unit> =
         runScript(script, args, input).map { result ->
             if (result.exitCode != 0) {
