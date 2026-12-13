@@ -85,7 +85,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -250,6 +249,11 @@ private fun isTextEditable(name: String): Boolean {
 
 private fun isApkFile(name: String): Boolean =
     name.endsWith(".apk", ignoreCase = true)
+
+private fun isKnownBinary(name: String): Boolean {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return name.contains('.') && ext.isNotEmpty() && ext in KNOWN_BINARY_EXTENSIONS
+}
 
 private enum class Category(val label: String, val extensions: Set<String>, val emptyText: String) {
     Images("Images", setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"), "No image files found in internal storage."),
@@ -699,7 +703,9 @@ fun FileManagerScreen(
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
-    var inspectApkRequest by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var inspectApkPath by remember { mutableStateOf<String?>(null) }
+    var stagedCompareApk by remember { mutableStateOf<String?>(null) }
+    var activeApkCompare by remember { mutableStateOf<Pair<String, String>?>(null) }
     var stagedDiffItem by remember { mutableStateOf<FileItem?>(null) }
     var activeDiffPair by remember { mutableStateOf<Pair<FileItem, FileItem>?>(null) }
     var showQuickCreateSheet by remember { mutableStateOf(false) }
@@ -801,10 +807,23 @@ fun FileManagerScreen(
             handleOpenArchive(item)
             return
         }
+        val binary = isKnownBinary(item.name)
         if (SafStorage.isSaf(item.path)) {
             val uri = Uri.parse(item.path)
+            if (!binary) {
+                scope.launch {
+                    val isText = withContext(Dispatchers.IO) { sniffUriIsText(context, uri, item.size) }
+                    if (isText) {
+                        editingTextItem = item
+                    } else {
+                        runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
+                            .onFailure { message = "No app found to open ${item.name}." }
+                    }
+                }
+                return
+            }
             runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
-                .onFailure { editingTextItem = item }
+                .onFailure { message = "No app found to open ${item.name}." }
             return
         }
         if (needsPrivilegedStage(item.path)) {
@@ -813,8 +832,15 @@ fun FileManagerScreen(
                 FileOpener.stageForAccess(context, item.path, item.size)
                     .onSuccess { staged ->
                         message = null
-                        FileOpener.open(context, staged.absolutePath).onFailure {
-                            editingTextItem = item
+                        if (!binary) {
+                            val isText = withContext(Dispatchers.IO) { sniffFileIsText(staged) }
+                            if (isText) {
+                                editingTextItem = item
+                                return@onSuccess
+                            }
+                        }
+                        FileOpener.open(context, staged.absolutePath).onFailure { err ->
+                            message = err.message ?: "Could not open ${item.name}."
                         }
                     }
                     .onFailure { err ->
@@ -823,20 +849,22 @@ fun FileManagerScreen(
             }
             return
         }
-        val ext = item.name.substringAfterLast('.', "").lowercase()
-        val hasNoExt = !item.name.contains('.') || ext.isEmpty()
-        if (hasNoExt || ext !in KNOWN_BINARY_EXTENSIONS) {
+        if (!binary) {
             scope.launch {
                 val isText = withContext(Dispatchers.IO) { sniffFileIsText(File(item.path)) }
                 if (isText) {
                     editingTextItem = item
                 } else {
-                    FileOpener.open(context, item.path).onFailure { editingTextItem = item }
+                    FileOpener.open(context, item.path).onFailure { err ->
+                        message = err.message ?: "Could not open ${item.name}."
+                    }
                 }
             }
             return
         }
-        FileOpener.open(context, item.path).onFailure { editingTextItem = item }
+        FileOpener.open(context, item.path).onFailure { err ->
+            message = err.message ?: "Could not open ${item.name}."
+        }
     }
 
     fun handleInstallBundle(item: FileItem) {
@@ -1284,7 +1312,7 @@ fun FileManagerScreen(
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = ::handleInstallBundle,
-                        onEditText = { editingTextItem = it }, onInspectApk = { item, startTab -> inspectApkRequest = item.path to startTab }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -1295,7 +1323,7 @@ fun FileManagerScreen(
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = ::handleInstallBundle,
-                        onEditText = { editingTextItem = it }, onInspectApk = { item, startTab -> inspectApkRequest = item.path to startTab }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -1307,7 +1335,7 @@ fun FileManagerScreen(
                     onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                     onShare = { sharePaths(listOf(it.path)) },
                     onInstallBundle = ::handleInstallBundle,
-                    onEditText = { editingTextItem = it }, onInspectApk = { item, startTab -> inspectApkRequest = item.path to startTab }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                    onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                     onClipboard = ::setClipboard, onDelete = ::deletePaths,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1372,9 +1400,17 @@ fun FileManagerScreen(
                     },
                     onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
                     onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
-                    canCompare = sel.selected.size == 2 && sel.selected.all { path ->
-                        val entry = activeData.entries.firstOrNull { it.path == path }
-                        entry?.directory != true && (SafStorage.isSaf(path) || File(path).isFile)
+                    canCompare = sel.selected.size == 2 && run {
+                        val items = sel.selected.map { path ->
+                            activeData.entries.firstOrNull { it.path == path }?.name ?: File(path).name
+                        }
+                        val allFiles = sel.selected.all { path ->
+                            val entry = activeData.entries.firstOrNull { it.path == path }
+                            entry?.directory != true && (SafStorage.isSaf(path) || File(path).isFile)
+                        }
+                        val bothApks = items.all { isApkFile(it) } && sel.selected.none { SafStorage.isSaf(it) || needsPrivilegedStage(it) }
+                        val bothTextSafe = items.none { isKnownBinary(it) }
+                        allFiles && (bothApks || bothTextSafe)
                     },
                     onCompare = {
                         val pair = sel.selected.take(2).map { path ->
@@ -1390,7 +1426,11 @@ fun FileManagerScreen(
                         if (pair.size == 2) {
                             sel.selecting = false
                             sel.selected.clear()
-                            activeDiffPair = pair[0] to pair[1]
+                            if (isApkFile(pair[0].name) && isApkFile(pair[1].name)) {
+                                activeApkCompare = pair[0].path to pair[1].path
+                            } else {
+                                activeDiffPair = pair[0] to pair[1]
+                            }
                         }
                     },
                     onBatchRename = {
@@ -1540,10 +1580,21 @@ fun FileManagerScreen(
         )
     }
 
-    inspectApkRequest?.let { (apkPath, startTab) ->
+    inspectApkPath?.let { apkPath ->
         ApkInspectorSheet(
             apkPath = apkPath,
-            initialTab = startTab,
+            initialTab = 0,
+            stagedCompareApkName = stagedCompareApk?.let { File(it).name },
+            onCompareApk = {
+                val base = stagedCompareApk
+                if (base == null || base == apkPath) {
+                    stagedCompareApk = apkPath
+                    message = "Selected ${File(apkPath).name} — open Edit APK on a second APK and tap Compare APK."
+                } else {
+                    stagedCompareApk = null
+                    activeApkCompare = base to apkPath
+                }
+            },
             onInstallApk = { pathToInstall ->
                 FileOpener.open(context, pathToInstall).onFailure { err ->
                     message = err.message ?: "Could not launch APK installer."
@@ -1551,7 +1602,15 @@ fun FileManagerScreen(
             },
             onChanged = { refresh++ },
             onMessage = { msg -> message = msg },
-            onDismiss = { inspectApkRequest = null },
+            onDismiss = { inspectApkPath = null },
+        )
+    }
+
+    activeApkCompare?.let { (leftApk, rightApk) ->
+        ApkCompareSheet(
+            leftPath = leftApk,
+            rightPath = rightApk,
+            onDismiss = { activeApkCompare = null },
         )
     }
 
@@ -1875,7 +1934,7 @@ private fun PaneView(
     onShare: (FileItem) -> Unit,
     onInstallBundle: (FileItem) -> Unit,
     onEditText: (FileItem) -> Unit,
-    onInspectApk: (FileItem, Int) -> Unit,
+    onInspectApk: (FileItem) -> Unit,
     stagedDiffName: String?,
     onCompareItem: (FileItem) -> Unit,
     onMessage: (String) -> Unit,
@@ -2049,13 +2108,9 @@ private fun PaneView(
                         }
                     }
                     if (!item.directory && isApkFile(item.name) && !SafStorage.isSaf(item.path) && !needsPrivilegedStage(item.path)) {
-                        ActionSheetRow(Icons.Rounded.Android, "Inspect APK / Signature", Success) {
+                        ActionSheetRow(Icons.Rounded.Android, "Edit APK", CronosCyan) {
                             actionItem = null
-                            onInspectApk(item, 0)
-                        }
-                        ActionSheetRow(Icons.Rounded.VerifiedUser, "Edit Package & Auto-Sign APK", CronosCyan) {
-                            actionItem = null
-                            onInspectApk(item, 1)
+                            onInspectApk(item)
                         }
                     }
                     if (isArch) {
@@ -2064,7 +2119,7 @@ private fun PaneView(
                             onExtractArchive(item)
                         }
                     }
-                    if (!item.directory) {
+                    if (!item.directory && !isKnownBinary(item.name)) {
                         ActionSheetRow(
                             Icons.Rounded.Edit,
                             if (isTextEditable(item.name)) "Edit / View Text" else "Open as Text / Config",

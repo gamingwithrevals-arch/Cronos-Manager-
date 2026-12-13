@@ -29,7 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -97,6 +97,8 @@ private val APK_TABS = listOf("Overview", "Edit & Sign", "Permissions", "Signatu
 fun ApkInspectorSheet(
     apkPath: String,
     initialTab: Int = 0,
+    stagedCompareApkName: String? = null,
+    onCompareApk: (() -> Unit)? = null,
     onInstallApk: (String) -> Unit,
     onChanged: () -> Unit,
     onMessage: (String) -> Unit,
@@ -261,13 +263,18 @@ fun ApkInspectorSheet(
 
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryButton(
-                            text = "Edit Package",
-                            icon = Icons.Rounded.Edit,
-                            modifier = Modifier.weight(1f),
-                            enabled = !working,
-                            onClick = { tab = 1 },
-                        )
+                        if (onCompareApk != null) {
+                            SecondaryButton(
+                                text = if (stagedCompareApkName != null && stagedCompareApkName != data.fileName) "Compare APK" else "Diff APK",
+                                icon = Icons.Rounded.CompareArrows,
+                                modifier = Modifier.weight(1f),
+                                enabled = !working,
+                                onClick = {
+                                    onDismiss()
+                                    onCompareApk()
+                                },
+                            )
+                        }
                         SecondaryButton(
                             text = if (working) "Signing…" else "Auto-Sign",
                             icon = Icons.Rounded.VerifiedUser,
@@ -814,5 +821,146 @@ private fun CertHashCopyRow(label: String, value: String, onCopy: () -> Unit) {
         )
         Spacer(Modifier.width(6.dp))
         Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = TextSecondary, modifier = Modifier.size(14.dp))
+    }
+}
+
+@Composable
+fun ApkCompareSheet(
+    leftPath: String,
+    rightPath: String,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var loading by remember(leftPath, rightPath) { mutableStateOf(true) }
+    var error by remember(leftPath, rightPath) { mutableStateOf<String?>(null) }
+    var pair by remember(leftPath, rightPath) { mutableStateOf<Pair<ApkInspection, ApkInspection>?>(null) }
+
+    LaunchedEffect(leftPath, rightPath) {
+        loading = true
+        error = null
+        val res = withContext(Dispatchers.IO) {
+            runCatching {
+                val left = ApkInspector.inspect(context, File(leftPath)).getOrThrow()
+                val right = ApkInspector.inspect(context, File(rightPath)).getOrThrow()
+                left to right
+            }
+        }
+        res.onSuccess { pair = it }.onFailure { error = it.message ?: "Could not compare APKs." }
+        loading = false
+    }
+
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        Text(
+            text = "APK Compare",
+            style = MaterialTheme.typography.titleLarge,
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = "${File(leftPath).name}  ↔  ${File(rightPath).name}",
+            style = MaterialTheme.typography.labelSmall,
+            color = CronosCyan,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .heightIn(min = 160.dp, max = 420.dp),
+        ) {
+            when {
+                loading -> Column(
+                    modifier = Modifier.fillMaxWidth().height(160.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.5.dp)
+                    Spacer(Modifier.height(10.dp))
+                    Text("Comparing both APKs…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                error != null || pair == null -> Box(
+                    modifier = Modifier.fillMaxWidth().height(140.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(error ?: "Comparison unavailable.", style = MaterialTheme.typography.bodyMedium, color = Danger)
+                }
+                else -> {
+                    val (a, b) = pair!!
+                    val addedPerms = (b.permissions.toSet() - a.permissions.toSet()).sorted()
+                    val removedPerms = (a.permissions.toSet() - b.permissions.toSet()).sorted()
+                    val sigA = a.certificates.firstOrNull()?.sha256
+                    val sigB = b.certificates.firstOrNull()?.sha256
+                    val sigMatch = sigA != null && sigA == sigB
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ApkInfoGroup {
+                            ApkDiffRow("Package", a.packageName, b.packageName)
+                            ApkDiffRow("Version", "${a.versionName} (${a.versionCode})", "${b.versionName} (${b.versionCode})")
+                            ApkDiffRow("SDK", "Min ${a.minSdk} / Target ${a.targetSdk}", "Min ${b.minSdk} / Target ${b.targetSdk}")
+                            ApkDiffRow("Size", formatBytes(a.fileSize), formatBytes(b.fileSize))
+                            ApkDiffRow("ABIs", a.abis.joinToString(", ").ifBlank { "Universal" }, b.abis.joinToString(", ").ifBlank { "Universal" })
+                            ApkDiffRow("DEX", "${a.dexCount}", "${b.dexCount}")
+                            ApkMetaLine(
+                                "Signature",
+                                when {
+                                    sigA == null && sigB == null -> "Both unsigned"
+                                    sigMatch -> "Identical signing key"
+                                    else -> "Different signing keys"
+                                },
+                                valueColor = if (sigMatch) Success else Warning,
+                            )
+                        }
+
+                        if (addedPerms.isEmpty() && removedPerms.isEmpty()) {
+                            ApkInfoGroup {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Success, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Permissions are identical (${a.permissions.size})", style = MaterialTheme.typography.bodySmall, color = Success)
+                                }
+                            }
+                        } else {
+                            ApkInfoGroup {
+                                Text(
+                                    text = "Permission changes (+${addedPerms.size} / -${removedPerms.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CronosCyan,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                addedPerms.forEach { p ->
+                                    Text("+ ${p.substringAfterLast('.')}", style = MaterialTheme.typography.labelSmall, color = Success, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                removedPerms.forEach { p ->
+                                    Text("- ${p.substringAfterLast('.')}", style = MaterialTheme.typography.labelSmall, color = Danger, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun ApkDiffRow(label: String, left: String, right: String) {
+    val same = left == right
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        if (same) {
+            Text(left.ifBlank { "—" }, style = MaterialTheme.typography.bodySmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+        } else {
+            Text("A: ${left.ifBlank { "—" }}", style = MaterialTheme.typography.labelSmall, color = Warning, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("B: ${right.ifBlank { "—" }}", style = MaterialTheme.typography.labelSmall, color = CronosCyan, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }

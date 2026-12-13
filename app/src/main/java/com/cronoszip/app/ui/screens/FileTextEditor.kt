@@ -141,7 +141,30 @@ internal fun sniffFileIsText(file: File): Boolean {
     }.getOrDefault(-1)
     if (read <= 0) return false
     val sample = if (read == sampleSize) buf else buf.copyOf(read)
+    return sniffBytesIsText(sample)
+}
 
+internal fun sniffUriIsText(context: Context, uri: Uri, sizeHint: Long = 0L): Boolean {
+    if (sizeHint > 32L * 1024L * 1024L) return false
+    val buf = ByteArray(4096)
+    val read = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            var offset = 0
+            while (offset < buf.size) {
+                val n = input.read(buf, offset, buf.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+            offset
+        } ?: -1
+    }.getOrDefault(-1)
+    if (read < 0) return false
+    if (read == 0) return true
+    return sniffBytesIsText(if (read == buf.size) buf else buf.copyOf(read))
+}
+
+internal fun sniffBytesIsText(sample: ByteArray): Boolean {
+    if (sample.isEmpty()) return true
     if (sample.size >= 4) {
         val b0 = sample[0].toInt() and 0xFF
         val b1 = sample[1].toInt() and 0xFF
@@ -351,7 +374,10 @@ private fun writeEditableText(
     val bytes = if (encoding.bom.isNotEmpty()) encoding.bom + body else body
     if (SafStorage.isSaf(item.path)) {
         val uri = Uri.parse(item.path)
-        val output = context.contentResolver.openOutputStream(uri, "wt")
+        val resolver = context.contentResolver
+        val output = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: runCatching { resolver.openOutputStream(uri, "rwt") }.getOrNull()
+            ?: runCatching { resolver.openOutputStream(uri, "w") }.getOrNull()
             ?: throw IllegalStateException("This storage does not allow writing to this file.")
         output.use {
             it.write(bytes)
@@ -658,7 +684,7 @@ fun FileTextEditor(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = buildString {
-                        append(if (largeMode) "LARGE VIEWER" else "PRO TEXT EDITOR")
+                        append(if (largeMode) "LARGE VIEWER" else "TEXT EDITOR")
                         append(" · ${formatBytes(totalBytes)} · ${encoding.label}")
                         if (isDirty) append(" · Modified")
                     },
