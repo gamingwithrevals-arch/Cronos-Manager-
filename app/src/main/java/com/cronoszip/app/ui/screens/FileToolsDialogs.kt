@@ -491,7 +491,7 @@ fun StorageAnalyzerDialog(
         if (tab != 5) return@LaunchedEffect
         shizukuReady = withContext(Dispatchers.IO) {
             val status = PrivilegedFileAccess.detect(forceRefresh = true)
-            PrivilegedFileAccess.isRootActive() || status.shizukuGranted
+            PrivilegedFileAccess.isRootActive() || status.shizukuPermission
         }
         cacheScanning = true
         cacheReport = CacheCleaner.scan(context)
