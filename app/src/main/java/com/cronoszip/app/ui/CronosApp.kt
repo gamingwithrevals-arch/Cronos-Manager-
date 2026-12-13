@@ -211,8 +211,19 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         nav.navigate(Routes.archiveView(archivePath)) { launchSingleTop = true }
     }
 
-    LaunchedEffect(extraction.running) {
-        if (extraction.running) {
+    val anyExtractionRunning = extraction.running || batchState.running
+    val batchDoneCount = batchState.items.count {
+        it.status != com.cronoszip.app.data.BatchStatus.Waiting &&
+            it.status != com.cronoszip.app.data.BatchStatus.Working
+    }
+    val batchPercent = if (batchState.items.isNotEmpty()) {
+        (batchDoneCount * 100) / batchState.items.size
+    } else {
+        0
+    }
+
+    LaunchedEffect(anyExtractionRunning) {
+        if (anyExtractionRunning) {
             wasRunning = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -227,13 +238,27 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 extraction.success -> ExtractionNotifications.finished(appContext, "Extraction complete", extraction.output)
                 extraction.paused -> ExtractionNotifications.finished(appContext, "Extraction paused", "Open the app to resume.")
                 extraction.errorMessage != null -> ExtractionNotifications.finished(appContext, "Extraction stopped", extraction.errorMessage.orEmpty())
+                batchState.finished && batchState.items.isNotEmpty() -> ExtractionNotifications.finished(
+                    appContext,
+                    "Batch extraction finished",
+                    "$batchDoneCount of ${batchState.items.size} archives processed.",
+                )
             }
         }
     }
 
-    LaunchedEffect(percentNow, extraction.running) {
-        if (extraction.running) {
-            ExtractionNotifications.update(appContext, percentNow, "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}")
+    LaunchedEffect(percentNow, extraction.running, batchDoneCount, batchState.running) {
+        when {
+            extraction.running -> ExtractionNotifications.update(
+                appContext,
+                percentNow,
+                "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}",
+            )
+            batchState.running -> ExtractionNotifications.update(
+                appContext,
+                batchPercent,
+                "Batch: $batchDoneCount of ${batchState.items.size} archives done",
+            )
         }
     }
 
