@@ -297,23 +297,27 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 modifier = Modifier.weight(1f),
                 enterTransition = {
                     if (!animateNav) EnterTransition.None
-                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabEnter()
-                    else cronosPushEnter()
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        cronosTabEnter(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                    } else cronosPushEnter()
                 },
                 exitTransition = {
                     if (!animateNav) ExitTransition.None
-                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabExit()
-                    else cronosPushExit()
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        cronosTabExit(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                    } else cronosPushExit()
                 },
                 popEnterTransition = {
                     if (!animateNav) EnterTransition.None
-                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabEnter()
-                    else cronosPopEnter()
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        cronosTabEnter(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                    } else cronosPopEnter()
                 },
                 popExitTransition = {
                     if (!animateNav) ExitTransition.None
-                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) cronosTabExit()
-                    else cronosPopExit()
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        cronosTabExit(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                    } else cronosPopExit()
                 },
             ) {
                 composable(Routes.Home) {
@@ -578,3 +582,11 @@ private fun navigateTab(nav: NavHostController, tab: MainTab) {
 
 private fun isMainTabRoute(route: String?): Boolean =
     route == Routes.Home || route == Routes.Files || route == Routes.Tasks || route == Routes.Settings
+
+private fun mainTabIndex(route: String?): Int = when (route) {
+    Routes.Home -> 0
+    Routes.Files -> 1
+    Routes.Tasks -> 2
+    Routes.Settings -> 3
+    else -> 0
+}
