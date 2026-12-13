@@ -2,12 +2,12 @@ package com.cronoszip.app.data
 
 import android.os.Environment
 import com.cronoszip.app.engine.NativeBridge
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.File
 
 data class InterruptedArchive(
     val archivePath: String,
@@ -16,16 +16,23 @@ data class InterruptedArchive(
     val modified: Long,
 )
 
-/** Detects interrupted in-place extraction journals (.hatchzip-journal) and restores or resumes them. */
+/** Detects interrupted in-place extraction journals (.hatchzip) and restores or resumes them. */
 object HalfExtracted {
-    private const val JOURNAL_SUFFIX = ".hatchzip-journal"
+    private const val JOURNAL_SUFFIX = ".hatchzip"
+    private const val LEGACY_JOURNAL_SUFFIX = ".hatchzip-journal"
 
     suspend fun scan(knownPaths: List<String> = emptyList()): List<InterruptedArchive> = withContext(Dispatchers.IO) {
         val found = LinkedHashMap<String, InterruptedArchive>()
 
         fun inspectJournal(journal: File) {
-            if (!journal.isFile || !journal.name.endsWith(JOURNAL_SUFFIX)) return
-            val archivePath = journal.absolutePath.removeSuffix(JOURNAL_SUFFIX)
+            if (!journal.isFile) return
+            val name = journal.name
+            val suffix = when {
+                name.endsWith(JOURNAL_SUFFIX) -> JOURNAL_SUFFIX
+                name.endsWith(LEGACY_JOURNAL_SUFFIX) -> LEGACY_JOURNAL_SUFFIX
+                else -> return
+            }
+            val archivePath = journal.absolutePath.removeSuffix(suffix)
             val archiveFile = File(archivePath)
             if (archiveFile.isFile) {
                 found[archivePath] = InterruptedArchive(
@@ -37,12 +44,16 @@ object HalfExtracted {
             }
         }
 
-        knownPaths.forEach { path -> inspectJournal(File("$path$JOURNAL_SUFFIX")) }
+        knownPaths.forEach { path ->
+            inspectJournal(File("$path$JOURNAL_SUFFIX"))
+            inspectJournal(File("$path$LEGACY_JOURNAL_SUFFIX"))
+        }
 
         val root = Environment.getExternalStorageDirectory()
         val scanDirs = listOf(
             root,
             File(root, "Download"),
+            File(root, "Download/CronosManager"),
             File(root, "Documents"),
             File(root, "Games"),
             File(root, "Emulator Stuff"),
