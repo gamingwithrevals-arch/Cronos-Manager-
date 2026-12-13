@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -1373,7 +1373,7 @@ fn collect_inner_tree(
     cursor: &mut InnerPfsCursor<'_>,
     inner_hdr: &PfsHeader,
     ino: u32,
-    rel_dir: &PathBuf,
+    rel_dir: &Path,
     visited: &mut HashSet<u32>,
     seen_paths: &mut HashSet<PathBuf>,
     out: &mut Vec<StagedItem>,
@@ -1398,7 +1398,7 @@ fn collect_inner_tree(
         let next_rel = if rel_dir.as_os_str().is_empty() && name == "uroot" && kind == 3 {
             PathBuf::new()
         } else {
-            let mut p = rel_dir.clone();
+            let mut p = rel_dir.to_path_buf();
             p.push(&name);
             p
         };
