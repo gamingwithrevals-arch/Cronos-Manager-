@@ -1436,8 +1436,16 @@ fun FileManagerScreen(
         ) {
             Column {
                 Spacer(Modifier.height(8.dp))
+                val selectedBytes = remember(sel.selected.toList(), activeData.entries) {
+                    val byPath = activeData.entries.associateBy { it.path }
+                    sel.selected.sumOf { path ->
+                        val entry = byPath[path]
+                        if (entry != null && !entry.directory) entry.size else 0L
+                    }
+                }
                 SelectionDock(
                     count = sel.selected.size,
+                    totalBytes = selectedBytes,
                     archiveCount = sel.selected.count { isLocalArchive(it) },
                     split = split,
                     sideLabel = if (activeIndex == 0) "right" else "left",
@@ -2992,6 +3000,7 @@ private fun PasteBar(
 @Composable
 private fun SelectionDock(
     count: Int,
+    totalBytes: Long,
     archiveCount: Int,
     split: Boolean,
     sideLabel: String,
@@ -3008,32 +3017,247 @@ private fun SelectionDock(
     onDone: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
+    var showMore by remember { mutableStateOf(false) }
+    val hasSelection = count > 0
     fun trigger(action: () -> Unit) {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         action()
     }
-    Column(Modifier.fillMaxWidth().glassSurface(22.dp).padding(12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("$count selected", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
-            Text("Done", style = MaterialTheme.typography.labelLarge, color = CronosCyan, modifier = Modifier.bounceClick(pressedScale = 0.92f, onClick = onDone).padding(4.dp))
-        }
-        Spacer(Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { GlassChip("Select all") { trigger(onSelectAll) } }
-            if (split) {
-                item { GlassChip("Copy to $sideLabel", selected = count > 0) { trigger(onCopy) } }
-                item { GlassChip("Move to $sideLabel", selected = count > 0) { trigger(onMove) } }
-            } else {
-                item { GlassChip("Copy", selected = count > 0) { trigger(onCopy) } }
-                item { GlassChip("Move", selected = count > 0) { trigger(onMove) } }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(22.dp)
+            .border(0.9.dp, CronosCyan.copy(alpha = 0.24f), RoundedCornerShape(22.dp))
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        // Header: Count pill + live size + Select All + Done
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(CronosCyan.copy(alpha = 0.16f))
+                    .border(0.8.dp, CronosCyan.copy(alpha = 0.36f), RoundedCornerShape(50))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "$count selected",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CronosCyan,
+                    fontWeight = FontWeight.Bold,
+                )
             }
-            if (canCompare) { item { GlassChip("Compare (Diff)", selected = true) { trigger(onCompare) } } }
-            item { GlassChip("Rename", selected = count > 0) { trigger(onBatchRename) } }
-            item { GlassChip("Share") { trigger(onShare) } }
-            item { GlassChip("Pack", selected = count > 0) { trigger(onZip) } }
-            item { GlassChip("Extract", selected = archiveCount > 0) { trigger(onExtract) } }
-            item { GlassChip("Delete") { trigger(onDelete) } }
+            if (totalBytes > 0L) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = formatBytes(totalBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(GlassWhite.copy(alpha = 0.07f))
+                    .bounceClick(pressedScale = 0.92f) { trigger(onSelectAll) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.SelectAll, contentDescription = null, tint = TextPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("All", style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CronosBlue.copy(alpha = 0.22f))
+                    .border(0.8.dp, CronosCyan.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                    .bounceClick(pressedScale = 0.92f, onClick = onDone)
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+            ) {
+                Text("Done", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontWeight = FontWeight.Bold)
+            }
         }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Primary 5-button icon bar (zero horizontal clipping)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SelectionActionTile(
+                icon = Icons.Rounded.ContentCopy,
+                label = if (split) "Copy→" else "Copy",
+                tint = CronosCyan,
+                enabled = hasSelection,
+                modifier = Modifier.weight(1f),
+                onClick = { trigger(onCopy) },
+            )
+            SelectionActionTile(
+                icon = Icons.Rounded.DriveFileMove,
+                label = if (split) "Move→" else "Move",
+                tint = CronosBlue,
+                enabled = hasSelection,
+                modifier = Modifier.weight(1f),
+                onClick = { trigger(onMove) },
+            )
+            SelectionActionTile(
+                icon = Icons.Rounded.Share,
+                label = "Share",
+                tint = TextPrimary,
+                enabled = hasSelection,
+                modifier = Modifier.weight(1f),
+                onClick = { trigger(onShare) },
+            )
+            SelectionActionTile(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "Delete",
+                tint = Danger,
+                enabled = hasSelection,
+                highlighted = hasSelection,
+                modifier = Modifier.weight(1f),
+                onClick = { trigger(onDelete) },
+            )
+            SelectionActionTile(
+                icon = if (showMore) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.MoreHoriz,
+                label = "More",
+                tint = if (showMore || canCompare || archiveCount > 0) CronosCyan else TextSecondary,
+                enabled = true,
+                highlighted = showMore,
+                badgeDot = !showMore && (canCompare || archiveCount > 0),
+                modifier = Modifier.weight(1f),
+                onClick = { showMore = !showMore },
+            )
+        }
+
+        // Expandable secondary actions row (Rename / Pack / Extract / Compare)
+        if (showMore) {
+            Spacer(Modifier.height(7.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SelectionActionTile(
+                    icon = Icons.Rounded.Edit,
+                    label = "Rename",
+                    tint = TextPrimary,
+                    enabled = hasSelection,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMore = false
+                        trigger(onBatchRename)
+                    },
+                )
+                SelectionActionTile(
+                    icon = Icons.Rounded.Archive,
+                    label = "Pack",
+                    tint = CronosBlue,
+                    enabled = hasSelection,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMore = false
+                        trigger(onZip)
+                    },
+                )
+                SelectionActionTile(
+                    icon = Icons.Rounded.FolderOpen,
+                    label = "Extract",
+                    tint = CronosCyan,
+                    enabled = archiveCount > 0,
+                    highlighted = archiveCount > 0,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMore = false
+                        trigger(onExtract)
+                    },
+                )
+                if (canCompare) {
+                    SelectionActionTile(
+                        icon = Icons.Rounded.CompareArrows,
+                        label = "Diff",
+                        tint = Success,
+                        enabled = true,
+                        highlighted = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            showMore = false
+                            trigger(onCompare)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionTile(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    enabled: Boolean,
+    highlighted: Boolean = false,
+    badgeDot: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val activeTint = if (enabled) tint else TextSecondary.copy(alpha = 0.42f)
+    val bg = when {
+        !enabled -> GlassWhite.copy(alpha = 0.03f)
+        highlighted -> tint.copy(alpha = 0.16f)
+        else -> GlassWhite.copy(alpha = 0.06f)
+    }
+    val rim = when {
+        !enabled -> Color.White.copy(alpha = 0.04f)
+        highlighted -> tint.copy(alpha = 0.36f)
+        else -> Color.White.copy(alpha = 0.08f)
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(0.8.dp, rim, RoundedCornerShape(14.dp))
+            .bounceClick(enabled = enabled, pressedScale = 0.90f, onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = activeTint,
+                modifier = Modifier.size(19.dp),
+            )
+            if (badgeDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(CronosCyan),
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (enabled) TextPrimary else TextSecondary.copy(alpha = 0.42f),
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
