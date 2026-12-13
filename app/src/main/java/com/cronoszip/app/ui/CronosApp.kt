@@ -98,6 +98,7 @@ import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.screens.ArchiveDetailsScreen
 import com.cronoszip.app.ui.screens.ArchiveViewerScreen
+import com.cronoszip.app.ui.screens.BatchExtractScreen
 import com.cronoszip.app.ui.screens.BrowseRequest
 import com.cronoszip.app.ui.screens.BrowseRequests
 import com.cronoszip.app.ui.screens.DashboardScreen
@@ -132,6 +133,7 @@ private object Routes {
     const val Lan = "lan"
     const val Apps = "apps"
     const val Tasks = "tasks"
+    const val BatchExtract = "batch_extract"
     const val ArchivePattern = "archive/{path}"
 
     fun browser(mode: BrowserMode) = "browser/${mode.name}"
@@ -182,7 +184,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     }
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
-    KeepScreenOn(active = extraction.running)
+    KeepScreenOn(active = extraction.running || batchState.running)
 
     LaunchedEffect(homeExitArmed) {
         if (homeExitArmed) {
@@ -309,6 +311,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     FileManagerScreen(
                         viewModel = viewModel,
                         onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
+                        onOpenBatchExtract = { nav.navigate(Routes.BatchExtract) { launchSingleTop = true } },
                         onBackToHome = { nav.popBackStack(Routes.Home, inclusive = false) },
                     )
                 }
@@ -316,6 +319,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     TasksScreen(
                         viewModel = viewModel,
                         onOpenExtractScreen = { nav.navigate(Routes.Extract) { launchSingleTop = true } },
+                        onOpenBatchScreen = { nav.navigate(Routes.BatchExtract) { launchSingleTop = true } },
+                    )
+                }
+                composable(Routes.BatchExtract) {
+                    BatchExtractScreen(
+                        viewModel = viewModel,
+                        onBack = { nav.popBackStack() },
+                        onDone = { openFilesTab(nav) },
                     )
                 }
                 composable(Routes.Settings) {
