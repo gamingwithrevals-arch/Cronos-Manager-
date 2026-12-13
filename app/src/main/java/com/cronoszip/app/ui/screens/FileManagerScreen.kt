@@ -293,6 +293,25 @@ private object FileClipboardStore {
     var clip by mutableStateOf<Clip?>(null)
 }
 
+private object RecentHighlightStore {
+    val paths = mutableStateListOf<String>()
+
+    fun mark(path: String) {
+        if (path.isNotBlank() && path !in paths) {
+            if (paths.size >= 40) paths.removeAt(0)
+            paths.add(path)
+        }
+    }
+
+    fun markAll(newPaths: Collection<String>) {
+        newPaths.forEach(::mark)
+    }
+
+    fun clear(path: String) {
+        paths.remove(path)
+    }
+}
+
 private class SelectionState {
     var selecting by mutableStateOf(false)
     val selected = mutableStateListOf<String>()
@@ -1039,6 +1058,10 @@ fun FileManagerScreen(
             cancelledMessage = "Cancelled.",
             onFinished = {
                 if (sel.clipboard?.paths == paths) sel.clipboard = null
+                if (!SafStorage.isSaf(dest)) {
+                    val created = paths.map { File(dest, displayNameOf(context, it)).absolutePath }
+                    RecentHighlightStore.markAll(created)
+                }
             },
         )
     }
@@ -2073,6 +2096,7 @@ private fun PaneView(
                                 item = item,
                                 selecting = sel.selecting,
                                 checked = item.path in sel.selected,
+                                isNew = item.path in RecentHighlightStore.paths,
                                 compact = compact,
                                 canRename = category == null,
                                 swipedOpen = swipedPath == item.path,
@@ -2092,6 +2116,7 @@ private fun PaneView(
                                         swipedPath = null
                                         return@EntryRow
                                     }
+                                    RecentHighlightStore.clear(item.path)
                                     if (compact) onActivate()
                                     when {
                                         sel.selecting -> toggleSelect(sel, item.path)
@@ -2268,7 +2293,10 @@ private fun PaneView(
                                 if (SafStorage.isSaf(here)) SafTree.createFolder(context, Uri.parse(here), name).map { name }
                                 else FileOperations.createFolder(File(here), name).map { it.name }
                             }
-                            result.onSuccess { onMessage("Created $it.") }.onFailure { onMessage(it.message ?: "Could not create folder.") }
+                            result.onSuccess {
+                                if (!SafStorage.isSaf(here)) RecentHighlightStore.mark(File(here, it).absolutePath)
+                                onMessage("Created $it.")
+                            }.onFailure { onMessage(it.message ?: "Could not create folder.") }
                             onChanged()
                         }
                     }
@@ -2293,7 +2321,14 @@ private fun PaneView(
                                 if (SafStorage.isSaf(targetPath)) SafTree.rename(context, Uri.parse(targetPath), name).map { name }
                                 else FileOperations.rename(File(targetPath), name).map { it.name }
                             }
-                            result.onSuccess { onMessage("Renamed to $it.") }.onFailure { onMessage(it.message ?: "Could not rename.") }
+                            result.onSuccess {
+                                if (!SafStorage.isSaf(targetPath)) {
+                                    File(targetPath).parent?.let { parentDir ->
+                                        RecentHighlightStore.mark(File(parentDir, it).absolutePath)
+                                    }
+                                }
+                                onMessage("Renamed to $it.")
+                            }.onFailure { onMessage(it.message ?: "Could not rename.") }
                             onChanged()
                         }
                     }
@@ -3086,6 +3121,7 @@ private fun EntryRow(
     item: FileItem,
     selecting: Boolean,
     checked: Boolean,
+    isNew: Boolean,
     compact: Boolean,
     canRename: Boolean,
     swipedOpen: Boolean,
@@ -3101,8 +3137,12 @@ private fun EntryRow(
     modifier: Modifier = Modifier,
 ) {
     val rowBg by animateColorAsState(
-        targetValue = if (selecting && checked) CronosBlue.copy(alpha = 0.16f) else Color.Transparent,
-        animationSpec = tween(150),
+        targetValue = when {
+            selecting && checked -> CronosBlue.copy(alpha = 0.16f)
+            isNew -> CronosCyan.copy(alpha = 0.07f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(180),
         label = "entrySelectedBg",
     )
     val density = LocalDensity.current
@@ -3278,14 +3318,26 @@ private fun EntryRow(
                 FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
                 Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = item.name,
-                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isNew) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(CronosCyan),
+                            )
+                        }
+                        Text(
+                            text = item.name,
+                            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary,
+                            fontWeight = if (isNew) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (!selecting) {
@@ -3363,7 +3415,15 @@ private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: ()
                             else FileTools.createFile(File(dir), typed).map { it.name }
                         }
                         busy = false
-                        onResult(created.fold(onSuccess = { "Created $it." }, onFailure = { it.message ?: "The file could not be created." }))
+                        onResult(
+                            created.fold(
+                                onSuccess = {
+                                    if (!SafStorage.isSaf(dir)) RecentHighlightStore.mark(File(dir, it).absolutePath)
+                                    "Created $it."
+                                },
+                                onFailure = { it.message ?: "The file could not be created." },
+                            ),
+                        )
                         onDismiss()
                     }
                 }
@@ -3443,61 +3503,271 @@ private fun InfoDialog(
         item.directory -> "Calculating…"
         else -> formatBytes(item.size)
     }
+    val extBadge = when {
+        item.directory -> "FOLDER"
+        else -> item.name.substringAfterLast('.', "").uppercase().take(6).ifEmpty { "FILE" }
+    }
     val typeText = when {
         item.directory -> "Folder"
         FileOpener.mimeFor(item.name) == "*/*" -> "File"
         else -> FileOpener.mimeFor(item.name)
     }
-    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
-            Text("Properties", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Spacer(Modifier.height(8.dp))
-            Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(10.dp))
-            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                InfoRow("Type", typeText)
-                InfoRow("Size", sizeText)
-                if (d != null && d.isDirectory) InfoRow("Items inside", "${d.items} (direct)")
-                InfoRow("Modified", formatTime(d?.modified ?: item.modified))
-                InfoRow("Hidden", yesNo(d?.hidden ?: item.name.startsWith(".")))
-                if (d != null) {
-                    InfoRow("Readable", yesNo(d.readable))
-                    InfoRow("Writable", yesNo(d.writable))
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("Location", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                Text(d?.path ?: item.path, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+    val fullPath = d?.path ?: item.path
+    val isHidden = d?.hidden ?: item.name.startsWith(".")
 
-                if (canHash) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.08f)))
-                    Spacer(Modifier.height(10.dp))
-                    Text("Checksums (tap to copy)", style = MaterialTheme.typography.labelSmall, color = CronosCyan)
-                    Spacer(Modifier.height(6.dp))
-                    val hashes = checksums
-                    if (hashes == null) {
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        // Hero header: Thumbnail + Name + Type pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FileThumb(item = item, size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(CronosCyan.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = extBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CronosCyan,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = typeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            // 2-column stat tiles: Size + Items/Modified
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PropStatTile(
+                    label = "Size",
+                    value = sizeText,
+                    accent = CronosCyan,
+                    modifier = Modifier.weight(1f),
+                )
+                if (item.directory) {
+                    PropStatTile(
+                        label = "Items inside",
+                        value = if (d != null) "${d.items} direct" else "Scanning…",
+                        accent = CronosBlue,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    PropStatTile(
+                        label = "Modified",
+                        value = formatTime(d?.modified ?: item.modified),
+                        accent = CronosBlue,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            if (item.directory) {
+                Spacer(Modifier.height(8.dp))
+                PropStatTile(
+                    label = "Last modified",
+                    value = formatTime(d?.modified ?: item.modified),
+                    accent = TextPrimary,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            // Attributes pill strip (Readable / Writable / Hidden)
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (d != null) {
+                    PropAttrPill(
+                        label = if (d.readable) "Readable" else "No Read",
+                        active = d.readable,
+                        activeColor = Success,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PropAttrPill(
+                        label = if (d.writable) "Writable" else "Read-Only",
+                        active = d.writable,
+                        activeColor = CronosBlue,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                PropAttrPill(
+                    label = if (isHidden) "Hidden" else "Visible",
+                    active = isHidden,
+                    activeColor = Warning,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Tappable Location card with 1-tap Copy
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.05f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .bounceClick(pressedScale = 0.97f) {
+                        clipboard.setText(AnnotatedString(fullPath))
+                        onCopied("Copied path.")
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("LOCATION", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = fullPath,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp),
+                        color = TextPrimary,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(CronosCyan.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy path", tint = CronosCyan, modifier = Modifier.size(15.dp))
+                }
+            }
+
+            if (canHash) {
+                Spacer(Modifier.height(12.dp))
+                Text("CHECKSUMS (TAP TO COPY)", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                val hashes = checksums
+                if (hashes == null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(GlassWhite.copy(alpha = 0.04f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(10.dp))
                         Text("Calculating MD5, SHA-1, SHA-256 & CRC32…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    } else {
-                        HashRow("CRC32", hashes.crc32) {
-                            clipboard.setText(AnnotatedString(hashes.crc32))
-                            onCopied("Copied CRC32.")
-                        }
-                        HashRow("MD5", hashes.md5) {
-                            clipboard.setText(AnnotatedString(hashes.md5))
-                            onCopied("Copied MD5.")
-                        }
-                        HashRow("SHA-1", hashes.sha1) {
-                            clipboard.setText(AnnotatedString(hashes.sha1))
-                            onCopied("Copied SHA-1.")
-                        }
-                        HashRow("SHA-256", hashes.sha256) {
-                            clipboard.setText(AnnotatedString(hashes.sha256))
-                            onCopied("Copied SHA-256.")
-                        }
+                    }
+                } else {
+                    HashRow("CRC32", hashes.crc32) {
+                        clipboard.setText(AnnotatedString(hashes.crc32))
+                        onCopied("Copied CRC32.")
+                    }
+                    HashRow("MD5", hashes.md5) {
+                        clipboard.setText(AnnotatedString(hashes.md5))
+                        onCopied("Copied MD5.")
+                    }
+                    HashRow("SHA-1", hashes.sha1) {
+                        clipboard.setText(AnnotatedString(hashes.sha1))
+                        onCopied("Copied SHA-1.")
+                    }
+                    HashRow("SHA-256", hashes.sha256) {
+                        clipboard.setText(AnnotatedString(hashes.sha256))
+                        onCopied("Copied SHA-256.")
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+        }
+        Spacer(Modifier.height(14.dp))
+        SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun PropStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(GlassWhite.copy(alpha = 0.05f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Text(
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            color = accent,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun PropAttrPill(
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (active) activeColor else TextSecondary
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) activeColor.copy(alpha = 0.14f) else GlassWhite.copy(alpha = 0.04f))
+            .border(0.8.dp, if (active) activeColor.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -3533,14 +3803,4 @@ private fun HashRow(label: String, digest: String, onCopy: () -> Unit) {
     }
 }
 
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(10.dp))
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-    }
-}
-
-private fun yesNo(value: Boolean): String = if (value) "Yes" else "No"
 private fun emptyPasswords(): Map<String, String> = emptyMap()
