@@ -77,7 +77,7 @@ object CacheCleaner {
             val status = PrivilegedFileAccess.detect(forceRefresh = true)
             val method = when {
                 PrivilegedFileAccess.isRootActive() -> "Root"
-                status.shizukuGranted -> "Shizuku"
+                status.shizukuPermission -> "Shizuku"
                 else -> throw SecurityException("Grant Shizuku or Root access first to trim app caches.")
             }
 
