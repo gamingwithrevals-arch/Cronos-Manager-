@@ -263,6 +263,13 @@ pub trait Worker {
 
 pub trait Sink {
     fn item(&mut self, item: &Item, data: &mut dyn Read) -> Result<()>;
+
+    /// Fast path when a decoder already holds the complete file bytes in memory.
+    /// Allows sinks to write in parallel without blocking the decoder on FUSE I/O.
+    fn item_bytes(&mut self, item: &Item, data: Vec<u8>) -> Result<()> {
+        let mut cursor = std::io::Cursor::new(data);
+        self.item(item, &mut cursor)
+    }
 }
 
 pub struct Opened {

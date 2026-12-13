@@ -405,6 +405,10 @@ impl Storage {
             len,
             pos: 0,
             reads: self.reads.clone(),
+            buf: Vec::new(),
+            buf_part: 0,
+            buf_start: 0,
+            buf_len: 0,
         }
     }
 
@@ -586,6 +590,20 @@ fn numbered(base: &Path, width: usize, n: u64) -> PathBuf {
 /// Reads the joined archive. Parts or regions that were already truncated
 /// away read as zeros: format parsers scan backwards over them looking for
 /// end records, and zeros never match a signature.
+const READ_BUF_SIZE: usize = 256 * 1024;
+
+#[cfg(unix)]
+fn read_file_at(file: &mut File, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.read_at(dst, offset)
+}
+
+#[cfg(not(unix))]
+fn read_file_at(file: &mut File, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
+    file.seek(SeekFrom::Start(offset))?;
+    file.read(dst)
+}
+
 pub struct Reader {
     parts: Arc<[Part]>,
     open: Option<(usize, File)>,
@@ -593,6 +611,10 @@ pub struct Reader {
     len: u64,
     pos: u64,
     reads: Arc<Reads>,
+    buf: Vec<u8>,
+    buf_part: usize,
+    buf_start: u64,
+    buf_len: usize,
 }
 
 impl Read for Reader {
@@ -604,16 +626,16 @@ impl Read for Reader {
 }
 
 impl Reader {
-    fn read_at_pos(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.len || buf.is_empty() {
+    fn read_at_pos(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.len || out.is_empty() {
             return Ok(0);
         }
         let live_end = match &self.tail {
             Some(t) if self.pos >= t.start => {
                 let at = (self.pos - t.start) as usize;
                 let src = t.bytes.get(at..).unwrap_or(&[]);
-                let n = src.len().min(buf.len());
-                buf[..n].copy_from_slice(&src[..n]);
+                let n = src.len().min(out.len());
+                out[..n].copy_from_slice(&src[..n]);
                 self.pos += n as u64;
                 return Ok(n);
             }
@@ -622,24 +644,66 @@ impl Reader {
         };
         let i = self.parts.partition_point(|p| p.start <= self.pos) - 1;
         let part = &self.parts[i];
-        let room = (part.start + part.len).min(live_end) - self.pos;
-        let room = room.min(buf.len() as u64) as usize;
+        let part_live = (part.start + part.len).min(live_end) - self.pos;
+        let room = part_live.min(out.len() as u64) as usize;
+        let part_off = self.pos - part.start;
+
+        // Fast path: serve from the 256 KiB read-ahead buffer with zero syscalls.
+        if self.buf_len > 0
+            && self.buf_part == i
+            && part_off >= self.buf_start
+            && part_off < self.buf_start + self.buf_len as u64
+        {
+            let at = (part_off - self.buf_start) as usize;
+            let avail = self.buf_len - at;
+            let n = avail.min(room);
+            out[..n].copy_from_slice(&self.buf[at..at + n]);
+            self.pos += n as u64;
+            return Ok(n);
+        }
+
         if self.open.as_ref().is_none_or(|(j, _)| *j != i) {
+            self.buf_len = 0;
             self.open = File::open(&part.path).ok().map(|f| (i, f));
         }
-        let n = match &mut self.open {
-            Some((_, f)) => {
-                f.seek(SeekFrom::Start(self.pos - part.start))?;
-                f.read(&mut buf[..room])?
-            }
+
+        // Large reads (>= 256 KiB) go straight into caller's buffer via pread.
+        if room >= READ_BUF_SIZE {
+            let n = match &mut self.open {
+                Some((_, f)) => read_file_at(f, part_off, &mut out[..room])?,
+                None => 0,
+            };
+            let n = if n == 0 {
+                out[..room].fill(0);
+                room
+            } else {
+                n
+            };
+            self.pos += n as u64;
+            return Ok(n);
+        }
+
+        // Refill read-ahead buffer clamped to live_end so truncated tail regions
+        // are never read past the live boundary.
+        let want = part_live.min(READ_BUF_SIZE as u64) as usize;
+        if self.buf.len() < READ_BUF_SIZE {
+            self.buf.resize(READ_BUF_SIZE, 0);
+        }
+        let filled = match &mut self.open {
+            Some((_, f)) => read_file_at(f, part_off, &mut self.buf[..want])?,
             None => 0,
         };
-        let n = if n == 0 {
-            buf[..room].fill(0);
-            room
-        } else {
-            n
-        };
+        if filled == 0 {
+            self.buf_len = 0;
+            out[..room].fill(0);
+            self.pos += room as u64;
+            return Ok(room);
+        }
+        self.buf_part = i;
+        self.buf_start = part_off;
+        self.buf_len = filled;
+        let n = filled.min(room);
+        out[..n].copy_from_slice(&self.buf[..n]);
         self.pos += n as u64;
         Ok(n)
     }

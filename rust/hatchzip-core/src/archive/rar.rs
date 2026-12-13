@@ -1518,7 +1518,15 @@ impl RarWorker<'_> {
             )?);
         }
         let session = self.session.as_mut().expect("opened above");
-        let (tx, rx) = sync_channel::<Msg>(4);
+        const INLINE_LIMIT: u64 = 4 * 1024 * 1024;
+        if item.kind == Kind::File && item.size <= INLINE_LIMIT {
+            // Fast path for files <= 4 MiB: decode straight into a pre-sized
+            // Vec on this thread (zero OS thread spawn, zero channel traffic),
+            // then hand the buffer to the sink's async writer pool.
+            let data = session.decode_to_vec(index, &fmt.files, fmt.rar4, item.size as usize)?;
+            return sink.item_bytes(item, data);
+        }
+        let (tx, rx) = sync_channel::<Msg>(16);
         thread::scope(|s| {
             let decoder = s.spawn(move || session.decode(index, &fmt.files, fmt.rar4, tx));
             let mut data = Chunks {
@@ -1628,11 +1636,21 @@ impl Drop for Turn {
     }
 }
 
+enum Target {
+    None,
+    Stream(SyncSender<Msg>),
+    Buffer {
+        data: Vec<u8>,
+        limit: usize,
+        overflow: bool,
+    },
+}
+
 /// What the callback needs, at an address that stays put for as long as the
 /// archive is open.
 struct Shared {
     /// Where file data goes while a file is decoded.
-    data: Mutex<Option<SyncSender<Msg>>>,
+    target: Mutex<Target>,
     password: Option<Vec<native::WCHAR>>,
 }
 
@@ -1664,7 +1682,7 @@ impl Session {
         let turn = Turn::take();
         let name = platform::RarName::new(path).context("the volume's name")?;
         let shared = Box::new(Shared {
-            data: Mutex::new(None),
+            target: Mutex::new(Target::None),
             password: password.map(wide),
         });
         let mut open = name.open_data(mode);
@@ -1759,6 +1777,48 @@ impl Session {
         }
     }
 
+    /// Decodes `files[index]` directly into an exact-capacity buffer on the
+    /// caller's thread, avoiding per-file OS thread spawns.
+    fn decode_to_vec(
+        &mut self,
+        index: usize,
+        files: &[File],
+        rar4: bool,
+        expected: usize,
+    ) -> Result<Vec<u8>> {
+        self.seek(index, files)
+            .with_context(|| format!("decoding '{}'", files[index].name))?;
+        *self.shared.target.lock().unwrap_or_else(|e| e.into_inner()) = Target::Buffer {
+            data: Vec::with_capacity(expected),
+            limit: expected,
+            overflow: false,
+        };
+        let status = self.process(native::RAR_TEST);
+        let taken = std::mem::replace(
+            &mut *self.shared.target.lock().unwrap_or_else(|e| e.into_inner()),
+            Target::None,
+        );
+        self.next += 1;
+        let (buf, overflow) = match taken {
+            Target::Buffer { data, overflow, .. } => (data, overflow),
+            _ => (Vec::new(), false),
+        };
+        if overflow {
+            bail!(
+                "decoding '{}': it is larger than the archive records",
+                files[index].name
+            );
+        }
+        match status {
+            native::ERAR_SUCCESS => Ok(buf),
+            native::ERAR_BAD_DATA if rar4 && files[index].encrypted => {
+                Err(WrongPassword.into())
+            }
+            s => Err(failure(s, files[index].encrypted))
+                .with_context(|| format!("decoding '{}'", files[index].name)),
+        }
+    }
+
     /// Decodes `files[index]` and sends its data, then the outcome.
     fn decode(
         &mut self,
@@ -1768,9 +1828,10 @@ impl Session {
         tx: SyncSender<Msg>,
     ) -> Result<()> {
         let result = self.seek(index, files).and_then(|()| {
-            *self.shared.data.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
+            *self.shared.target.lock().unwrap_or_else(|e| e.into_inner()) =
+                Target::Stream(tx.clone());
             let status = self.process(native::RAR_TEST);
-            *self.shared.data.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.shared.target.lock().unwrap_or_else(|e| e.into_inner()) = Target::None;
             self.next += 1;
             match status {
                 native::ERAR_SUCCESS => Ok(()),
@@ -1800,10 +1861,6 @@ extern "C" fn callback(
     let shared = unsafe { &*(user as *const Shared) };
     match msg {
         native::UCM_PROCESSDATA => {
-            let sender = shared.data.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(tx) = sender.as_ref() else {
-                return 1;
-            };
             // A slice may not be made from a null pointer, even an empty one,
             // and an empty chunk carries nothing to pass on.
             if p1 == 0 || p2 <= 0 {
@@ -1812,10 +1869,26 @@ extern "C" fn callback(
             // SAFETY: UnRAR passes its own output buffer and the number of
             // bytes in it, valid until this callback returns.
             let data = unsafe { std::slice::from_raw_parts(p1 as *const u8, p2 as usize) };
-            match tx.send(Msg::Data(data.to_vec())) {
-                Ok(()) => 1,
-                // The reader is gone: stop.
-                Err(_) => -1,
+            let mut target = shared.target.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *target {
+                Target::None => 1,
+                Target::Stream(tx) => match tx.send(Msg::Data(data.to_vec())) {
+                    Ok(()) => 1,
+                    // The reader is gone: stop.
+                    Err(_) => -1,
+                },
+                Target::Buffer {
+                    data: buf,
+                    limit,
+                    overflow,
+                } => {
+                    if buf.len().saturating_add(data.len()) > *limit {
+                        *overflow = true;
+                        return -1;
+                    }
+                    buf.extend_from_slice(data);
+                    1
+                }
             }
         }
         // A volume that is there is reported; one that isn't is a failure.
