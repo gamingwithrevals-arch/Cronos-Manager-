@@ -590,7 +590,7 @@ fn numbered(base: &Path, width: usize, n: u64) -> PathBuf {
 /// Reads the joined archive. Parts or regions that were already truncated
 /// away read as zeros: format parsers scan backwards over them looking for
 /// end records, and zeros never match a signature.
-const READ_BUF_SIZE: usize = 256 * 1024;
+const READ_BUF_SIZE: usize = 512 * 1024;
 
 #[cfg(unix)]
 fn read_file_at(file: &mut File, offset: u64, dst: &mut [u8]) -> io::Result<usize> {
