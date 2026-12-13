@@ -103,6 +103,7 @@ dependencies {
 
     implementation(libs.zxing.android.embedded)
     implementation(libs.zxing.core)
+    implementation(libs.android.apksig)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
