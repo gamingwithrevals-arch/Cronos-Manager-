@@ -1,11 +1,15 @@
 package com.cronoszip.app.ui.screens
 
+import android.Manifest
 import android.content.ClipData
+import android.content.pm.PackageManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -49,6 +53,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Upload
@@ -81,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -102,6 +108,8 @@ import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.bounceClick
 import com.cronoszip.app.ui.components.cronosDockEnter
 import com.cronoszip.app.ui.components.cronosDockExit
+import com.cronoszip.app.ui.components.cronosOverlayEnter
+import com.cronoszip.app.ui.components.cronosOverlayExit
 import com.cronoszip.app.ui.components.onAccentColor
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -149,6 +157,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
     }
 
     var tab by remember { mutableStateOf(LanTab.Share) }
+    var showScanner by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     var noteIsError by remember { mutableStateOf(false) }
@@ -226,18 +235,41 @@ fun LanTransferScreen(onBack: () -> Unit) {
         }
     }
 
-    fun connectNow() = runTask {
-        val cleanHost = host.trim().removePrefix("ftp://").substringBefore(":")
-        val port = portText.trim().toIntOrNull() ?: throw IOException("Port must be a number.")
+    fun connectNow(targetHost: String = host, targetPort: String = portText) = runTask {
+        val cleanHost = targetHost.trim().removePrefix("ftp://").substringBefore(":")
+        val port = targetPort.trim().toIntOrNull() ?: throw IOException("Port must be a number.")
+        host = cleanHost
+        portText = port.toString()
         val connected = withContext(Dispatchers.IO) {
             FtpRemote(cleanHost, port).also { it.connect() }
         }
         prefs.edit().putString(KEY_LAST_HOST, cleanHost).putString(KEY_LAST_PORT, port.toString()).apply()
-        host = cleanHost
         remote?.let { closeRemoteAsync(it) }
         remote = connected
         val start = withContext(Dispatchers.IO) { connected.currentDirectory() }
         loadFolder(start)
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            showScanner = true
+        } else {
+            postNote("Camera permission is needed to scan QR codes.", error = true)
+        }
+    }
+
+    fun openQrScanner() {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showScanner = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
     }
 
     fun disconnect() {
@@ -292,6 +324,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
         loadFolder(folder)
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -534,7 +567,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = if (status.running) {
-                                    "Connect from another Cronos phone, MiXplorer, or PC — no password needed."
+                                    "Scan the QR code from another Cronos phone or connect via IP — no password needed."
                                 } else {
                                     "Join the same 5GHz Wi-Fi or hotspot, then tap Start to share at full speed."
                                 },
@@ -552,6 +585,11 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                     color = Danger,
                                 )
                             } else {
+                                LanQrShareSection(
+                                    addresses = status.addresses,
+                                    port = status.port,
+                                )
+                                Spacer(Modifier.height(12.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     status.addresses.forEach { ip ->
                                         val url = "ftp://$ip:${status.port}"
@@ -615,9 +653,45 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         }
                     }
                 } else {
+                    GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(CronosCyan.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "Instant QR Connect",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "Scan the QR shown on the sender phone to pair immediately.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        PrimaryButton(
+                            text = if (busy) "Connecting…" else "Scan QR to Connect",
+                            icon = Icons.Rounded.QrCodeScanner,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            onClick = { openQrScanner() },
+                        )
+                    }
+
                     GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
                         Text(
-                            text = "Pair with another device",
+                            text = "Or connect by IP address",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold,
@@ -650,8 +724,8 @@ fun LanTransferScreen(onBack: () -> Unit) {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
                         Spacer(Modifier.height(16.dp))
-                        PrimaryButton(
-                            text = if (busy) "Pairing…" else "Connect",
+                        SecondaryButton(
+                            text = if (busy) "Pairing…" else "Connect via IP",
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !busy && host.isNotBlank(),
                             onClick = { connectNow() },
@@ -660,6 +734,27 @@ fun LanTransferScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = showScanner,
+        enter = cronosOverlayEnter(),
+        exit = cronosOverlayExit(),
+    ) {
+        LanQrScannerOverlay(
+            onScanned = { payload ->
+                showScanner = false
+                val parsed = parseLanQrPayload(payload, LanShare.DEFAULT_PORT)
+                if (parsed != null) {
+                    tab = LanTab.Connect
+                    connectNow(parsed.first, parsed.second.toString())
+                } else {
+                    postNote("Unrecognized QR code. Scan the QR shown on Cronos Quick Share.", error = true)
+                }
+            },
+            onClose = { showScanner = false },
+        )
+    }
     }
 }
 
