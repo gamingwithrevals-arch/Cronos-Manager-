@@ -7,7 +7,7 @@ pub use super::unix::{
     allocated_bytes, create_new_no_follow, create_symlink, device, is_locked,
     link_count, local_parts, local_time, name_problem, open_existing_no_follow,
     open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
-    unlock_folder, zip_link_target, zip_mode,
+    zip_link_target, zip_mode,
 };
 
 pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
@@ -21,6 +21,12 @@ pub const NORMALIZES_NAMES: bool = false;
 /// which ignores POSIX permission bits; skipping `fchmod` removes a full FUSE
 /// round-trip per extracted file.
 pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
+    Ok(())
+}
+
+/// Skip `stat` + `chmod` folder unlock passes on Android FUSE where POSIX mode
+/// bits are ignored anyway.
+pub fn unlock_folder(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
