@@ -2050,7 +2050,7 @@ impl Run<'_> {
         out: &Path,
         on_bytes: &(dyn Fn(u64) + Sync),
     ) -> Result<Option<Vec<Link>>> {
-        const MAX_QUEUED_BYTES: usize = 48 * 1024 * 1024;
+        const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
         let mut worker = self
             .job
             .format
@@ -2058,7 +2058,7 @@ impl Run<'_> {
             .map_err(|e| anyhow!("opening the archive: {e:#}"))?;
         let writer_count = std::thread::available_parallelism()
             .map_or(2, |n| n.get())
-            .clamp(2, 6);
+            .clamp(2, 8);
         let shared = Arc::new((
             Mutex::new(WriteQueue {
                 jobs: VecDeque::new(),
@@ -2679,23 +2679,33 @@ impl DiskSink<'_> {
     }
 
     fn copy(&mut self, item: &Item, data: &mut dyn Read, mut dst: File) -> Result<()> {
+        const WRITE_FLUSH_AT: usize = 512 * 1024;
         let mut written = 0u64;
+        let mut filled = 0usize;
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
             // Decoders check their CRC when the stream ends, so a read error
             // here is how corruption surfaces.
-            let n = data.read(&mut self.buf)?;
+            let n = data.read(&mut self.buf[filled..])?;
             if n == 0 {
+                if filled > 0 {
+                    dst.write_all(&self.buf[..filled])?;
+                    (self.on_bytes)(filled as u64);
+                }
                 break;
             }
             written += n as u64;
             if written > item.size {
                 bail!("it is larger than the archive records");
             }
-            dst.write_all(&self.buf[..n])?;
-            (self.on_bytes)(n as u64);
+            filled += n;
+            if filled >= WRITE_FLUSH_AT || filled == self.buf.len() {
+                dst.write_all(&self.buf[..filled])?;
+                (self.on_bytes)(filled as u64);
+                filled = 0;
+            }
         }
         if written != item.size {
             bail!("it is smaller than the archive records");
