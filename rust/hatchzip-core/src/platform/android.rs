@@ -2,7 +2,6 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 pub use super::unix::{
     allocated_bytes, create_new_no_follow, create_symlink, device, is_locked,
@@ -12,8 +11,9 @@ pub use super::unix::{
 };
 
 pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
-/// Flush once per committed batch via `syncfs` instead of fsyncing every small
-/// file across Android FUSE. Uncommitted batches replay cleanly on resume.
+/// Flush once per committed batch via directory `fsync` instead of fsyncing
+/// every small file across Android FUSE. Uncommitted batches replay cleanly on
+/// resume.
 pub const SYNC_EACH_FILE: bool = false;
 pub const NORMALIZES_NAMES: bool = false;
 
@@ -49,36 +49,32 @@ pub fn special_file(_path: &Path, _meta: &fs::Metadata) -> Option<&'static str> 
     None
 }
 
-type SyncfsFn = unsafe extern "C" fn(libc::c_int) -> libc::c_int;
-
-fn resolve_syncfs() -> Option<SyncfsFn> {
-    static FN: OnceLock<Option<SyncfsFn>> = OnceLock::new();
-    *FN.get_or_init(|| {
-        // Bionic exports `syncfs` from API 28+, while we link against API 26.
-        // Looking it up dynamically avoids an API-26 link failure while using
-        // real `syncfs` on every Android 9+ device.
-        let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"syncfs".as_ptr()) };
-        if ptr.is_null() {
-            None
-        } else {
-            Some(unsafe { std::mem::transmute::<*mut libc::c_void, SyncfsFn>(ptr) })
-        }
-    })
-}
-
+/// Flushes the output directory once per committed batch.
+/// Android's MediaProvider FUSE rejects `syncfs` (returning ENOENT/ENOSYS on
+/// newer kernels), whereas `fsync` on the directory FD is supported and fast.
 pub fn sync_batch(output: &Path) -> io::Result<()> {
     let f = File::open(output)?;
-    if let Some(syncfs) = resolve_syncfs() {
-        if unsafe { syncfs(f.as_raw_fd()) } == 0 {
-            return Ok(());
+    match f.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(
+                    libc::EINVAL
+                        | libc::ENOSYS
+                        | libc::EOPNOTSUPP
+                        | libc::EROFS
+                        | libc::EBADF
+                        | libc::EPERM
+                        | libc::EACCES
+                        | libc::ENOENT
+                )
+            ) =>
+        {
+            Ok(())
         }
-        let e = io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EINVAL | libc::EOPNOTSUPP) => {}
-            _ => return Err(e),
-        }
+        Err(e) => Err(e),
     }
-    f.sync_all()
 }
 
 pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
