@@ -15,6 +15,7 @@ pub fn same_filesystem(a: &Path, b: &Path) -> bool {
 
 /// Opens the archive for writing and makes sure no other HatchZip run has it.
 /// The lock is advisory, so it never gets in the way of our own readers.
+#[allow(dead_code)]
 pub fn open_exclusive(path: &Path) -> io::Result<File> {
     let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
     match file.try_lock() {
@@ -169,6 +170,7 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Never recreate setuid, setgid or sticky bits from an archive.
+#[allow(dead_code)]
 pub fn apply_mode(file: &File, mode: Option<u32>) -> io::Result<()> {
     match mode {
         Some(mode) => file.set_permissions(fs::Permissions::from_mode(mode & 0o777)),
@@ -224,6 +226,7 @@ pub fn zip_link_target(target: &Path) -> Option<String> {
 }
 
 /// A path as the C calls take it.
+#[allow(dead_code)]
 pub fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(path.as_os_str().as_bytes())
@@ -253,6 +256,7 @@ pub fn rename_no_replace_fallback(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Folders below the home folder that pack refuses to take whole, and the
 /// home folder itself.
+#[allow(dead_code)]
 pub fn home_folders(extra: &[&str]) -> Vec<std::path::PathBuf> {
     let Some(home) = std::env::home_dir() else {
         return Vec::new();

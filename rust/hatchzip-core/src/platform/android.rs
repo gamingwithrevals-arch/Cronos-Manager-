@@ -2,17 +2,27 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub use super::unix::{
-    allocated_bytes, apply_mode, create_new_no_follow, create_symlink, device, is_locked,
+    allocated_bytes, create_new_no_follow, create_symlink, device, is_locked,
     link_count, local_parts, local_time, name_problem, open_existing_no_follow,
     open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
     unlock_folder, zip_link_target, zip_mode,
 };
 
 pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
-pub const SYNC_EACH_FILE: bool = true;
+/// Flush once per committed batch via `syncfs` instead of fsyncing every small
+/// file across Android FUSE. Uncommitted batches replay cleanly on resume.
+pub const SYNC_EACH_FILE: bool = false;
 pub const NORMALIZES_NAMES: bool = false;
+
+/// Android external/shared storage (`/storage/emulated/0`) uses FUSE/sdcardfs
+/// which ignores POSIX permission bits; skipping `fchmod` removes a full FUSE
+/// round-trip per extracted file.
+pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
+    Ok(())
+}
 
 pub fn open_exclusive(path: &Path) -> io::Result<File> {
     let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
@@ -39,8 +49,36 @@ pub fn special_file(_path: &Path, _meta: &fs::Metadata) -> Option<&'static str> 
     None
 }
 
+type SyncfsFn = unsafe extern "C" fn(libc::c_int) -> libc::c_int;
+
+fn resolve_syncfs() -> Option<SyncfsFn> {
+    static FN: OnceLock<Option<SyncfsFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        // Bionic exports `syncfs` from API 28+, while we link against API 26.
+        // Looking it up dynamically avoids an API-26 link failure while using
+        // real `syncfs` on every Android 9+ device.
+        let ptr = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"syncfs".as_ptr()) };
+        if ptr.is_null() {
+            None
+        } else {
+            Some(unsafe { std::mem::transmute::<*mut libc::c_void, SyncfsFn>(ptr) })
+        }
+    })
+}
+
 pub fn sync_batch(output: &Path) -> io::Result<()> {
-    File::open(output)?.sync_all()
+    let f = File::open(output)?;
+    if let Some(syncfs) = resolve_syncfs() {
+        if unsafe { syncfs(f.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::ENOSYS | libc::EPERM | libc::EACCES | libc::EINVAL | libc::EOPNOTSUPP) => {}
+            _ => return Err(e),
+        }
+    }
+    f.sync_all()
 }
 
 pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
