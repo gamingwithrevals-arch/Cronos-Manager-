@@ -126,8 +126,8 @@ object FileTransfer {
         sources.forEach { src ->
             checkCancel()
             when (kind) {
-                TransferKind.Copy -> place(src, dest!!, policy, move = false, tally = tally, buffer = buffer) { report(src.name) }
-                TransferKind.Move -> place(src, dest!!, policy, move = true, tally = tally, buffer = buffer) { report(src.name) }
+                TransferKind.Copy -> place(src, targetDir ?: return@forEach, policy, move = false, tally = tally, buffer = buffer) { report(src.name) }
+                TransferKind.Move -> place(src, targetDir ?: return@forEach, policy, move = true, tally = tally, buffer = buffer) { report(src.name) }
                 TransferKind.Delete -> deleteTree(src, countBytes = true, tally = tally) { report(src.name) }
             }
             tally.items++
