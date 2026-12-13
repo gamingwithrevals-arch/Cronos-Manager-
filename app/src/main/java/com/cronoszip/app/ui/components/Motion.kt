@@ -201,12 +201,56 @@ fun Modifier.sheetSlideIn(): Modifier = composed {
     }
 }
 
-fun cronosTabEnter(): EnterTransition =
-    fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-        scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = FastOutSlowInEasing))
+/**
+ * GPU-only spring pop-in for every GlassModalCard dialog.
+ */
+fun Modifier.dialogPopIn(): Modifier = composed {
+    val animate = MotionPrefs.enabled
+    val progress = remember { Animatable(if (animate) 0f else 1f) }
+    val liftPx = with(LocalDensity.current) { 18.dp.toPx() }
 
-fun cronosTabExit(): ExitTransition =
-    fadeOut(tween(130, easing = FastOutSlowInEasing))
+    LaunchedEffect(Unit) {
+        if (animate) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.76f,
+                    stiffness = 460f,
+                ),
+            )
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+
+    this.graphicsLayer {
+        val t = progress.value
+        alpha = (t * 1.35f).coerceIn(0f, 1f)
+        translationY = (1f - t) * liftPx
+        val s = 0.92f + (0.08f * t)
+        scaleX = s
+        scaleY = s
+    }
+}
+
+fun cronosTabEnter(direction: Int = 0): EnterTransition {
+    val base = fadeIn(tween(190, easing = FastOutSlowInEasing)) +
+        scaleIn(initialScale = 0.982f, animationSpec = tween(210, easing = FastOutSlowInEasing))
+    return when {
+        direction > 0 -> base + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 12 }
+        direction < 0 -> base + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 12 }
+        else -> base
+    }
+}
+
+fun cronosTabExit(direction: Int = 0): ExitTransition {
+    val base = fadeOut(tween(130, easing = FastOutSlowInEasing))
+    return when {
+        direction > 0 -> base + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 18 }
+        direction < 0 -> base + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 18 }
+        else -> base
+    }
+}
 
 fun cronosPushEnter(): EnterTransition =
     fadeIn(tween(200, easing = FastOutSlowInEasing)) +

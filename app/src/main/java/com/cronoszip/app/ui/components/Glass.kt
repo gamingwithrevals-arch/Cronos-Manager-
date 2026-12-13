@@ -119,6 +119,7 @@ fun GlassCard(
 
     Column(
         modifier = modifier
+            .dialogPopIn()
             .then(surfaceModifier)
             .padding(contentPadding),
         content = content,
@@ -642,20 +643,25 @@ fun StatusPill(
     color: Color = Success,
     modifier: Modifier = Modifier,
 ) {
+    val animatedColor by animateColorAsState(
+        targetValue = color,
+        animationSpec = if (MotionPrefs.enabled) tween(200) else tween(0),
+        label = "statusPillColor",
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.14f))
-            .border(0.8.dp, color.copy(alpha = 0.34f), RoundedCornerShape(50))
+            .background(animatedColor.copy(alpha = 0.14f))
+            .border(0.8.dp, animatedColor.copy(alpha = 0.34f), RoundedCornerShape(50))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.size(6.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.size(6.dp).clip(CircleShape).background(animatedColor))
         Spacer(Modifier.width(6.dp))
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = color,
+            color = animatedColor,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
