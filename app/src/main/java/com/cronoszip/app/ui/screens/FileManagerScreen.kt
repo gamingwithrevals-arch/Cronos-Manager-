@@ -616,6 +616,7 @@ private fun Modifier.glassSurface(radius: Dp = 20.dp): Modifier = liquidGlass(ra
 fun FileManagerScreen(
     viewModel: CronosViewModel,
     onOpenArchive: (String) -> Unit,
+    onOpenBatchExtract: () -> Unit = {},
     onBackToHome: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -662,10 +663,13 @@ fun FileManagerScreen(
     var batchPasswordBusy by remember { mutableStateOf(false) }
     val passwordScope = rememberCoroutineScope()
 
-    fun startBatch(paths: List<String>, passwords: Map<String, String>) {
-        val s = viewModel.settings
-        BatchExtractor.start(paths, s.keepArchiveByDefault, s.keepFreeBytes, s.verifyFirstByDefault, passwords)
-        showBatch = true
+    fun openBatchPlanner(paths: List<String>, passwords: Map<String, String>) {
+        if (!batch.running && batch.items.isNotEmpty()) {
+            BatchExtractor.clear()
+        }
+        BatchExtractRequest.paths = paths
+        BatchExtractRequest.passwords = passwords
+        onOpenBatchExtract()
     }
 
     var showCompress by remember { mutableStateOf(false) }
@@ -1182,7 +1186,10 @@ fun FileManagerScreen(
             }
         }
         if (batch.items.isNotEmpty()) {
-            BatchPill(batch = batch, onClick = { showBatch = true })
+            BatchPill(batch = batch, onClick = {
+                BatchExtractRequest.paths = emptyList()
+                onOpenBatchExtract()
+            })
             Spacer(Modifier.height(6.dp))
         }
         message?.let {
@@ -1360,12 +1367,18 @@ fun FileManagerScreen(
                             archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar, pkg) on phone storage to extract."
                             archives.any { needsPrivilegedStage(it) } -> message = "Tap a protected archive directly or copy it to internal storage first."
                             batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
+                            archives.size == 1 -> {
+                                val single = archives.first()
+                                sel.selecting = false
+                                sel.selected.clear()
+                                onOpenArchive(single)
+                            }
                             else -> {
                                 sel.selecting = false
                                 sel.selected.clear()
                                 passwordScope.launch {
                                     val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
-                                    if (locked.isEmpty()) startBatch(archives, emptyMap())
+                                    if (locked.isEmpty()) openBatchPlanner(archives, emptyMap())
                                     else {
                                         batchArchives = archives
                                         batchPasswords = emptyPasswords()
@@ -1508,7 +1521,7 @@ fun FileManagerScreen(
             onCancel = {
                 passwordQueue = passwordQueue.drop(1)
                 batchPasswordWrong = false
-                if (passwordQueue.isEmpty()) startBatch(batchArchives, batchPasswords)
+                if (passwordQueue.isEmpty()) openBatchPlanner(batchArchives, batchPasswords)
             },
             onUnlock = { attempt ->
                 batchPasswordBusy = true
@@ -1519,7 +1532,7 @@ fun FileManagerScreen(
                         batchPasswords = batchPasswords + (locked to attempt)
                         batchPasswordWrong = false
                         passwordQueue = passwordQueue.drop(1)
-                        if (passwordQueue.isEmpty()) startBatch(batchArchives, batchPasswords)
+                        if (passwordQueue.isEmpty()) openBatchPlanner(batchArchives, batchPasswords)
                     } else {
                         batchPasswordWrong = true
                     }

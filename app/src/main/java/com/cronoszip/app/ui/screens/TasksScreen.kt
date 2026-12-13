@@ -77,6 +77,7 @@ import kotlinx.coroutines.launch
 fun TasksScreen(
     viewModel: CronosViewModel,
     onOpenExtractScreen: () -> Unit,
+    onOpenBatchScreen: () -> Unit = {},
 ) {
     val extraction by viewModel.extraction.collectAsState()
     val batch by BatchExtractor.state.collectAsState()
@@ -317,10 +318,16 @@ fun TasksScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                if (batch.running) {
-                    SecondaryButton("Stop batch", Modifier.fillMaxWidth(), onClick = { BatchExtractor.stop() })
-                } else {
-                    SecondaryButton("Clear", Modifier.fillMaxWidth(), onClick = { BatchExtractor.clear() })
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton("Open", Modifier.weight(1f), onClick = {
+                        BatchExtractRequest.paths = emptyList()
+                        onOpenBatchScreen()
+                    })
+                    if (batch.running) {
+                        SecondaryButton("Stop", Modifier.weight(1f), onClick = { BatchExtractor.stop() })
+                    } else {
+                        SecondaryButton("Clear", Modifier.weight(1f), onClick = { BatchExtractor.clear() })
+                    }
                 }
             }
         }
