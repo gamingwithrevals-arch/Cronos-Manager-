@@ -13,6 +13,7 @@ fn main() {
     // cfg env vars so Windows-only UnRAR sources are excluded when
     // cross-compiling to Android/iOS/Linux from Windows.
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_vendor = std::env::var("CARGO_CFG_TARGET_VENDOR").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let target_is_windows = target_os == "windows";
@@ -100,7 +101,7 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .cpp(true) // Switch to C++ library compilation.
-        .opt_level(2)
+        .opt_level(3)
         .std("c++14")
         // by default cc crate tries to link against dynamic stdlib, which causes problems on windows-gnu target
         .cpp_link_stdlib(None)
@@ -160,6 +161,12 @@ fn main() {
     // Prefer the nanosecond path already used on modern Linux/macOS.
     if target_os == "android" {
         build.define("UNIX_TIME_NS", None);
+        if target_arch == "aarch64" {
+            // UnRAR checks AT_HWCAP (HWCAP_CRC32 / HWCAP_AES) at runtime before
+            // executing CRC32/AES instructions, so enabling these ISA extensions
+            // unlocks hardware acceleration on supported arm64 devices safely.
+            build.flag_if_supported("-march=armv8-a+crc+crypto");
+        }
     }
 
     build.files(&files).compile("libunrar.a");
