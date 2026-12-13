@@ -1803,6 +1803,9 @@ impl Session {
             Target::Buffer { data, overflow, .. } => (data, overflow),
             _ => (Vec::new(), false),
         };
+        if rar4 && files[index].encrypted && (status == native::ERAR_BAD_DATA || overflow) {
+            return Err(WrongPassword.into());
+        }
         if overflow {
             bail!(
                 "decoding '{}': it is larger than the archive records",
@@ -1811,9 +1814,6 @@ impl Session {
         }
         match status {
             native::ERAR_SUCCESS => Ok(buf),
-            native::ERAR_BAD_DATA if rar4 && files[index].encrypted => {
-                Err(WrongPassword.into())
-            }
             s => Err(failure(s, files[index].encrypted))
                 .with_context(|| format!("decoding '{}'", files[index].name)),
         }
