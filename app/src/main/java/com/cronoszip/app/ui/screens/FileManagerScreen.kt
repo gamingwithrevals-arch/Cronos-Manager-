@@ -192,6 +192,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import com.cronoszip.app.ui.components.MotionPrefs
 
 private object ExtractionHint {
     var applied: String? = null
@@ -281,10 +289,16 @@ private class PaneData {
     var error by mutableStateOf<String?>(null)
 }
 
+private object FileClipboardStore {
+    var clip by mutableStateOf<Clip?>(null)
+}
+
 private class SelectionState {
     var selecting by mutableStateOf(false)
     val selected = mutableStateListOf<String>()
-    var clipboard by mutableStateOf<Clip?>(null)
+    var clipboard: Clip?
+        get() = FileClipboardStore.clip
+        set(value) { FileClipboardStore.clip = value }
 }
 
 private data class Clip(val paths: List<String>, val cut: Boolean)
@@ -987,10 +1001,23 @@ fun FileManagerScreen(
     }
 
     fun setClipboard(paths: List<String>, cut: Boolean) {
-        sel.clipboard = Clip(paths, cut)
+        val existing = sel.clipboard
+        val merged = if (existing != null && existing.cut == cut) {
+            (existing.paths + paths).distinct()
+        } else {
+            paths.distinct()
+        }
+        sel.clipboard = Clip(merged, cut)
         sel.selecting = false
         sel.selected.clear()
-        message = "${if (cut) "Cut" else "Copied"} ${pluralItems(paths.size)}. Open a folder and tap Paste here."
+        val verb = if (cut) "Queued to move" else "Queued to copy"
+        message = "$verb (${pluralItems(merged.size)} ready). Open any folder and tap Paste."
+    }
+
+    fun removeFromClipboard(path: String) {
+        val existing = sel.clipboard ?: return
+        val remaining = existing.paths.filterNot { it == path }
+        sel.clipboard = if (remaining.isEmpty()) null else existing.copy(paths = remaining)
     }
 
     fun takeSelection(cut: Boolean) {
@@ -1364,14 +1391,15 @@ fun FileManagerScreen(
                 Column {
                     Spacer(Modifier.height(8.dp))
                     PasteBar(
-                        count = clip.paths.size,
+                        paths = clip.paths,
                         cut = clip.cut,
                         destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
                         canPaste = activePane.category == null,
                         onPaste = ::pasteClipboard,
+                        onRemovePath = ::removeFromClipboard,
                         onCancel = {
                             sel.clipboard = null
-                            message = "Cancelled."
+                            message = "Queue cleared."
                         },
                     )
                 }
@@ -2028,10 +2056,12 @@ private fun PaneView(
                 }
                 else -> {
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
+                    var swipedPath by remember(pane.path, category) { mutableStateOf<String?>(null) }
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
                         if (hasUp && category == null) {
                             item(key = "..up..") {
                                 UpRow(compact = compact) {
+                                    swipedPath = null
                                     if (compact) onActivate()
                                     onUp()
                                 }
@@ -2044,6 +2074,11 @@ private fun PaneView(
                                 selecting = sel.selecting,
                                 checked = item.path in sel.selected,
                                 compact = compact,
+                                canRename = category == null,
+                                swipedOpen = swipedPath == item.path,
+                                onSwipeOpenChange = { open ->
+                                    swipedPath = if (open) item.path else if (swipedPath == item.path) null else swipedPath
+                                },
                                 subtitle = when {
                                     category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
                                     item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
@@ -2053,6 +2088,10 @@ private fun PaneView(
                                 },
                                 divider = index < data.entries.lastIndex,
                                 onTap = {
+                                    if (swipedPath != null) {
+                                        swipedPath = null
+                                        return@EntryRow
+                                    }
                                     if (compact) onActivate()
                                     when {
                                         sel.selecting -> toggleSelect(sel, item.path)
@@ -2061,8 +2100,37 @@ private fun PaneView(
                                     }
                                 },
                                 onMore = {
+                                    swipedPath = null
                                     if (compact) onActivate()
                                     actionItem = item
+                                },
+                                onSwipeSelect = {
+                                    swipedPath = null
+                                    if (compact) onActivate()
+                                    sel.selecting = true
+                                    toggleSelect(sel, item.path)
+                                },
+                                onSwipeQueue = {
+                                    swipedPath = null
+                                    if (compact) onActivate()
+                                    onClipboard(listOf(item.path), false)
+                                },
+                                onSwipeSecondary = {
+                                    swipedPath = null
+                                    if (compact) onActivate()
+                                    if (category == null) {
+                                        inputName = item.name
+                                        renameItem = item
+                                    } else if (!item.directory) {
+                                        onShare(item)
+                                    } else {
+                                        actionItem = item
+                                    }
+                                },
+                                onSwipeDelete = {
+                                    swipedPath = null
+                                    if (compact) onActivate()
+                                    deleteItem = item
                                 },
                             )
                         }
@@ -2734,15 +2802,154 @@ private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun PasteBar(count: Int, cut: Boolean, destination: String, canPaste: Boolean, onPaste: () -> Unit, onCancel: () -> Unit) {
-    Column(Modifier.fillMaxWidth().glassSurface(18.dp).padding(12.dp)) {
-        Text("${if (cut) "Move" else "Copy"} ${pluralItems(count)} here?", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-        Spacer(Modifier.height(3.dp))
-        Text(destination, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SecondaryButton("Cancel", Modifier.weight(1f), onClick = onCancel)
-            PrimaryButton(if (cut) "Move here" else "Paste here", Modifier.weight(1f), enabled = canPaste, onClick = onPaste)
+private fun PasteBar(
+    paths: List<String>,
+    cut: Boolean,
+    destination: String,
+    canPaste: Boolean,
+    onPaste: () -> Unit,
+    onRemovePath: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    val accent = if (cut) CronosBlue else CronosCyan
+    val count = paths.size
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(20.dp)
+            .border(0.9.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (cut) Icons.Rounded.DriveFileMove else Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .bounceClick(pressedScale = 0.97f) { expanded = !expanded }
+                    .padding(vertical = 2.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${pluralItems(count)} ready",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Icon(
+                        imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                        contentDescription = if (expanded) "Collapse queue" else "Expand queue",
+                        tint = TextSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Text(
+                    text = "${if (cut) "Move" else "Paste"} → $destination",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (canPaste) accent else GlassWhite.copy(alpha = 0.08f))
+                    .bounceClick(enabled = canPaste, pressedScale = 0.92f, onClick = onPaste)
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = if (cut) "Move here" else "Paste here",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (canPaste) Color(0xFF061018) else TextSecondary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(GlassWhite.copy(alpha = 0.07f))
+                    .bounceClick(pressedScale = 0.90f, onClick = onCancel),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Clear queue", tint = TextSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        if (expanded && paths.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Box(Modifier.fillMaxWidth().height(0.7.dp).background(Color.White.copy(alpha = 0.08f)))
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                paths.take(5).forEach { queuedPath ->
+                    val name = remember(queuedPath) { displayNameOf(context, queuedPath) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(GlassWhite.copy(alpha = 0.04f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .bounceClick(pressedScale = 0.88f) { onRemovePath(queuedPath) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = TextSecondary, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+                if (paths.size > 5) {
+                    Text(
+                        text = "+${paths.size - 5} more in queue",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -2880,10 +3087,17 @@ private fun EntryRow(
     selecting: Boolean,
     checked: Boolean,
     compact: Boolean,
+    canRename: Boolean,
+    swipedOpen: Boolean,
+    onSwipeOpenChange: (Boolean) -> Unit,
     subtitle: String,
     divider: Boolean,
     onTap: () -> Unit,
     onMore: () -> Unit,
+    onSwipeSelect: () -> Unit,
+    onSwipeQueue: () -> Unit,
+    onSwipeSecondary: () -> Unit,
+    onSwipeDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rowBg by animateColorAsState(
@@ -2891,74 +3105,236 @@ private fun EntryRow(
         animationSpec = tween(150),
         label = "entrySelectedBg",
     )
-    Column(modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(rowBg)
-                .bounceCombinedClick(
-                    pressedScale = 0.982f,
-                    onClick = onTap,
-                    onLongClick = onMore,
-                )
-                .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = if (compact) 7.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AnimatedVisibility(
-                visible = selecting,
-                enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
-                exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                        contentDescription = null,
-                        tint = if (checked) CronosCyan else TextSecondary,
-                        modifier = Modifier.size(if (compact) 16.dp else 19.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                }
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val revealPx = with(density) { 150.dp.toPx() }
+    val selectThresholdPx = with(density) { 64.dp.toPx() }
+    val maxRightPx = with(density) { 86.dp.toPx() }
+    val offsetX = remember(item.path) { Animatable(0f) }
+
+    LaunchedEffect(swipedOpen, compact) {
+        val target = if (swipedOpen && !compact) -revealPx else 0f
+        if (offsetX.targetValue != target) {
+            if (MotionPrefs.enabled) {
+                offsetX.animateTo(target, spring(dampingRatio = 0.78f, stiffness = 460f))
+            } else {
+                offsetX.snapTo(target)
             }
-            FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
-            Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (!selecting) {
-                if (!compact && !item.directory && item.archive) {
-                    val badge = item.name.substringAfterLast('.', "").uppercase().take(4)
-                    if (badge.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(CronosCyan.copy(alpha = 0.14f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Text(badge, style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+
+    val swipeModifier = if (!compact) {
+        Modifier.pointerInput(item.path, revealPx, selectThresholdPx) {
+            var tickedSelect = false
+            detectHorizontalDragGestures(
+                onDragStart = { tickedSelect = false },
+                onHorizontalDrag = { change, dragAmount ->
+                    change.consume()
+                    val next = (offsetX.value + dragAmount).coerceIn(-revealPx * 1.12f, maxRightPx)
+                    if (next >= selectThresholdPx && !tickedSelect) {
+                        tickedSelect = true
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (next < selectThresholdPx * 0.7f) {
+                        tickedSelect = false
+                    }
+                    scope.launch { offsetX.snapTo(next) }
+                },
+                onDragEnd = {
+                    val cur = offsetX.value
+                    when {
+                        cur >= selectThresholdPx -> {
+                            onSwipeSelect()
+                            scope.launch {
+                                offsetX.animateTo(0f, spring(dampingRatio = 0.76f, stiffness = 480f))
+                            }
+                        }
+                        cur <= -revealPx * 0.42f -> {
+                            onSwipeOpenChange(true)
+                            scope.launch {
+                                offsetX.animateTo(-revealPx, spring(dampingRatio = 0.78f, stiffness = 460f))
+                            }
+                        }
+                        else -> {
+                            onSwipeOpenChange(false)
+                            scope.launch {
+                                offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f))
+                            }
                         }
                     }
+                },
+                onDragCancel = {
+                    val target = if (swipedOpen) -revealPx else 0f
+                    scope.launch {
+                        offsetX.animateTo(target, spring(dampingRatio = 0.78f, stiffness = 480f))
+                    }
+                },
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp)),
+        ) {
+            // Swipe Right background: quick Select pill
+            if (!compact && offsetX.value > 4f) {
+                val progress = (offsetX.value / selectThresholdPx).coerceIn(0f, 1f)
+                Row(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(CronosCyan.copy(alpha = 0.12f + 0.14f * progress))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = CronosCyan,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                val s = 0.8f + 0.25f * progress
+                                scaleX = s
+                                scaleY = s
+                            },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (checked) "Unselect" else "Select",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
-                if (!compact && item.directory) {
-                    Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
+            }
+
+            // Swipe Left background: Queue / Rename(or Share) / Delete action pills
+            if (!compact && offsetX.value < -4f) {
+                Row(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SwipeRowAction(
+                        icon = Icons.Rounded.ContentCopy,
+                        tint = CronosCyan,
+                        label = "Queue",
+                        onClick = onSwipeQueue,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    SwipeRowAction(
+                        icon = if (canRename) Icons.Rounded.Edit else Icons.Rounded.Share,
+                        tint = CronosBlue,
+                        label = if (canRename) "Rename" else "Share",
+                        onClick = onSwipeSecondary,
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    SwipeRowAction(
+                        icon = Icons.Rounded.DeleteOutline,
+                        tint = Danger,
+                        label = "Delete",
+                        onClick = onSwipeDelete,
+                    )
                 }
-                IconButton(onClick = onMore, modifier = Modifier.size(if (compact) 28.dp else 32.dp)) {
-                    Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { translationX = offsetX.value }
+                    .then(swipeModifier)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(rowBg)
+                    .bounceCombinedClick(
+                        pressedScale = 0.982f,
+                        onClick = onTap,
+                        onLongClick = onMore,
+                    )
+                    .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = if (compact) 7.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AnimatedVisibility(
+                    visible = selecting,
+                    enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
+                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = if (checked) CronosCyan else TextSecondary,
+                            modifier = Modifier.size(if (compact) 16.dp else 19.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
+                Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (!selecting) {
+                    if (!compact && !item.directory && item.archive) {
+                        val badge = item.name.substringAfterLast('.', "").uppercase().take(4)
+                        if (badge.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(CronosCyan.copy(alpha = 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(badge, style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (!compact && item.directory) {
+                        Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(onClick = onMore, modifier = Modifier.size(if (compact) 28.dp else 32.dp)) {
+                        Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
+                    }
                 }
             }
         }
         if (divider) {
             Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 52.dp).height(0.6.dp).background(Color.White.copy(alpha = 0.06f)))
         }
+    }
+}
+
+@Composable
+private fun SwipeRowAction(
+    icon: ImageVector,
+    tint: Color,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.18f))
+            .border(0.8.dp, tint.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
+            .bounceClick(pressedScale = 0.88f, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
     }
 }
 
