@@ -200,6 +200,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import com.cronoszip.app.ui.components.MotionPrefs
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.composed
 
 private object ExtractionHint {
     var applied: String? = null
@@ -1308,10 +1318,17 @@ fun FileManagerScreen(
             title = activePane.category?.label ?: "Files",
             itemCount = if (granted) activeData.entries.size else null,
             split = split,
+            modifier = Modifier.cronosReveal(delayMillis = 0),
         )
-        if (unifiedLocationChips.size > 1) {
-            Spacer(Modifier.height(6.dp))
-            FilesChipStrip(unifiedLocationChips)
+        AnimatedVisibility(
+            visible = unifiedLocationChips.size > 1,
+            enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
+            exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+        ) {
+            Column(modifier = Modifier.cronosReveal(delayMillis = 35)) {
+                Spacer(Modifier.height(6.dp))
+                FilesChipStrip(unifiedLocationChips)
+            }
         }
         Spacer(Modifier.height(6.dp))
         AnimatedVisibility(
@@ -1344,7 +1361,7 @@ fun FileManagerScreen(
     }
 
     val panes: @Composable ColumnScope.() -> Unit = {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().cronosReveal(delayMillis = 60)) {
             when {
                 !granted -> PermissionCard {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) requestAllFilesAccess(context)
@@ -1589,17 +1606,23 @@ fun FileManagerScreen(
             }
         }
 
-        if (granted && !searchOpen && activeTransfer == null) {
-            Spacer(Modifier.height(6.dp))
-            BreadcrumbBar(
-                path = activePane.path,
-                root = root,
-                categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
-                fallbackTitle = pathTitle(context, activePane.path),
-                canGoUp = upTarget != null,
-                onUp = { up(activePane) },
-                onNavigate = { target -> navigate(activePane, target) },
-            )
+        AnimatedVisibility(
+            visible = granted && !searchOpen && activeTransfer == null,
+            enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+        ) {
+            Column(modifier = Modifier.cronosReveal(delayMillis = 85)) {
+                Spacer(Modifier.height(6.dp))
+                BreadcrumbBar(
+                    path = activePane.path,
+                    root = root,
+                    categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                    fallbackTitle = pathTitle(context, activePane.path),
+                    canGoUp = upTarget != null,
+                    onUp = { up(activePane) },
+                    onNavigate = { target -> navigate(activePane, target) },
+                )
+            }
         }
 
         val showCommandDock = granted && activeTransfer == null && sel.clipboard == null && !sel.selecting
@@ -2126,7 +2149,35 @@ private fun PaneView(
                 else -> {
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
                     var swipedPath by remember(pane.path, category) { mutableStateOf<String?>(null) }
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                    val navAnim = remember { Animatable(1f) }
+                    var lastNavKey by remember { mutableStateOf("${pane.path}|${category?.name}") }
+                    var navDir by remember { mutableStateOf(1f) }
+                    LaunchedEffect(pane.path, category) {
+                        val key = "${pane.path}|${category?.name}"
+                        if (key != lastNavKey) {
+                            val prevLen = lastNavKey.substringBefore('|').length
+                            val currLen = pane.path.length
+                            navDir = if (currLen >= prevLen) 1f else -1f
+                            lastNavKey = key
+                            if (MotionPrefs.enabled) {
+                                navAnim.snapTo(0f)
+                                navAnim.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 460f))
+                            } else {
+                                navAnim.snapTo(1f)
+                            }
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val p = navAnim.value
+                                alpha = 0.25f + 0.75f * p
+                                translationX = (1f - p) * 26f * navDir
+                            },
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                    ) {
                         if (hasUp && category == null) {
                             item(key = "..up..") {
                                 UpRow(compact = compact) {
@@ -2501,6 +2552,12 @@ private fun SearchRow(icon: ImageVector, title: String, subtitle: String, onClic
 @Composable
 private fun FilesChipStrip(chips: List<FilesChipSpec>) {
     val haptics = LocalHapticFeedback.current
+    val selectedIdx = chips.indexOfFirst { it.selected }.coerceAtLeast(0)
+    val activeAccent by animateColorAsState(
+        targetValue = chips.getOrNull(selectedIdx)?.accent ?: CronosCyan,
+        animationSpec = tween(220),
+        label = "storageActiveAccent",
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -2508,20 +2565,50 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
             .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
             .padding(4.dp),
     ) {
-        if (chips.size <= 3) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                chips.forEach { chip ->
-                    StorageSwitcherSegment(
-                        chip = chip,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            if (!chip.selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            chip.onClick()
-                        },
+        if (chips.size <= 3 && chips.isNotEmpty()) {
+            val slideFraction by animateFloatAsState(
+                targetValue = selectedIdx.toFloat(),
+                animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.74f, stiffness = 420f) else tween(0),
+                label = "storageSlideIdx",
+            )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val count = chips.size
+                val gap = 4.dp
+                val segWidth = (maxWidth - gap * (count - 1)) / count
+                val density = LocalDensity.current
+                val stepPx = with(density) { (segWidth + gap).toPx() }
+
+                // GPU-translated glowing spring capsule behind the active tab
+                Box(
+                    modifier = Modifier
+                        .matchParentSize(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(segWidth)
+                            .fillMaxHeight()
+                            .graphicsLayer { translationX = slideFraction * stepPx }
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(activeAccent.copy(alpha = 0.18f))
+                            .border(0.9.dp, activeAccent.copy(alpha = 0.48f), RoundedCornerShape(12.dp)),
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap),
+                ) {
+                    chips.forEach { chip ->
+                        StorageSwitcherSegment(
+                            chip = chip,
+                            showOwnPill = false,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (!chip.selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                chip.onClick()
+                            },
+                        )
+                    }
                 }
             }
         } else {
@@ -2532,6 +2619,7 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
                 items(chips) { chip ->
                     StorageSwitcherSegment(
                         chip = chip,
+                        showOwnPill = true,
                         onClick = {
                             if (!chip.selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             chip.onClick()
@@ -2546,16 +2634,17 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
 @Composable
 private fun StorageSwitcherSegment(
     chip: FilesChipSpec,
+    showOwnPill: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val bg by animateColorAsState(
-        targetValue = if (chip.selected) chip.accent.copy(alpha = 0.18f) else Color.Transparent,
+        targetValue = if (showOwnPill && chip.selected) chip.accent.copy(alpha = 0.18f) else Color.Transparent,
         animationSpec = tween(170),
         label = "storageSegBg",
     )
     val borderColor by animateColorAsState(
-        targetValue = if (chip.selected) chip.accent.copy(alpha = 0.45f) else Color.Transparent,
+        targetValue = if (showOwnPill && chip.selected) chip.accent.copy(alpha = 0.45f) else Color.Transparent,
         animationSpec = tween(170),
         label = "storageSegBorder",
     )
@@ -2569,13 +2658,18 @@ private fun StorageSwitcherSegment(
         animationSpec = tween(170),
         label = "storageSegIcon",
     )
+    val iconScale by animateFloatAsState(
+        targetValue = if (chip.selected) 1.12f else 0.96f,
+        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.65f, stiffness = 460f) else tween(0),
+        label = "storageSegScale",
+    )
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(0.9.dp, borderColor, RoundedCornerShape(12.dp))
-            .bounceClick(pressedScale = 0.94f, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
+            .bounceClick(pressedScale = 0.93f, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2583,7 +2677,12 @@ private fun StorageSwitcherSegment(
             imageVector = chip.icon,
             contentDescription = null,
             tint = iconTint,
-            modifier = Modifier.size(15.dp),
+            modifier = Modifier
+                .size(15.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
         )
         Spacer(Modifier.width(6.dp))
         Text(
@@ -2631,7 +2730,13 @@ private fun SearchBar(
                 }
             },
         )
-        IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .bounceClick(pressedScale = 0.85f, onClick = onClear),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(Icons.Rounded.Close, "Close search", tint = TextSecondary, modifier = Modifier.size(16.dp))
         }
     }
@@ -2684,7 +2789,7 @@ private fun BreadcrumbBar(
     val rowState = rememberLazyListState()
     LaunchedEffect(crumbs.size, path) {
         if (crumbs.isNotEmpty()) {
-            rowState.scrollToItem(crumbs.lastIndex)
+            if (MotionPrefs.enabled) rowState.animateScrollToItem(crumbs.lastIndex) else rowState.scrollToItem(crumbs.lastIndex)
         }
     }
 
@@ -2762,52 +2867,79 @@ private fun BreadcrumbBar(
     }
 }
 
+private fun Modifier.cronosReveal(delayMillis: Int = 0): Modifier = composed {
+    val progress = remember { Animatable(if (MotionPrefs.enabled) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (MotionPrefs.enabled) {
+            if (delayMillis > 0) kotlinx.coroutines.delay(delayMillis.toLong())
+            progress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 420f))
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+    this.graphicsLayer {
+        val p = progress.value
+        alpha = p.coerceIn(0f, 1f)
+        translationY = (1f - p) * 20f
+    }
+}
+
 @Composable
 private fun TopBar(
     title: String,
     itemCount: Int?,
     split: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp, end = 2.dp),
+        modifier = modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = TextPrimary,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        AnimatedContent(
+            targetState = title,
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                    (fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 3 })
+            },
             modifier = Modifier.weight(1f),
-        )
-        if (split) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(CronosBlue.copy(alpha = 0.22f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "Dual pane",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CronosCyan,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        } else if (itemCount != null) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(CronosCyan.copy(alpha = 0.14f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = pluralItems(itemCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CronosCyan,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            label = "topBarTitle",
+        ) { targetTitle ->
+            Text(
+                text = targetTitle,
+                style = MaterialTheme.typography.headlineSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val badgeText = when {
+            split -> "Dual pane"
+            itemCount != null -> pluralItems(itemCount)
+            else -> null
+        }
+        AnimatedContent(
+            targetState = badgeText,
+            transitionSpec = {
+                (fadeIn(tween(170)) + scaleIn(tween(200), initialScale = 0.88f)) togetherWith
+                    (fadeOut(tween(110)) + scaleOut(tween(130), targetScale = 0.88f))
+            },
+            label = "topBarBadge",
+        ) { label ->
+            if (label != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (split) CronosBlue.copy(alpha = 0.22f) else CronosCyan.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
@@ -2888,11 +3020,16 @@ private fun DockBarButton(
         animationSpec = tween(170),
         label = "dockTint",
     )
+    val iconScale by animateFloatAsState(
+        targetValue = if (active) 1.14f else 1f,
+        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.65f, stiffness = 480f) else tween(0),
+        label = "dockScale",
+    )
     Column(
         modifier = modifier
             .clip(shape)
             .background(bgColor)
-            .bounceClick(pressedScale = 0.90f, onClick = onClick)
+            .bounceClick(pressedScale = 0.89f, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -2900,7 +3037,12 @@ private fun DockBarButton(
             imageVector = icon,
             contentDescription = label,
             tint = tintColor,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier
+                .size(19.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
         )
         Spacer(Modifier.height(2.dp))
         Text(
@@ -3712,7 +3854,13 @@ private fun EntryRow(
                     if (!compact && item.directory) {
                         Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
                     }
-                    IconButton(onClick = onMore, modifier = Modifier.size(if (compact) 28.dp else 32.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (compact) 28.dp else 32.dp)
+                            .clip(CircleShape)
+                            .bounceClick(pressedScale = 0.84f, onClick = onMore),
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
                     }
                 }

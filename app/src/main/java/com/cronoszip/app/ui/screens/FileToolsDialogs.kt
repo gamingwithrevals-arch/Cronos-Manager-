@@ -106,6 +106,14 @@ import com.cronoszip.app.data.CacheScanReport
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.collectAsState
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.graphicsLayer
 
 @Composable
 fun StorageUsageRing(
@@ -542,17 +550,32 @@ fun StorageAnalyzerDialog(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = {
-                        StorageAnalyzerCache.invalidate()
-                        duplicates = null
-                        indexedFiles = null
-                        forceRefresh = true
-                        refreshTick++
-                    },
-                    modifier = Modifier.size(32.dp),
+                val refreshSpin by animateFloatAsState(
+                    targetValue = refreshTick * 360f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f),
+                    label = "storageRefreshSpin",
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .bounceClick(pressedScale = 0.85f) {
+                            StorageAnalyzerCache.invalidate()
+                            duplicates = null
+                            indexedFiles = null
+                            forceRefresh = true
+                            refreshTick++
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh storage", tint = CronosCyan, modifier = Modifier.size(19.dp))
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = "Refresh storage",
+                        tint = CronosCyan,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer { rotationZ = refreshSpin },
+                    )
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -623,9 +646,21 @@ fun StorageAnalyzerDialog(
             Spacer(Modifier.height(10.dp))
 
             val data = report
+            val tabOrder = listOf(0, 5, 4, 1, 2, 3)
             Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 160.dp, max = 360.dp)) {
+                AnimatedContent(
+                    targetState = if (data == null) -1 else tab,
+                    transitionSpec = {
+                        val oldIdx = tabOrder.indexOf(initialState).coerceAtLeast(0)
+                        val newIdx = tabOrder.indexOf(targetState).coerceAtLeast(0)
+                        val dir = if (newIdx >= oldIdx) 1 else -1
+                        (fadeIn(tween(170)) + slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { dir * it / 6 }) togetherWith
+                            (fadeOut(tween(120)) + slideOutHorizontally(tween(160)) { -dir * it / 7 })
+                    },
+                    label = "storageAnalyzerTab",
+                ) { activeTab ->
                 when {
-                    data == null -> Column(
+                    activeTab == -1 || data == null -> Column(
                         modifier = Modifier.fillMaxWidth().height(180.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -634,7 +669,7 @@ fun StorageAnalyzerDialog(
                         Spacer(Modifier.height(10.dp))
                         Text("Loading storage stats…", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     }
-                    tab == 0 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    activeTab == 0 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         data.categories.forEach { stat ->
                             val tappable = stat.browseCategory != null || stat.isApps || stat.isOther
                             Row(
@@ -727,7 +762,7 @@ fun StorageAnalyzerDialog(
                             }
                         }
                     }
-                    tab == 1 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    activeTab == 1 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (deepScanning && data.folderSizes.isEmpty()) {
                             Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
@@ -765,7 +800,7 @@ fun StorageAnalyzerDialog(
                             }
                         }
                     }
-                    tab == 5 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    activeTab == 5 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         val cr = cacheReport
                         val canClean = shizukuReady && !cacheCleaning
                         Column(
@@ -1045,7 +1080,7 @@ fun StorageAnalyzerDialog(
                             )
                         }
                     }
-                    tab == 4 -> StorageHeatMapView(
+                    activeTab == 4 -> StorageHeatMapView(
                         rootPath = rootPath,
                         indexedFiles = indexedFiles,
                         deepScanning = deepScanning,
@@ -1058,7 +1093,7 @@ fun StorageAnalyzerDialog(
                             onDeleteFiles(listOf(path))
                         },
                     )
-                    tab == 2 -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    activeTab == 2 -> Column(Modifier.verticalScroll(rememberScrollState())) {
                         if (deepScanning && data.largeFiles.isEmpty()) {
                             Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
@@ -1164,6 +1199,7 @@ fun StorageAnalyzerDialog(
                             }
                         }
                     }
+                }
                 }
             }
 
