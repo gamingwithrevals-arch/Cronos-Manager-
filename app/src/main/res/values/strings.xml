@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">Cronos Manager</string>
     <string name="app_tagline">Extract huge archives in place and manage files fast.</string>
+    <string name="cache_cleaner_accessibility_label">Cronos Cache Cleaner</string>
+    <string name="cache_cleaner_accessibility_desc">Automatically taps Storage and Clear cache in Android Settings to clean leftover private app caches without Root. Never taps Clear data.</string>
 </resources>
