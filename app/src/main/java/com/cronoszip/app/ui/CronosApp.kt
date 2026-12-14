@@ -122,6 +122,11 @@ import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.cronoszip.app.data.CacheCleaner
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 
 private object Routes {
     const val Home = "home"
@@ -300,25 +305,37 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 enterTransition = {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
-                        cronosTabEnter(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } +
+                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.965f) +
+                            fadeIn(tween(190))
                     } else cronosPushEnter()
                 },
                 exitTransition = {
                     if (!animateNav) ExitTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
-                        cronosTabExit(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } +
+                            scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.98f) +
+                            fadeOut(tween(150))
                     } else cronosPushExit()
                 },
                 popEnterTransition = {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
-                        cronosTabEnter(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } +
+                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.965f) +
+                            fadeIn(tween(190))
                     } else cronosPopEnter()
                 },
                 popExitTransition = {
                     if (!animateNav) ExitTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
-                        cronosTabExit(mainTabIndex(targetState.destination.route) - mainTabIndex(initialState.destination.route))
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } +
+                            scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.98f) +
+                            fadeOut(tween(150))
                     } else cronosPopExit()
                 },
             ) {
