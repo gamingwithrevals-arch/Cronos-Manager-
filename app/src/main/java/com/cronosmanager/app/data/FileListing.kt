@@ -7,6 +7,8 @@ import com.cronosmanager.app.util.isArchive
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 
 /** How a folder's entries are ordered. */
 enum class SortMode(val label: String) {
@@ -76,14 +78,19 @@ object FileListing {
         for (child in children) {
             val name = child.name
             if (!options.showHidden && (name.startsWith(".") || name.endsWith(".cronos-part"))) continue
-            val isDir = child.isDirectory
+            val attrs = runCatching {
+                Files.readAttributes(child.toPath(), BasicFileAttributes::class.java)
+            }.getOrNull()
+            val isDir = attrs?.isDirectory ?: child.isDirectory
+            val size = if (isDir) 0L else (attrs?.size() ?: child.length())
+            val modified = attrs?.lastModifiedTime()?.toMillis() ?: child.lastModified()
             items.add(
                 FileItem(
                     name = name,
                     path = child.absolutePath,
                     directory = isDir,
-                    size = if (isDir) 0L else child.length(),
-                    modified = child.lastModified(),
+                    size = size,
+                    modified = modified,
                     archive = !isDir && isArchive(name),
                 ),
             )

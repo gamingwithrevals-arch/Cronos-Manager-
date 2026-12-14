@@ -30,6 +30,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 data class FileDetails(
     val path: String,
@@ -731,19 +732,28 @@ suspend fun findDuplicateFiles(
     }
 
     onProgress("Pre-filtering duplicate candidates...")
-    val semaphore = Semaphore(4)
+    val nextBucket = AtomicInteger(0)
+    val workerCount = minOf(4, sameSizeBuckets.size)
     val quickMatchedGroups = coroutineScope {
-        sameSizeBuckets.map { bucket ->
+        (0 until workerCount).map {
             async(Dispatchers.IO) {
-                semaphore.withPermit {
-                    val byQuick = HashMap<String, MutableList<File>>()
+                val matched = ArrayList<List<File>>()
+                while (true) {
+                    ensureActive()
+                    val idx = nextBucket.getAndIncrement()
+                    if (idx >= sameSizeBuckets.size) break
+                    val bucket = sameSizeBuckets[idx]
+                    val byQuick = HashMap<String, MutableList<File>>(bucket.size)
                     for (file in bucket) {
                         ensureActive()
                         val sig = quickFileSignature(file) ?: continue
                         byQuick.getOrPut(sig) { mutableListOf() }.add(file)
                     }
-                    byQuick.values.filter { it.size > 1 }
+                    for (group in byQuick.values) {
+                        if (group.size > 1) matched.add(group)
+                    }
                 }
+                matched
             }
         }.awaitAll().flatten()
     }

@@ -15,10 +15,26 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import java.util.concurrent.ConcurrentHashMap
 
 object FileScan {
     private const val MAX_RESULTS = 5000
     private const val MAX_SAF_DIRS = 3000
+    private const val SAF_CACHE_TTL_MS = 15_000L
+    private const val SAF_CACHE_MAX_DIRS = 256
+
+    private data class CachedSafDir(val timestamp: Long, val items: List<FileItem>)
+    private val safDirCache = ConcurrentHashMap<String, CachedSafDir>()
+
+    private fun listSafCached(context: Context, treeUri: Uri, docId: String): List<FileItem>? {
+        val key = "${treeUri.authority}|$docId"
+        val now = System.currentTimeMillis()
+        safDirCache[key]?.takeIf { now - it.timestamp < SAF_CACHE_TTL_MS }?.let { return it.items }
+        val loaded = SafTree.list(context, treeUri, docId).getOrNull() ?: return null
+        if (safDirCache.size >= SAF_CACHE_MAX_DIRS) safDirCache.clear()
+        safDirCache[key] = CachedSafDir(now, loaded)
+        return loaded
+    }
     private const val MAX_SAF_DEPTH = 14
     private const val EMIT_EVERY_MS = 300L
     private const val MOUNTS_PREFS = "cronoszip.mounts"
@@ -169,7 +185,7 @@ object FileScan {
                 currentCoroutineContext().ensureActive()
                 val (docId, parentName, depth) = queue.removeFirst()
                 dirsScanned++
-                val children = SafTree.list(context, treeUri, docId).getOrNull() ?: continue
+                val children = listSafCached(context, treeUri, docId) ?: continue
                 val inDosDevices = parentName.equals("dosdevices", ignoreCase = true)
                 for (child in children) {
                     if (inDosDevices && child.name.equals("z:", ignoreCase = true)) continue

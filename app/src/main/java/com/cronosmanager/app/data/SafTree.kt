@@ -318,6 +318,7 @@ object SafTree {
     ): Result<Uri> = runCatching {
         val buffer = ByteArray(BUFFER_SIZE)
         val createdDocs = ArrayList<Pair<Uri, Uri>>()
+        val parentCache = existingChildrenMap(context, parentDocUri).toMutableMap()
         try {
             copyToTreeInternal(
                 context = context,
@@ -325,7 +326,7 @@ object SafTree {
                 parentDocUri = parentDocUri,
                 policy = policy,
                 move = move,
-                checkConflicts = true,
+                cachedChildren = parentCache,
                 buffer = buffer,
                 createdDocs = createdDocs,
                 onBytes = onBytes,
@@ -336,6 +337,207 @@ object SafTree {
                 runCatching { delete(context, doc, parent, checkCancel = false) }
             }
             throw e
+        }
+    }
+
+    /** Direct SAF-to-SAF streaming transfer (avoids double-copying through app cache). */
+    fun copyTreeToTree(
+        context: Context,
+        srcTreeUri: Uri,
+        srcDocId: String,
+        name: String,
+        isDirectory: Boolean,
+        destParentDocUri: Uri,
+        policy: ConflictPolicy = ConflictPolicy.KeepBoth,
+        move: Boolean = false,
+        onBytes: (Long) -> Unit = {},
+        onFile: (String) -> Unit = {},
+    ): Result<Uri> = runCatching {
+        val buffer = ByteArray(BUFFER_SIZE)
+        val createdDocs = ArrayList<Pair<Uri, Uri>>()
+        val parentCache = existingChildrenMap(context, destParentDocUri).toMutableMap()
+        try {
+            copyTreeToTreeInternal(
+                context = context,
+                srcTreeUri = srcTreeUri,
+                srcDocId = srcDocId,
+                srcParentDocUri = parentDocumentUri(DocumentsContract.buildDocumentUriUsingTree(srcTreeUri, srcDocId)),
+                name = name,
+                isDirectory = isDirectory,
+                destParentDocUri = destParentDocUri,
+                policy = policy,
+                move = move,
+                cachedChildren = parentCache,
+                buffer = buffer,
+                createdDocs = createdDocs,
+                onBytes = onBytes,
+                onFile = onFile,
+            )
+        } catch (e: Throwable) {
+            for ((doc, parent) in createdDocs.asReversed()) {
+                runCatching { delete(context, doc, parent, checkCancel = false) }
+            }
+            throw e
+        }
+    }
+
+    private fun copyTreeToTreeInternal(
+        context: Context,
+        srcTreeUri: Uri,
+        srcDocId: String,
+        srcParentDocUri: Uri?,
+        name: String,
+        isDirectory: Boolean,
+        destParentDocUri: Uri,
+        policy: ConflictPolicy,
+        move: Boolean,
+        cachedChildren: MutableMap<String, FileItem>?,
+        buffer: ByteArray,
+        createdDocs: MutableList<Pair<Uri, Uri>>,
+        onBytes: (Long) -> Unit,
+        onFile: (String) -> Unit,
+    ): Uri {
+        if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+        val srcDocUri = DocumentsContract.buildDocumentUriUsingTree(srcTreeUri, srcDocId)
+        val existing = cachedChildren?.let { findChild(it, name) }
+        var targetName = name
+
+        if (existing != null) {
+            val existingUri = Uri.parse(existing.path)
+            when (policy) {
+                ConflictPolicy.Skip -> return existingUri
+                ConflictPolicy.Replace -> {
+                    if (!isDirectory && !existing.directory) {
+                        onFile(name)
+                        val resultUri = overwriteDocFromDoc(context, srcDocUri, destParentDocUri, existingUri, targetName, buffer, onBytes)
+                        cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, 0L, 0L, false)
+                        if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                        return resultUri
+                    } else if (isDirectory && existing.directory) {
+                        val deleted = delete(context, existingUri, destParentDocUri).isSuccess
+                        if (deleted) {
+                            cachedChildren.remove(existing.name)
+                        } else {
+                            val subCache = existingChildrenMap(context, existingUri).toMutableMap()
+                            val children = list(context, srcTreeUri, srcDocId).getOrThrow()
+                            for (child in children) {
+                                val childId = child.documentId ?: continue
+                                copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, existingUri, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
+                            }
+                            if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
+                                delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                            }
+                            return existingUri
+                        }
+                    } else {
+                        delete(context, existingUri, destParentDocUri).getOrThrow()
+                        cachedChildren.remove(existing.name)
+                    }
+                }
+                ConflictPolicy.Merge -> {
+                    if (isDirectory && existing.directory) {
+                        val subCache = existingChildrenMap(context, existingUri).toMutableMap()
+                        val children = list(context, srcTreeUri, srcDocId).getOrThrow()
+                        for (child in children) {
+                            val childId = child.documentId ?: continue
+                            copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, existingUri, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
+                        }
+                        if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
+                            delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                        }
+                        return existingUri
+                    } else if (!isDirectory && !existing.directory) {
+                        onFile(name)
+                        val resultUri = overwriteDocFromDoc(context, srcDocUri, destParentDocUri, existingUri, targetName, buffer, onBytes)
+                        cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, 0L, 0L, false)
+                        if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                        return resultUri
+                    } else {
+                        delete(context, existingUri, destParentDocUri).getOrThrow()
+                        cachedChildren.remove(existing.name)
+                    }
+                }
+                ConflictPolicy.KeepBoth -> {
+                    targetName = uniqueSafName(cachedChildren.keys, name)
+                }
+            }
+        }
+
+        return if (isDirectory) {
+            var createdNewFolder = false
+            val folder = runCatching {
+                createFolderRaw(context, destParentDocUri, targetName).also { createdNewFolder = true }
+            }.getOrElse { err ->
+                val fallback = findChild(existingChildrenMap(context, destParentDocUri), targetName)
+                if (fallback != null && fallback.directory) Uri.parse(fallback.path) else throw err
+            }
+            if (createdNewFolder) createdDocs.add(folder to destParentDocUri)
+            cachedChildren?.put(targetName, FileItem(targetName, folder.toString(), true, 0L, 0L, false))
+            val subCache = if (createdNewFolder) HashMap<String, FileItem>() else existingChildrenMap(context, folder).toMutableMap()
+            val children = list(context, srcTreeUri, srcDocId).getOrThrow()
+            for (child in children) {
+                val childId = child.documentId ?: continue
+                copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, folder, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
+            }
+            if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
+                delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+            }
+            folder
+        } else {
+            onFile(name)
+            val target = createFile(context, destParentDocUri, targetName).getOrThrow()
+            createdDocs.add(target to destParentDocUri)
+            try {
+                writeDocToDoc(context, srcDocUri, target, buffer, onBytes)
+            } catch (e: Throwable) {
+                runCatching { delete(context, target, destParentDocUri, checkCancel = false) }
+                throw e
+            }
+            cachedChildren?.put(targetName, FileItem(targetName, target.toString(), false, 0L, 0L, false))
+            if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+            target
+        }
+    }
+
+    private fun overwriteDocFromDoc(
+        context: Context,
+        srcDocUri: Uri,
+        destParentDocUri: Uri,
+        existingUri: Uri,
+        targetName: String,
+        buffer: ByteArray,
+        onBytes: (Long) -> Unit,
+    ): Uri {
+        val deleted = delete(context, existingUri, destParentDocUri).isSuccess
+        if (deleted) {
+            val fresh = createFile(context, destParentDocUri, targetName).getOrThrow()
+            try {
+                writeDocToDoc(context, srcDocUri, fresh, buffer, onBytes)
+            } catch (e: Throwable) {
+                runCatching { delete(context, fresh, destParentDocUri, checkCancel = false) }
+                throw e
+            }
+            return fresh
+        }
+        writeDocToDoc(context, srcDocUri, existingUri, buffer, onBytes)
+        return existingUri
+    }
+
+    private fun writeDocToDoc(
+        context: Context,
+        srcDocUri: Uri,
+        targetUri: Uri,
+        buffer: ByteArray,
+        onBytes: (Long) -> Unit,
+    ) {
+        openInput(context, srcDocUri).getOrThrow().use { rawIn ->
+            BufferedInputStream(rawIn, BUFFER_SIZE).use { input ->
+                openOutput(context, targetUri).getOrThrow().use { rawOut ->
+                    BufferedOutputStream(rawOut, BUFFER_SIZE).use { output ->
+                        pump(input, output, buffer, onBytes)
+                    }
+                }
+            }
         }
     }
 
@@ -351,7 +553,7 @@ object SafTree {
         parentDocUri: Uri,
         policy: ConflictPolicy,
         move: Boolean,
-        checkConflicts: Boolean,
+        cachedChildren: MutableMap<String, FileItem>?,
         buffer: ByteArray,
         createdDocs: MutableList<Pair<Uri, Uri>>,
         onBytes: (Long) -> Unit,
@@ -360,8 +562,7 @@ object SafTree {
         if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         if (Files.isSymbolicLink(source.toPath())) return parentDocUri
 
-        val existingMap = if (checkConflicts) existingChildrenMap(context, parentDocUri) else emptyMap()
-        val existing = findChild(existingMap, source.name)
+        val existing = cachedChildren?.let { findChild(it, source.name) }
         var targetName = source.name
 
         if (existing != null) {
@@ -375,43 +576,51 @@ object SafTree {
                     if (!source.isDirectory && !existing.directory) {
                         onFile(source.name)
                         val resultUri = overwriteExistingDoc(context, source, parentDocUri, existingUri, targetName, buffer, onBytes)
+                        cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, source.length(), 0L, false)
                         if (move) deleteLocalOrThrow(source)
                         return resultUri
                     } else if (source.isDirectory && existing.directory) {
                         val deleted = delete(context, existingUri, parentDocUri).isSuccess
-                        if (!deleted) {
+                        if (deleted) {
+                            cachedChildren.remove(existing.name)
+                        } else {
+                            val subCache = existingChildrenMap(context, existingUri).toMutableMap()
                             val children = source.listFiles()
                                 ?: throw IllegalStateException("Could not read folder ${source.name}.")
                             children.forEach { child ->
-                                copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
+                                copyToTreeInternal(context, child, existingUri, policy, move, cachedChildren = subCache, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
                             }
                             if (move && source.listFiles()?.isEmpty() == true) deleteLocalOrThrow(source)
                             return existingUri
                         }
                     } else {
                         delete(context, existingUri, parentDocUri).getOrThrow()
+                        cachedChildren.remove(existing.name)
                     }
                 }
                 ConflictPolicy.Merge -> {
                     if (source.isDirectory && existing.directory) {
+                        val subCache = existingChildrenMap(context, existingUri).toMutableMap()
                         val children = source.listFiles()
                             ?: throw IllegalStateException("Could not read folder ${source.name}.")
                         children.forEach { child ->
-                            copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
+                            copyToTreeInternal(context, child, existingUri, policy, move, cachedChildren = subCache, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
                         }
                         if (move && source.listFiles()?.isEmpty() == true) deleteLocalOrThrow(source)
                         return existingUri
                     } else if (!source.isDirectory && !existing.directory) {
                         onFile(source.name)
                         val resultUri = overwriteExistingDoc(context, source, parentDocUri, existingUri, targetName, buffer, onBytes)
+                        cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, source.length(), 0L, false)
                         if (move) deleteLocalOrThrow(source)
                         return resultUri
                     } else {
                         delete(context, existingUri, parentDocUri).getOrThrow()
+                        cachedChildren.remove(existing.name)
                     }
                 }
                 ConflictPolicy.KeepBoth -> {
-                    targetName = uniqueSafName(existingMap.keys, source.name)
+                    targetName = uniqueSafName(cachedChildren.keys, source.name)
                 }
             }
         }
@@ -425,11 +634,13 @@ object SafTree {
                 if (fallback != null && fallback.directory) Uri.parse(fallback.path) else throw err
             }
             if (createdNewFolder) createdDocs.add(folder to parentDocUri)
-            val needsChildCheck = policy == ConflictPolicy.Merge || policy == ConflictPolicy.Replace
+            cachedChildren?.put(targetName, FileItem(targetName, folder.toString(), true, 0L, 0L, false))
+            // Newly created folder starts empty — zero SAF IPC queries needed for its children!
+            val subCache = if (createdNewFolder) HashMap<String, FileItem>() else existingChildrenMap(context, folder).toMutableMap()
             val children = source.listFiles()
                 ?: throw IllegalStateException("Could not read folder ${source.name}.")
             children.forEach { child ->
-                copyToTreeInternal(context, child, folder, policy, move, checkConflicts = needsChildCheck, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
+                copyToTreeInternal(context, child, folder, policy, move, cachedChildren = subCache, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
             }
             if (move && source.listFiles()?.isEmpty() == true) deleteLocalOrThrow(source)
             folder
@@ -443,6 +654,7 @@ object SafTree {
                 runCatching { delete(context, target, parentDocUri, checkCancel = false) }
                 throw e
             }
+            cachedChildren?.put(targetName, FileItem(targetName, target.toString(), false, source.length(), 0L, false))
             if (move) deleteLocalOrThrow(source)
             target
         }
