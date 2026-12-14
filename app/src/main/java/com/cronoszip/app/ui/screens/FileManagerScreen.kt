@@ -2224,12 +2224,6 @@ private fun PaneView(
                                     if (compact) onActivate()
                                     actionItem = item
                                 },
-                                onSwipeSelect = {
-                                    swipedPath = null
-                                    if (compact) onActivate()
-                                    sel.selecting = true
-                                    toggleSelect(sel, item.path)
-                                },
                                 onSwipeQueue = {
                                     swipedPath = null
                                     if (compact) onActivate()
@@ -3624,7 +3618,6 @@ private fun EntryRow(
     divider: Boolean,
     onTap: () -> Unit,
     onMore: () -> Unit,
-    onSwipeSelect: () -> Unit,
     onSwipeQueue: () -> Unit,
     onSwipeSecondary: () -> Unit,
     onSwipeDelete: () -> Unit,
@@ -3640,11 +3633,8 @@ private fun EntryRow(
         label = "entrySelectedBg",
     )
     val density = LocalDensity.current
-    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val revealPx = with(density) { 150.dp.toPx() }
-    val selectThresholdPx = with(density) { 64.dp.toPx() }
-    val maxRightPx = with(density) { 86.dp.toPx() }
     val offsetX = remember(item.path) { Animatable(0f) }
 
     LaunchedEffect(swipedOpen, compact) {
@@ -3658,49 +3648,33 @@ private fun EntryRow(
         }
     }
 
-    val swipeModifier = if (!compact) {
-        Modifier.pointerInput(item.path, revealPx, selectThresholdPx) {
-            var tickedSelect = false
+    val swipeModifier = if (!compact && !selecting) {
+        Modifier.pointerInput(item.path, revealPx) {
             detectHorizontalDragGestures(
-                onDragStart = { tickedSelect = false },
                 onHorizontalDrag = { change, dragAmount ->
-                    change.consume()
-                    val next = (offsetX.value + dragAmount).coerceIn(-revealPx * 1.12f, maxRightPx)
-                    if (next >= selectThresholdPx && !tickedSelect) {
-                        tickedSelect = true
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    } else if (next < selectThresholdPx * 0.7f) {
-                        tickedSelect = false
+                    val next = (offsetX.value + dragAmount).coerceIn(-revealPx * 1.12f, 0f)
+                    if (next != offsetX.value) {
+                        change.consume()
+                        scope.launch { offsetX.snapTo(next) }
                     }
-                    scope.launch { offsetX.snapTo(next) }
                 },
                 onDragEnd = {
-                    val cur = offsetX.value
-                    when {
-                        cur >= selectThresholdPx -> {
-                            onSwipeSelect()
-                            scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.76f, stiffness = 480f))
-                            }
+                    if (offsetX.value <= -revealPx * 0.42f) {
+                        onSwipeOpenChange(true)
+                        scope.launch {
+                            offsetX.animateTo(-revealPx, spring(dampingRatio = 0.78f, stiffness = 460f))
                         }
-                        cur <= -revealPx * 0.42f -> {
-                            onSwipeOpenChange(true)
-                            scope.launch {
-                                offsetX.animateTo(-revealPx, spring(dampingRatio = 0.78f, stiffness = 460f))
-                            }
-                        }
-                        else -> {
-                            onSwipeOpenChange(false)
-                            scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f))
-                            }
+                    } else {
+                        onSwipeOpenChange(false)
+                        scope.launch {
+                            offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 460f))
                         }
                     }
                 },
                 onDragCancel = {
                     val target = if (swipedOpen) -revealPx else 0f
                     scope.launch {
-                        offsetX.animateTo(target, spring(dampingRatio = 0.78f, stiffness = 480f))
+                        offsetX.animateTo(target, spring(dampingRatio = 0.78f, stiffness = 460f))
                     }
                 },
             )
@@ -3715,38 +3689,6 @@ private fun EntryRow(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp)),
         ) {
-            // Swipe Right background: quick Select pill
-            if (!compact && offsetX.value > 4f) {
-                val progress = (offsetX.value / selectThresholdPx).coerceIn(0f, 1f)
-                Row(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(CronosCyan.copy(alpha = 0.12f + 0.14f * progress))
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = CronosCyan,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .graphicsLayer {
-                                val s = 0.8f + 0.25f * progress
-                                scaleX = s
-                                scaleY = s
-                            },
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (checked) "Unselect" else "Select",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CronosCyan,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-
             // Swipe Left background: Queue / Rename(or Share) / Delete action pills
             if (!compact && offsetX.value < -4f) {
                 Row(
