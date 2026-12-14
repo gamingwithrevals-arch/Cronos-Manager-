@@ -14,6 +14,10 @@ import javax.net.SocketFactory
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPReply
+import java.io.EOFException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import org.apache.commons.net.ftp.FTPConnectionClosedException
 
 data class RemoteEntry(
     val name: String,
@@ -102,6 +106,19 @@ class FtpRemote(
         connect()
     }
 
+    private fun isTransientNetworkError(e: IOException): Boolean {
+        if (e is SocketException || e is SocketTimeoutException || e is EOFException || e is FTPConnectionClosedException) {
+            return true
+        }
+        val msg = e.message?.lowercase().orEmpty()
+        return msg.contains("broken pipe") ||
+            msg.contains("connection reset") ||
+            msg.contains("timed out") ||
+            msg.contains("closed") ||
+            msg.contains("unreachable") ||
+            !client.isConnected
+    }
+
     private fun <T> withRetry(cancelled: AtomicBoolean? = null, action: () -> T): T {
         var lastError: IOException? = null
         for (attempt in 1..3) {
@@ -110,10 +127,16 @@ class FtpRemote(
                 return action()
             } catch (e: IOException) {
                 if (cancelled?.get() == true) throw IOException("Transfer cancelled.")
+                if (!isTransientNetworkError(e)) throw e
                 lastError = e
                 if (attempt < 3) {
                     runCatching { reconnect() }
-                    Thread.sleep(600L * attempt)
+                    val delayMs = 350L * attempt
+                    val deadline = System.currentTimeMillis() + delayMs
+                    while (System.currentTimeMillis() < deadline) {
+                        if (cancelled?.get() == true) throw IOException("Transfer cancelled.")
+                        Thread.sleep(50L)
+                    }
                 }
             }
         }
