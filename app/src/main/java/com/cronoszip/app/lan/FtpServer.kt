@@ -14,8 +14,9 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -72,7 +73,7 @@ private class FtpSession(
 ) {
     private val reader = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
     private val writer = BufferedWriter(OutputStreamWriter(control.getOutputStream(), Charsets.UTF_8))
-    private val dateFormat = SimpleDateFormat("MMM dd HH:mm", Locale.US)
+    private val dateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM dd HH:mm", Locale.US)
     private var loggedIn = false
     private var cwd = "/"
     private var passive: ServerSocket? = null
@@ -337,7 +338,7 @@ private class FtpSession(
         val type = if (file.isDirectory) "d" else "-"
         val perms = if (file.isDirectory) "rwxr-xr-x" else "rw-r--r--"
         val size = if (file.isDirectory) 4096L else file.length()
-        val date = dateFormat.format(Date(file.lastModified()))
+        val date = Instant.ofEpochMilli(file.lastModified()).atZone(ZoneId.systemDefault()).format(dateFormat)
         return "$type$perms 1 owner group ${size.toString().padStart(12)} $date ${file.name}"
     }
 
