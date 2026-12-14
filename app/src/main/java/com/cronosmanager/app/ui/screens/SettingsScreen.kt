@@ -87,6 +87,7 @@ import rikka.shizuku.Shizuku
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.service.CacheCleanerAccessibilityService
+import androidx.compose.runtime.collectAsState
 
 @Composable
 fun SettingsScreen(
