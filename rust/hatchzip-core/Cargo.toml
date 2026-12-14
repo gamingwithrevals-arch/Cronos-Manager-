@@ -1,6 +1,6 @@
 [package]
 name = "hatchzip-core"
-description = "The CronosZip engine, a port of HatchZip 0.1.14: extract ZIP, 7z, tar, RAR, tar.xz/zst/bz2 and PS4 PKG archives in place."
+description = "The Cronos Manager engine, a port of HatchZip 0.1.14: extract ZIP, 7z, tar, RAR, tar.xz/zst/bz2 and PS4 PKG archives in place."
 version = "0.1.14"
 edition = "2024"
 rust-version = "1.93"

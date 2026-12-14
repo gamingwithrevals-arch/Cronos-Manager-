@@ -12,7 +12,7 @@ Whether you're managing everyday files, organizing folders, working with archive
 
 Everything you need to manage your files
 
-Chronos Manager isn't just an archive extractor. It's your everyday file management solution.
+Cronos Manager isn't just an archive extractor. It's your everyday file management solution.
 
 File management
 
@@ -45,7 +45,7 @@ Extract massive archives without needing double the storage.
 
 Traditional extraction requires enough free space to hold both the original archive and the extracted files. This becomes a serious problem when dealing with large PC games.
 
-Chronos Manager uses the low-storage extraction engine inherited from HatchZip to reduce this requirement.
+Cronos Manager uses the low-storage extraction engine inherited from HatchZip to reduce this requirement.
 
 How does it work?
 
@@ -63,7 +63,7 @@ Archive size| Free space required
 61 GB| 21 GB
 109 GB| 73 GB
 
-Requirements depend on archive structure and compression. Chronos Manager analyses each archive and displays its estimated storage requirement before extraction.
+Requirements depend on archive structure and compression. Cronos Manager analyses each archive and displays its estimated storage requirement before extraction.
 
 Built for everyday use
 
@@ -76,7 +76,7 @@ Installation
 1. Visit the "Releases" (../../releases) page.
 2. Download the latest "CronosManager-<version>.apk".
 3. Open the APK and allow installation when Android asks.
-4. Install and launch Chronos Manager.
+4. Install and launch Cronos Manager.
 
 Each release also includes a ".sha256" file to verify the APK's integrity.
 
@@ -96,11 +96,11 @@ The Android application uses Kotlin and Gradle, while the native extraction engi
 Credits
 
 - HatchZip: Original low-storage extraction technology.
-- Chronos Zip: The project this application is based on.
+- Cronos Manager: Android file manager and archive functionality.
 - HatchZip Android Unofficial: Some features are respectively taken from this project https://github.com/Xnick417x/hatchzip-android
 - AizenEMU: Project support and development. "YouTube" (https://youtube.com/@aizenemu)
 
-If you find Chronos Manager useful, consider supporting the project and the channel!
+If you find Cronos Manager useful, consider supporting the project and the channel!
 
 License
 

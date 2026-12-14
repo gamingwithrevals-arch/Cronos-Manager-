@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "CronosZip"
+rootProject.name = "Cronos Manager"
 include(":app")

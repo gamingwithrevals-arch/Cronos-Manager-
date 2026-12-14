@@ -11,7 +11,7 @@ on:
       title:
         description: "Release title"
         required: true
-        default: "CronosZip v1.2.3"
+        default: "Cronos Manager v1.2.3"
         type: string
       run_id:
         description: "Build run ID to release (blank = latest successful Build APK run on main)"
@@ -142,7 +142,7 @@ jobs:
           fi
 
           SAFE_TAG=$(printf '%s' "$TAG" | sed 's/[^A-Za-z0-9._-]/-/g')
-          ASSET="CronosZip-${SAFE_TAG}.apk"
+          ASSET="CronosManager-${SAFE_TAG}.apk"
 
           cp "$APK" "$ASSET"
           sha256sum "$ASSET" > "${ASSET}.sha256"
@@ -316,7 +316,7 @@ jobs:
           echo "Created release: $RELEASE_URL"
 
           {
-            echo "## CronosZip release published"
+            echo "## Cronos Manager release published"
             echo ""
             echo "- Tag: \`$TAG\`"
             echo "- Commit: \`$SHA\`"

@@ -1,5 +1,5 @@
--keep class com.cronoszip.app.engine.NativeBridge { *; }
--keep class com.cronoszip.app.engine.NativeEventCallback { *; }
+-keep class com.cronosmanager.app.engine.NativeBridge { *; }
+-keep class com.cronosmanager.app.engine.NativeEventCallback { *; }
 -keepclasseswithmembernames class * {
     native <methods>;
 }
@@ -14,12 +14,12 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.cronoszip.app.data.**$$serializer { *; }
--keep @kotlinx.serialization.Serializable class com.cronoszip.app.data.** { *; }
--keepclassmembers class com.cronoszip.app.data.** {
+-keep,includedescriptorclasses class com.cronosmanager.app.data.**$$serializer { *; }
+-keep @kotlinx.serialization.Serializable class com.cronosmanager.app.data.** { *; }
+-keepclassmembers class com.cronosmanager.app.data.** {
     *** Companion;
 }
--keepclasseswithmembers class com.cronoszip.app.data.** {
+-keepclasseswithmembers class com.cronosmanager.app.data.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 

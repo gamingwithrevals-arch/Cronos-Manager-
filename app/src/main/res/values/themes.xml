@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CronosZip" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.CronosManager" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/cronos_ink</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

@@ -1,0 +1,621 @@
+package com.cronosmanager.app.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.cronosmanager.app.ExternalArchiveBridge
+import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.BatchExtractor
+import com.cronosmanager.app.data.BrowserMode
+import com.cronosmanager.app.data.CheckData
+import com.cronosmanager.app.data.LiveTaskStore
+import com.cronosmanager.app.data.ThemeMode
+import com.cronosmanager.app.data.UiEffect
+import com.cronosmanager.app.service.ExtractionNotifications
+import com.cronosmanager.app.service.ExtractionService
+import com.cronosmanager.app.service.etaText
+import com.cronosmanager.app.ui.background.LiquidBackground
+import com.cronosmanager.app.ui.components.BottomNav
+import com.cronosmanager.app.ui.components.CheckingOverlay
+import com.cronosmanager.app.ui.components.CronosBottomSheet
+import com.cronosmanager.app.ui.components.GlassModalCard
+import com.cronosmanager.app.ui.components.MainTab
+import com.cronosmanager.app.ui.components.MotionPrefs
+import com.cronosmanager.app.ui.components.cronosOverlayEnter
+import com.cronosmanager.app.ui.components.cronosOverlayExit
+import com.cronosmanager.app.ui.components.cronosPopEnter
+import com.cronosmanager.app.ui.components.cronosPopExit
+import com.cronosmanager.app.ui.components.cronosPushEnter
+import com.cronosmanager.app.ui.components.cronosPushExit
+import com.cronosmanager.app.ui.components.PlanBar
+import com.cronosmanager.app.ui.components.PrimaryButton
+import com.cronosmanager.app.ui.components.SecondaryButton
+import com.cronosmanager.app.ui.screens.ArchiveDetailsScreen
+import com.cronosmanager.app.ui.screens.ArchiveViewerScreen
+import com.cronosmanager.app.ui.screens.BatchExtractScreen
+import com.cronosmanager.app.ui.screens.BrowseRequest
+import com.cronosmanager.app.ui.screens.BrowseRequests
+import com.cronosmanager.app.ui.screens.DashboardScreen
+import com.cronosmanager.app.ui.screens.ExtractSetupScreen
+import com.cronosmanager.app.ui.screens.ExtractingScreen
+import com.cronosmanager.app.ui.screens.FileBrowserScreen
+import com.cronosmanager.app.ui.screens.FileManagerScreen
+import com.cronosmanager.app.ui.screens.InstalledAppsScreen
+import com.cronosmanager.app.ui.screens.LanTransferScreen
+import com.cronosmanager.app.ui.screens.OnboardingScreen
+import com.cronosmanager.app.ui.screens.SettingsScreen
+import com.cronosmanager.app.ui.screens.TasksScreen
+import com.cronosmanager.app.ui.screens.ThemeScreen
+import com.cronosmanager.app.ui.theme.CronosBlue
+import com.cronosmanager.app.ui.theme.CronosCyan
+import com.cronosmanager.app.ui.theme.Danger
+import com.cronosmanager.app.ui.theme.TextPrimary
+import com.cronosmanager.app.ui.theme.TextSecondary
+import com.cronosmanager.app.util.XapkInstaller
+import com.cronosmanager.app.util.formatBytes
+import com.cronosmanager.app.viewmodel.CronosViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.cronosmanager.app.data.CacheCleaner
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+
+private object Routes {
+    const val Onboarding = "onboarding"
+    const val Home = "home"
+    const val Setup = "setup"
+    const val Extract = "extract"
+    const val Details = "details"
+    const val Settings = "settings"
+    const val Files = "files"
+    const val ThemePicker = "theme"
+    const val Lan = "lan"
+    const val Apps = "apps"
+    const val Tasks = "tasks"
+    const val BatchExtract = "batch_extract"
+    const val ArchivePattern = "archive/{path}"
+
+    fun browser(mode: BrowserMode) = "browser/${mode.name}"
+    fun archiveView(path: String) = "archive/${Uri.encode(path)}"
+}
+
+private fun Context.findAppActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+@Composable
+fun CronosApp(viewModel: CronosViewModel = viewModel()) {
+    val appContext = LocalContext.current
+    remember { AppPrefs.load(appContext) }
+    val extraction by viewModel.extraction.collectAsState()
+    val batchState by BatchExtractor.state.collectAsState()
+    val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val cacheProgress by CacheCleaner.progress.collectAsState()
+    val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
+    val xapkState by XapkInstaller.state.collectAsState()
+    val animateNav = viewModel.settings.animations
+    LaunchedEffect(animateNav) { MotionPrefs.enabled = animateNav }
+
+    var wasRunning by remember { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
+    val nav = rememberNavController()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var passwordDialog by remember { mutableStateOf(false) }
+    var wrongPassword by remember { mutableStateOf(false) }
+    var password by remember { mutableStateOf("") }
+    var noSpaceCheck by remember { mutableStateOf<CheckData?>(null) }
+    var homeExitArmed by remember { mutableStateOf(false) }
+
+    val backStack by nav.currentBackStackEntryAsState()
+    val currentRoute = backStack?.destination?.route
+    val currentTab: MainTab? = when (currentRoute) {
+        Routes.Home -> MainTab.Home
+        Routes.Files -> MainTab.Browse
+        Routes.Tasks -> MainTab.Tasks
+        Routes.Settings -> MainTab.Settings
+        else -> null
+    }
+    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || cacheProgress?.running == true
+    val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
+    KeepScreenOn(active = extraction.running || batchState.running)
+
+    LaunchedEffect(homeExitArmed) {
+        if (homeExitArmed) {
+            delay(2_000)
+            homeExitArmed = false
+        }
+    }
+
+    BackHandler(enabled = currentRoute == Routes.Home) {
+        if (homeExitArmed) {
+            appContext.findAppActivity()?.finish()
+        } else {
+            homeExitArmed = true
+            scope.launch {
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar("Press back again to exit.", duration = SnackbarDuration.Short)
+            }
+        }
+    }
+
+    LaunchedEffect(pendingExternalArchive) {
+        val archivePath = pendingExternalArchive ?: return@LaunchedEffect
+        ExternalArchiveBridge.consume()
+        nav.navigate(Routes.archiveView(archivePath)) { launchSingleTop = true }
+    }
+
+    val anyExtractionRunning = extraction.running || batchState.running
+    val batchDoneCount = batchState.items.count {
+        it.status != com.cronosmanager.app.data.BatchStatus.Waiting &&
+            it.status != com.cronosmanager.app.data.BatchStatus.Working
+    }
+    val batchPercent = if (batchState.items.isNotEmpty()) {
+        (batchDoneCount * 100) / batchState.items.size
+    } else {
+        0
+    }
+
+    LaunchedEffect(anyExtractionRunning) {
+        if (anyExtractionRunning) {
+            wasRunning = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            runCatching { ExtractionService.start(appContext) }
+        } else if (wasRunning) {
+            wasRunning = false
+            runCatching { ExtractionService.stop(appContext) }
+            when {
+                extraction.success -> ExtractionNotifications.finished(appContext, "Extraction complete", extraction.output)
+                extraction.paused -> ExtractionNotifications.finished(appContext, "Extraction paused", "Open the app to resume.")
+                extraction.errorMessage != null -> ExtractionNotifications.finished(appContext, "Extraction stopped", extraction.errorMessage.orEmpty())
+                batchState.finished && batchState.items.isNotEmpty() -> ExtractionNotifications.finished(
+                    appContext,
+                    "Batch extraction finished",
+                    "$batchDoneCount of ${batchState.items.size} archives processed.",
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(percentNow, extraction.running, batchDoneCount, batchState.running) {
+        when {
+            extraction.running -> ExtractionNotifications.update(
+                appContext,
+                percentNow,
+                "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}",
+            )
+            batchState.running -> ExtractionNotifications.update(
+                appContext,
+                batchPercent,
+                "Batch: $batchDoneCount of ${batchState.items.size} archives done",
+            )
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is UiEffect.OpenSetup -> if (!onArchiveScreen()) nav.navigate(Routes.Setup) { launchSingleTop = true }
+                is UiEffect.NoSpace -> noSpaceCheck = effect.check
+                is UiEffect.PasswordNeeded -> {
+                    wrongPassword = effect.wrong
+                    password = ""
+                    passwordDialog = true
+                }
+                is UiEffect.Message -> scope.launch { snackbar.showSnackbar(effect.text) }
+                is UiEffect.ExtractionStarted -> if (!onArchiveScreen()) nav.navigate(Routes.Extract) { launchSingleTop = true }
+                is UiEffect.RestoreCompleted -> {
+                    viewModel.resetExtraction()
+                    scope.launch { snackbar.showSnackbar(effect.message) }
+                    openFilesTab(nav)
+                }
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        when {
+            AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+            AppPrefs.amoled -> Box(Modifier.fillMaxSize().background(Color.Black))
+            else -> LiquidBackground(animate = animateNav)
+        }
+
+        Column(Modifier.fillMaxSize()) {
+            NavHost(
+                navController = nav,
+                startDestination = remember { if (AppPrefs.onboardingCompleted) Routes.Home else Routes.Onboarding },
+                modifier = Modifier.weight(1f),
+                enterTransition = {
+                    if (!animateNav) EnterTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } +
+                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.965f) +
+                            fadeIn(tween(190))
+                    } else cronosPushEnter()
+                },
+                exitTransition = {
+                    if (!animateNav) ExitTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } +
+                            scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.98f) +
+                            fadeOut(tween(150))
+                    } else cronosPushExit()
+                },
+                popEnterTransition = {
+                    if (!animateNav) EnterTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } +
+                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.965f) +
+                            fadeIn(tween(190))
+                    } else cronosPopEnter()
+                },
+                popExitTransition = {
+                    if (!animateNav) ExitTransition.None
+                    else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
+                        val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
+                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } +
+                            scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.98f) +
+                            fadeOut(tween(150))
+                    } else cronosPopExit()
+                },
+            ) {
+                composable(Routes.Onboarding) {
+                    OnboardingScreen(
+                        onFinished = {
+                            nav.navigate(Routes.Home) {
+                                popUpTo(Routes.Onboarding) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        },
+                    )
+                }
+                composable(Routes.Home) {
+                    DashboardScreen(
+                        onOpenBrowse = { category, folder ->
+                            BrowseRequests.pending = BrowseRequest(category, folder)
+                            openFilesTab(nav)
+                        },
+                        onOpenSearch = {
+                            BrowseRequests.pending = BrowseRequest(category = null, folder = null, focusSearch = true)
+                            openFilesTab(nav)
+                        },
+                        onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
+                        onOpenBackupApps = { nav.navigate(Routes.Apps) { launchSingleTop = true } },
+                        onOpenLan = { nav.navigate(Routes.Lan) { launchSingleTop = true } },
+                        onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
+                    )
+                }
+                composable(Routes.Files) {
+                    FileManagerScreen(
+                        viewModel = viewModel,
+                        onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
+                        onOpenBatchExtract = { nav.navigate(Routes.BatchExtract) { launchSingleTop = true } },
+                        onBackToHome = { nav.popBackStack(Routes.Home, inclusive = false) },
+                    )
+                }
+                composable(Routes.Tasks) {
+                    TasksScreen(
+                        viewModel = viewModel,
+                        onOpenExtractScreen = { nav.navigate(Routes.Extract) { launchSingleTop = true } },
+                        onOpenBatchScreen = { nav.navigate(Routes.BatchExtract) { launchSingleTop = true } },
+                    )
+                }
+                composable(Routes.BatchExtract) {
+                    BatchExtractScreen(
+                        viewModel = viewModel,
+                        onBack = { nav.popBackStack() },
+                        onDone = { openFilesTab(nav) },
+                    )
+                }
+                composable(Routes.Settings) {
+                    SettingsScreen(
+                        viewModel = viewModel,
+                        onOpenTheme = { nav.navigate(Routes.ThemePicker) },
+                    )
+                }
+                composable(Routes.ArchivePattern, listOf(navArgument("path") { type = NavType.StringType })) { entry ->
+                    ArchiveViewerScreen(
+                        viewModel = viewModel,
+                        path = entry.arguments?.getString("path").orEmpty(),
+                        onBack = { nav.popBackStack() },
+                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
+                        onDone = { openFilesTab(nav) },
+                    )
+                }
+                composable(Routes.browser(BrowserMode.Archive)) {
+                    FileBrowserScreen(viewModel, BrowserMode.Archive, { nav.popBackStack() }) { }
+                }
+                composable(Routes.browser(BrowserMode.Folder)) {
+                    FileBrowserScreen(viewModel, BrowserMode.Folder, { nav.popBackStack() }) { path ->
+                        viewModel.applyOutputFolder(path)
+                        nav.popBackStack()
+                    }
+                }
+                composable(Routes.Setup) {
+                    ExtractSetupScreen(
+                        viewModel = viewModel,
+                        onBack = { nav.popBackStack() },
+                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
+                        onViewContents = { nav.navigate(Routes.Details) },
+                    )
+                }
+                composable(Routes.Extract) {
+                    ExtractingScreen(
+                        viewModel = viewModel,
+                        onDone = { openFilesTab(nav) },
+                        onBack = { nav.popBackStack() },
+                    )
+                }
+                composable(Routes.Details) { ArchiveDetailsScreen(viewModel) { nav.popBackStack() } }
+                composable(Routes.ThemePicker) { ThemeScreen(viewModel = viewModel) { nav.popBackStack() } }
+                composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
+                composable(Routes.Apps) { InstalledAppsScreen { nav.popBackStack() } }
+            }
+            var lastTab by remember { mutableStateOf(MainTab.Home) }
+            if (currentTab != null) lastTab = currentTab
+            AnimatedVisibility(
+                visible = currentTab != null,
+                enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } + expandVertically(tween(200)) else EnterTransition.None,
+                exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } + shrinkVertically(tween(180)) else ExitTransition.None,
+            ) {
+                BottomNav(
+                    selected = currentTab ?: lastTab,
+                    onSelect = { navigateTab(nav, it) },
+                    hasActiveTasks = hasActiveTasks,
+                )
+            }
+        }
+
+        val snackbarBottom = if (currentTab != null) 104.dp else 16.dp
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom),
+        )
+        AnimatedVisibility(
+            visible = viewModel.isChecking,
+            enter = cronosOverlayEnter(),
+            exit = cronosOverlayExit(),
+        ) {
+            CheckingOverlay()
+        }
+    }
+
+    if (xapkState.active || xapkState.done || xapkState.error != null) {
+        Dialog(onDismissRequest = { if (!xapkState.active) XapkInstaller.dismiss() }) {
+            GlassModalCard(glow = if (xapkState.error != null) Danger else CronosCyan) {
+                Text(
+                    text = xapkState.title.ifBlank { "Installing app bundle" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = xapkState.error ?: xapkState.stage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (xapkState.error != null) Danger else TextSecondary,
+                )
+                if (xapkState.active) {
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        progress = { xapkState.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = CronosCyan,
+                        trackColor = Color.White.copy(alpha = 0.08f),
+                    )
+                } else {
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        text = if (xapkState.done) "Done" else "Close",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { XapkInstaller.dismiss() },
+                    )
+                }
+            }
+        }
+    }
+
+    if (passwordDialog) {
+        CronosBottomSheet(onDismissRequest = { passwordDialog = false; viewModel.cancelPassword() }, glow = CronosBlue) {
+                Text("Archive password", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (wrongPassword) "That password did not unlock the archive. Try again." else "This archive is encrypted. The password stays on this device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (wrongPassword) Danger else TextSecondary,
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Password", color = TextSecondary) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f)) {
+                        passwordDialog = false
+                        viewModel.cancelPassword()
+                    }
+                    PrimaryButton("Unlock", Modifier.weight(1f), enabled = password.isNotEmpty()) {
+                        val attempt = password
+                        passwordDialog = false
+                        password = ""
+                        viewModel.retryPassword(attempt)
+                    }
+                }
+        }
+    }
+
+    noSpaceCheck?.let { check ->
+        CronosBottomSheet(onDismissRequest = { noSpaceCheck = null }, glow = Danger) {
+                Text("Not enough room", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "The engine proved the plan before changing anything. Cronos Manager will not start this extraction yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(14.dp))
+                PlanBar(check.plan.free, check.plan.needed, check.plan.keepFree, false)
+                Spacer(Modifier.height(14.dp))
+                SpaceRow("Free now", formatBytes(check.plan.free))
+                SpaceRow("Archive peak needed", formatBytes(check.plan.needed))
+                SpaceRow("Kept free (reserve)", formatBytes(check.plan.keepFree))
+                SpaceRow("Total free required", formatBytes(check.plan.required))
+                SpaceRow("Still needed", formatBytes((check.plan.required - check.plan.free).coerceAtLeast(0L)), true)
+                if (check.plan.inPlaceNeeds > check.plan.normalNeeds) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Keeping the archive uses more room. Shrinking in place needs less.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CronosCyan,
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                PrimaryButton("Check again", Modifier.fillMaxWidth()) {
+                    noSpaceCheck = null
+                    viewModel.recheckCurrent()
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Open plan", Modifier.weight(1f)) {
+                        noSpaceCheck = null
+                        nav.navigate(Routes.Setup) { launchSingleTop = true }
+                    }
+                    SecondaryButton("Pick another", Modifier.weight(1f)) {
+                        noSpaceCheck = null
+                        nav.navigate(Routes.browser(BrowserMode.Archive))
+                    }
+                }
+        }
+    }
+}
+
+@Composable
+private fun SpaceRow(label: String, value: String, danger: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = TextSecondary, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(10.dp))
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = if (danger) Danger else TextPrimary)
+    }
+}
+
+private fun openFilesTab(nav: NavHostController) {
+    nav.navigate(Routes.Files) {
+        popUpTo(Routes.Home) { inclusive = false }
+        launchSingleTop = true
+    }
+}
+
+private fun navigateTab(nav: NavHostController, tab: MainTab) {
+    val route = when (tab) {
+        MainTab.Home -> Routes.Home
+        MainTab.Browse -> Routes.Files
+        MainTab.Tasks -> Routes.Tasks
+        MainTab.Settings -> Routes.Settings
+    }
+    nav.navigate(route) {
+        popUpTo(Routes.Home) { inclusive = false }
+        launchSingleTop = true
+    }
+}
+
+private fun isMainTabRoute(route: String?): Boolean =
+    route == Routes.Home || route == Routes.Files || route == Routes.Tasks || route == Routes.Settings
+
+private fun mainTabIndex(route: String?): Int = when (route) {
+    Routes.Home -> 0
+    Routes.Files -> 1
+    Routes.Tasks -> 2
+    Routes.Settings -> 3
+    else -> 0
+}

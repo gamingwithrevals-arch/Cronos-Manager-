@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "com.cronoszip.app"
+    namespace = "com.cronosmanager.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.gamingwithrevals.chronosmanager"
+        applicationId = "com.cronosmanager.app"
         minSdk = 26
         targetSdk = 35
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()

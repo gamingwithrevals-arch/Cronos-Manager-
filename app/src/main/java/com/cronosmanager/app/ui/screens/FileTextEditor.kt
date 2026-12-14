@@ -1,0 +1,1081 @@
+package com.cronosmanager.app.ui.screens
+
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Redo
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.FileItem
+import com.cronosmanager.app.data.PrivilegedFileAccess
+import com.cronosmanager.app.data.SafStorage
+import com.cronosmanager.app.ui.components.CronosBottomSheet
+import com.cronosmanager.app.ui.components.GlassChip
+import com.cronosmanager.app.ui.components.PrimaryButton
+import com.cronosmanager.app.ui.components.SecondaryButton
+import com.cronosmanager.app.ui.components.StatusPill
+import com.cronosmanager.app.ui.components.bounceClick
+import com.cronosmanager.app.ui.components.cronosDockEnter
+import com.cronosmanager.app.ui.components.cronosDockExit
+import com.cronosmanager.app.ui.theme.CronosBlue
+import com.cronosmanager.app.ui.theme.CronosCyan
+import com.cronosmanager.app.ui.theme.GlassWhite
+import com.cronosmanager.app.ui.theme.Success
+import com.cronosmanager.app.ui.theme.TextPrimary
+import com.cronosmanager.app.ui.theme.TextSecondary
+import com.cronosmanager.app.ui.theme.Warning
+import com.cronosmanager.app.util.formatBytes
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.charset.Charset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val EDITOR_MAX_BYTES = 512L * 1024L
+private const val LARGE_CHUNK_BYTES = 256 * 1024
+private const val HIGHLIGHT_MAX_CHARS = 120_000
+private const val MAX_UNDO_STEPS = 40
+
+private enum class TextEncoding(val label: String, val charset: Charset, val bom: ByteArray = ByteArray(0)) {
+    Utf8("UTF-8", Charsets.UTF_8),
+    Utf8Bom("UTF-8 BOM", Charsets.UTF_8, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())),
+    Utf16Le("UTF-16 LE", Charsets.UTF_16LE, byteArrayOf(0xFF.toByte(), 0xFE.toByte())),
+    Utf16Be("UTF-16 BE", Charsets.UTF_16BE, byteArrayOf(0xFE.toByte(), 0xFF.toByte())),
+    Latin1("ISO-8859-1", Charsets.ISO_8859_1),
+}
+
+private data class TextLoadResult(
+    val text: String,
+    val totalBytes: Long,
+    val largeMode: Boolean,
+    val totalChunks: Int,
+    val encoding: TextEncoding,
+    val looksBinary: Boolean,
+)
+
+/**
+ * Inspects the first 4 KB of a local file to decide whether an extensionless or unknown
+ * game config file is actually plain text (UTF-8 or UTF-16).
+ */
+internal fun sniffFileIsText(file: File): Boolean {
+    if (!file.isFile || !file.canRead()) return false
+    val len = file.length()
+    if (len == 0L) return true
+    if (len > 32L * 1024L * 1024L) return false
+    val sampleSize = minOf(len, 4096L).toInt()
+    val buf = ByteArray(sampleSize)
+    val read = runCatching {
+        file.inputStream().use { it.read(buf) }
+    }.getOrDefault(-1)
+    if (read <= 0) return false
+    val sample = if (read == sampleSize) buf else buf.copyOf(read)
+    return sniffBytesIsText(sample)
+}
+
+internal fun sniffUriIsText(context: Context, uri: Uri, sizeHint: Long = 0L): Boolean {
+    if (sizeHint > 32L * 1024L * 1024L) return false
+    val buf = ByteArray(4096)
+    val read = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            var offset = 0
+            while (offset < buf.size) {
+                val n = input.read(buf, offset, buf.size - offset)
+                if (n <= 0) break
+                offset += n
+            }
+            offset
+        } ?: -1
+    }.getOrDefault(-1)
+    if (read < 0) return false
+    if (read == 0) return true
+    return sniffBytesIsText(if (read == buf.size) buf else buf.copyOf(read))
+}
+
+internal fun sniffBytesIsText(sample: ByteArray): Boolean {
+    if (sample.isEmpty()) return true
+    if (sample.size >= 4) {
+        val b0 = sample[0].toInt() and 0xFF
+        val b1 = sample[1].toInt() and 0xFF
+        val b2 = sample[2].toInt() and 0xFF
+        val b3 = sample[3].toInt() and 0xFF
+        if ((b0 == 0x50 && b1 == 0x4B) ||
+            (b0 == 0x7F && b1 == 0x45 && b2 == 0x4C && b3 == 0x46) ||
+            (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) ||
+            (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF) ||
+            (b0 == 0x25 && b1 == 0x50 && b2 == 0x44 && b3 == 0x46) ||
+            (b0 == 0x52 && b1 == 0x61 && b2 == 0x72 && b3 == 0x21) ||
+            (b0 == 0x37 && b1 == 0x7A && b2 == 0xBC && b3 == 0xAF) ||
+            (b0 == 0x1F && b1 == 0x8B) ||
+            (b0 == 0x64 && b1 == 0x65 && b2 == 0x78 && b3 == 0x0A)
+        ) {
+            return false
+        }
+    }
+
+    if (sample.size >= 2 &&
+        ((sample[0] == 0xFF.toByte() && sample[1] == 0xFE.toByte()) ||
+            (sample[0] == 0xFE.toByte() && sample[1] == 0xFF.toByte()))
+    ) {
+        return true
+    }
+
+    if (sample.size >= 8) {
+        var oddZero = 0
+        var evenText = 0
+        var pairs = 0
+        var idx = 0
+        while (idx + 1 < minOf(sample.size, 256)) {
+            val lo = sample[idx].toInt() and 0xFF
+            val hi = sample[idx + 1].toInt() and 0xFF
+            if (hi == 0) oddZero++
+            if (lo == 9 || lo == 10 || lo == 13 || lo in 32..126) evenText++
+            pairs++
+            idx += 2
+        }
+        if (pairs > 0 && oddZero * 100 / pairs >= 80 && evenText * 100 / pairs >= 80) {
+            return true
+        }
+    }
+
+    return !looksBinaryBytes(sample)
+}
+
+private fun looksBinaryBytes(bytes: ByteArray): Boolean {
+    if (bytes.isEmpty()) return false
+    val checkLen = minOf(bytes.size, 4096)
+    var controlCount = 0
+    for (i in 0 until checkLen) {
+        val b = bytes[i].toInt() and 0xFF
+        if (b == 0) return true
+        if (b < 0x09 || (b in 0x0E..0x1F && b != 0x1B)) {
+            controlCount++
+        }
+    }
+    return controlCount * 100 / checkLen > 12
+}
+
+private fun detectEncoding(bytes: ByteArray): TextEncoding {
+    if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+        return TextEncoding.Utf8Bom
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+        return TextEncoding.Utf16Le
+    }
+    if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+        return TextEncoding.Utf16Be
+    }
+    if (bytes.size >= 8) {
+        val sample = minOf(bytes.size, 256)
+        var oddZero = 0
+        var evenPrintable = 0
+        var pairs = 0
+        var i = 0
+        while (i + 1 < sample) {
+            val lo = bytes[i].toInt() and 0xFF
+            val hi = bytes[i + 1].toInt() and 0xFF
+            if (hi == 0) oddZero++
+            if (lo == 9 || lo == 10 || lo == 13 || lo in 32..126) evenPrintable++
+            pairs++
+            i += 2
+        }
+        if (pairs > 0 && oddZero * 100 / pairs >= 80 && evenPrintable * 100 / pairs >= 80) {
+            return TextEncoding.Utf16Le
+        }
+    }
+    return TextEncoding.Utf8
+}
+
+private fun decodeWithEncoding(bytes: ByteArray, encoding: TextEncoding): String {
+    val start = when {
+        encoding == TextEncoding.Utf8Bom && bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() -> 3
+        encoding == TextEncoding.Utf16Le && bytes.size >= 2 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() -> 2
+        encoding == TextEncoding.Utf16Be && bytes.size >= 2 &&
+            bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() -> 2
+        else -> 0
+    }
+    return String(bytes, start, (bytes.size - start).coerceAtLeast(0), encoding.charset)
+}
+
+private fun fileSizeOf(context: Context, item: FileItem): Long {
+    if (!SafStorage.isSaf(item.path)) {
+        val f = File(item.path)
+        return if (f.isFile && f.canRead()) f.length() else item.size
+    }
+    if (item.size > 0L) return item.size
+    return runCatching {
+        context.contentResolver.openAssetFileDescriptor(Uri.parse(item.path), "r")?.use { it.length } ?: 0L
+    }.getOrDefault(0L)
+}
+
+private fun readTextSlice(
+    context: Context,
+    item: FileItem,
+    chunkIndex: Int,
+    forcedEncoding: TextEncoding?,
+): Result<TextLoadResult> = runCatching {
+    val totalSize = fileSizeOf(context, item)
+    val isLarge = totalSize > EDITOR_MAX_BYTES
+    val totalChunks = if (isLarge) {
+        ((totalSize + LARGE_CHUNK_BYTES - 1L) / LARGE_CHUNK_BYTES).toInt().coerceAtLeast(1)
+    } else {
+        1
+    }
+    val safeIndex = chunkIndex.coerceIn(0, totalChunks - 1)
+    val offset = safeIndex.toLong() * LARGE_CHUNK_BYTES.toLong()
+
+    val bytes: ByteArray = if (!SafStorage.isSaf(item.path)) {
+        val file = File(item.path)
+        if (PrivilegedFileAccess.supports(item.path) && !file.canRead()) {
+            if (!isLarge) {
+                PrivilegedFileAccess.read(item.path).getOrThrow()
+            } else {
+                val length = (totalSize - offset).coerceAtLeast(0L).coerceAtMost(LARGE_CHUNK_BYTES.toLong()).toInt()
+                PrivilegedFileAccess.readRange(item.path, offset, length).getOrThrow()
+            }
+        } else {
+            if (!isLarge) {
+                file.readBytes()
+            } else {
+                RandomAccessFile(file, "r").use { raf ->
+                    val remaining = (raf.length() - offset).coerceAtLeast(0L)
+                    val toRead = remaining.coerceAtMost(LARGE_CHUNK_BYTES.toLong()).toInt()
+                    val buf = ByteArray(toRead)
+                    raf.seek(offset)
+                    raf.readFully(buf)
+                    buf
+                }
+            }
+        }
+    } else {
+        val uri = Uri.parse(item.path)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            if (!isLarge) {
+                input.readBytes()
+            } else {
+                var skipped = 0L
+                while (skipped < offset) {
+                    val s = input.skip(offset - skipped)
+                    if (s <= 0L) {
+                        if (input.read() == -1) break
+                        skipped += 1L
+                    } else {
+                        skipped += s
+                    }
+                }
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var totalRead = 0
+                while (totalRead < LARGE_CHUNK_BYTES) {
+                    val n = input.read(buf, 0, minOf(buf.size, LARGE_CHUNK_BYTES - totalRead))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    totalRead += n
+                }
+                out.toByteArray()
+            }
+        } ?: throw IllegalStateException("Could not open this file.")
+    }
+
+    val encoding = forcedEncoding ?: detectEncoding(bytes)
+    val binary = encoding != TextEncoding.Utf16Le && encoding != TextEncoding.Utf16Be && looksBinaryBytes(bytes)
+    val decoded = decodeWithEncoding(bytes, encoding)
+    val actualTotal = if (!isLarge && totalSize <= 0L) bytes.size.toLong() else totalSize
+    TextLoadResult(
+        text = decoded,
+        totalBytes = actualTotal,
+        largeMode = isLarge,
+        totalChunks = totalChunks,
+        encoding = encoding,
+        looksBinary = binary,
+    )
+}
+
+private fun writeEditableText(
+    context: Context,
+    item: FileItem,
+    content: String,
+    encoding: TextEncoding,
+): Result<Unit> = runCatching {
+    val body = content.toByteArray(encoding.charset)
+    val bytes = if (encoding.bom.isNotEmpty()) encoding.bom + body else body
+    if (SafStorage.isSaf(item.path)) {
+        val uri = Uri.parse(item.path)
+        val resolver = context.contentResolver
+        val output = runCatching { resolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: runCatching { resolver.openOutputStream(uri, "rwt") }.getOrNull()
+            ?: runCatching { resolver.openOutputStream(uri, "w") }.getOrNull()
+            ?: throw IllegalStateException("This storage does not allow writing to this file.")
+        output.use {
+            it.write(bytes)
+            it.flush()
+        }
+    } else if (PrivilegedFileAccess.supports(item.path) && !File(item.path).canWrite()) {
+        PrivilegedFileAccess.write(item.path, bytes).getOrThrow()
+    } else {
+        File(item.path).writeBytes(bytes)
+    }
+}
+
+private class ConfigSyntaxTransformation(
+    private val fileName: String,
+    private val findQuery: String,
+    private val useRegex: Boolean,
+    private val activeMatchRange: IntRange?,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val raw = text.text
+        if (raw.length > HIGHLIGHT_MAX_CHARS) {
+            return TransformedText(text, OffsetMapping.Identity)
+        }
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val highlighted = buildAnnotatedString {
+            append(raw)
+
+            val commentStyle = SpanStyle(color = Color(0xFF6B7B93))
+            val sectionStyle = SpanStyle(color = Color(0xFF35D6FF), fontWeight = FontWeight.Bold)
+            val keyStyle = SpanStyle(color = Color(0xFF93C5FD))
+            val stringStyle = SpanStyle(color = Color(0xFF86EFAC))
+            val numberStyle = SpanStyle(color = Color(0xFFFBBF24))
+            val tagStyle = SpanStyle(color = Color(0xFFC084FC))
+
+            when (ext) {
+                "json" -> {
+                    Regex("\"([^\"\\\\]|\\\\.)*\"\\s*:").findAll(raw).forEach { m ->
+                        addStyle(keyStyle, m.range.first, m.range.last)
+                    }
+                    Regex(":\\s*\"([^\"\\\\]|\\\\.)*\"").findAll(raw).forEach { m ->
+                        val q = raw.indexOf('"', m.range.first)
+                        if (q >= 0) addStyle(stringStyle, q, m.range.last + 1)
+                    }
+                    Regex("""\b(true|false|null)\b""").findAll(raw).forEach { m ->
+                        addStyle(tagStyle, m.range.first, m.range.last + 1)
+                    }
+                    Regex("""(?<=[:\[,\s])-?\d+(\.\d+)?([eE][+-]?\d+)?""").findAll(raw).forEach { m ->
+                        addStyle(numberStyle, m.range.first, m.range.last + 1)
+                    }
+                }
+                "xml", "html", "htm", "svg", "plist" -> {
+                    Regex("""<!--[\s\S]*?-->""").findAll(raw).forEach { m ->
+                        addStyle(commentStyle, m.range.first, m.range.last + 1)
+                    }
+                    Regex("""</?[A-Za-z0-9_:\-]+""").findAll(raw).forEach { m ->
+                        addStyle(tagStyle, m.range.first, m.range.last + 1)
+                    }
+                    Regex("\"[^\"]*\"").findAll(raw).forEach { m ->
+                        addStyle(stringStyle, m.range.first, m.range.last + 1)
+                    }
+                }
+                else -> {
+                    var lineStart = 0
+                    while (lineStart < raw.length) {
+                        val nl = raw.indexOf('\n', lineStart)
+                        val lineEnd = if (nl < 0) raw.length else nl
+                        val line = raw.substring(lineStart, lineEnd)
+                        val trimmed = line.trimStart()
+                        when {
+                            trimmed.startsWith("#") || trimmed.startsWith(";") || trimmed.startsWith("//") -> {
+                                addStyle(commentStyle, lineStart, lineEnd)
+                            }
+                            trimmed.startsWith("[") && trimmed.trimEnd().endsWith("]") -> {
+                                addStyle(sectionStyle, lineStart, lineEnd)
+                            }
+                            else -> {
+                                val eq = line.indexOf('=')
+                                if (eq > 0) {
+                                    addStyle(keyStyle, lineStart, lineStart + eq)
+                                    val valPart = line.substring(eq + 1).trim()
+                                    if (valPart.equals("true", true) || valPart.equals("false", true)) {
+                                        addStyle(tagStyle, lineStart + eq + 1, lineEnd)
+                                    } else if (valPart.toDoubleOrNull() != null) {
+                                        addStyle(numberStyle, lineStart + eq + 1, lineEnd)
+                                    } else if (valPart.startsWith("\"") || valPart.startsWith("'")) {
+                                        addStyle(stringStyle, lineStart + eq + 1, lineEnd)
+                                    }
+                                }
+                            }
+                        }
+                        if (nl < 0) break
+                        lineStart = nl + 1
+                    }
+                }
+            }
+
+            if (findQuery.isNotEmpty()) {
+                val matchBg = SpanStyle(background = Color(0x55FBBF24), color = Color.White)
+                val activeBg = SpanStyle(background = Color(0xCC35D6FF), color = Color(0xFF070B12), fontWeight = FontWeight.Bold)
+                findAllRanges(raw, findQuery, useRegex).take(400).forEach { r ->
+                    val style = if (activeMatchRange == r) activeBg else matchBg
+                    addStyle(style, r.first, (r.last + 1).coerceAtMost(raw.length))
+                }
+            }
+        }
+        return TransformedText(highlighted, OffsetMapping.Identity)
+    }
+}
+
+private fun findAllRanges(text: String, query: String, useRegex: Boolean): List<IntRange> {
+    if (query.isEmpty()) return emptyList()
+    return if (useRegex) {
+        runCatching {
+            Regex(query, RegexOption.IGNORE_CASE).findAll(text).map { it.range }.filter { !it.isEmpty() }.toList()
+        }.getOrDefault(emptyList())
+    } else {
+        val out = ArrayList<IntRange>()
+        var start = 0
+        while (start <= text.length - query.length) {
+            val found = text.indexOf(query, start, ignoreCase = true)
+            if (found < 0) break
+            out.add(found until (found + query.length))
+            start = found + query.length.coerceAtLeast(1)
+        }
+        out
+    }
+}
+
+@Composable
+fun FileTextEditor(
+    item: FileItem,
+    onSaved: () -> Unit,
+    onError: (String) -> Unit,
+    onCompare: ((FileItem) -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var originalText by remember(item.path) { mutableStateOf("") }
+    var editorValue by remember(item.path) { mutableStateOf(TextFieldValue("")) }
+    var loading by remember(item.path) { mutableStateOf(true) }
+    var saving by remember(item.path) { mutableStateOf(false) }
+    var loadError by remember(item.path) { mutableStateOf<String?>(null) }
+    var largeMode by remember(item.path) { mutableStateOf(false) }
+    var looksBinary by remember(item.path) { mutableStateOf(false) }
+    var totalBytes by remember(item.path) { mutableLongStateOf(0L) }
+    var chunkIndex by remember(item.path) { mutableIntStateOf(0) }
+    var totalChunks by remember(item.path) { mutableIntStateOf(1) }
+    var encoding by remember(item.path) { mutableStateOf(TextEncoding.Utf8) }
+    var forcedEncoding by remember(item.path) { mutableStateOf<TextEncoding?>(null) }
+
+    var wordWrap by remember { mutableStateOf(false) }
+    var showLineNumbers by remember { mutableStateOf(true) }
+    var fontSizeSp by remember { mutableFloatStateOf(13f) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var useRegex by remember { mutableStateOf(false) }
+    var matchIndex by remember { mutableIntStateOf(0) }
+    var showGotoSheet by remember { mutableStateOf(false) }
+    var gotoLineInput by remember { mutableStateOf("") }
+    var showEncodingSheet by remember { mutableStateOf(false) }
+    var showUnsavedSheet by remember { mutableStateOf(false) }
+
+    val undoStack = remember(item.path) { mutableStateListOf<String>() }
+    val redoStack = remember(item.path) { mutableStateListOf<String>() }
+
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
+
+    val isDirty = !largeMode && editorValue.text != originalText
+    val lineCount = remember(editorValue.text) {
+        if (editorValue.text.isEmpty()) 1 else editorValue.text.count { it == '\n' } + 1
+    }
+    val matches = remember(editorValue.text, findQuery, useRegex) {
+        findAllRanges(editorValue.text, findQuery, useRegex)
+    }
+    val safeMatchIdx = if (matches.isEmpty()) 0 else matchIndex.coerceIn(0, matches.lastIndex)
+    val activeMatch = matches.getOrNull(safeMatchIdx)
+
+    fun pushTextEdit(next: TextFieldValue) {
+        if (next.text != editorValue.text) {
+            if (undoStack.size >= MAX_UNDO_STEPS) undoStack.removeAt(0)
+            undoStack.add(editorValue.text)
+            redoStack.clear()
+        }
+        editorValue = next
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        redoStack.add(editorValue.text)
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        editorValue = TextFieldValue(prev, TextRange(prev.length))
+    }
+
+    fun performRedo() {
+        if (redoStack.isEmpty()) return
+        undoStack.add(editorValue.text)
+        val next = redoStack.removeAt(redoStack.lastIndex)
+        editorValue = TextFieldValue(next, TextRange(next.length))
+    }
+
+    fun requestClose() {
+        if (saving) return
+        if (isDirty) showUnsavedSheet = true else onDismiss()
+    }
+
+    fun saveNow(closeAfter: Boolean = false) {
+        if (loading || saving || loadError != null || largeMode) return
+        saving = true
+        val updated = editorValue.text
+        val enc = encoding
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                writeEditableText(context, item, updated, enc)
+            }
+            saving = false
+            result
+                .onSuccess {
+                    originalText = updated
+                    onSaved()
+                    if (closeAfter) onDismiss()
+                }
+                .onFailure { onError(it.message ?: "Could not save changes.") }
+        }
+    }
+
+    fun jumpToLine(lineNumber: Int) {
+        val target = lineNumber.coerceIn(1, lineCount)
+        val text = editorValue.text
+        var offset = 0
+        var cur = 1
+        while (cur < target && offset < text.length) {
+            val nl = text.indexOf('\n', offset)
+            if (nl < 0) break
+            offset = nl + 1
+            cur++
+        }
+        editorValue = editorValue.copy(selection = TextRange(offset))
+        val approxFraction = (target - 1).toFloat() / lineCount.coerceAtLeast(1).toFloat()
+        scope.launch {
+            vScroll.animateScrollTo((vScroll.maxValue * approxFraction).toInt())
+        }
+    }
+
+    fun jumpToMatch(delta: Int) {
+        if (matches.isEmpty()) return
+        val nextIdx = (safeMatchIdx + delta + matches.size) % matches.size
+        matchIndex = nextIdx
+        val range = matches[nextIdx]
+        editorValue = editorValue.copy(selection = TextRange(range.first, range.last + 1))
+        val lineOfMatch = editorValue.text.substring(0, range.first).count { it == '\n' } + 1
+        val approxFraction = (lineOfMatch - 1).toFloat() / lineCount.coerceAtLeast(1).toFloat()
+        scope.launch {
+            vScroll.animateScrollTo((vScroll.maxValue * approxFraction).toInt())
+        }
+    }
+
+    BackHandler(enabled = true) { requestClose() }
+
+    LaunchedEffect(item.path, chunkIndex, forcedEncoding) {
+        loading = true
+        loadError = null
+        val result = withContext(Dispatchers.IO) { readTextSlice(context, item, chunkIndex, forcedEncoding) }
+        result
+            .onSuccess { res ->
+                originalText = res.text
+                editorValue = TextFieldValue(res.text)
+                totalBytes = res.totalBytes
+                largeMode = res.largeMode
+                totalChunks = res.totalChunks
+                encoding = res.encoding
+                looksBinary = res.looksBinary
+                undoStack.clear()
+                redoStack.clear()
+                vScroll.scrollTo(0)
+            }
+            .onFailure { loadError = it.message ?: "Could not read this file as text." }
+        loading = false
+    }
+
+    val syntaxVisual = remember(item.name, findQuery, useRegex, activeMatch) {
+        ConfigSyntaxTransformation(
+            fileName = item.name,
+            findQuery = findQuery,
+            useRegex = useRegex,
+            activeMatchRange = activeMatch,
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF070B12))
+            .pointerInput(Unit) { detectTapGestures(onTap = { }) }
+            .safeDrawingPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = buildString {
+                        append(if (largeMode) "LARGE VIEWER" else "TEXT EDITOR")
+                        append(" · ${formatBytes(totalBytes)} · ${encoding.label}")
+                        if (isDirty) append(" · Modified")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isDirty) Warning else CronosCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (largeMode && totalChunks > 1) {
+                StatusPill(text = "${chunkIndex + 1}/$totalChunks", color = CronosCyan)
+                Spacer(Modifier.width(4.dp))
+            }
+            if (!largeMode) {
+                EditorIconBtn(
+                    icon = Icons.Rounded.Undo,
+                    desc = "Undo",
+                    enabled = undoStack.isNotEmpty(),
+                    onClick = { performUndo() },
+                )
+                Spacer(Modifier.width(4.dp))
+                EditorIconBtn(
+                    icon = Icons.Rounded.Redo,
+                    desc = "Redo",
+                    enabled = redoStack.isNotEmpty(),
+                    onClick = { performRedo() },
+                )
+                Spacer(Modifier.width(4.dp))
+                EditorIconBtn(
+                    icon = Icons.Rounded.Save,
+                    desc = "Save",
+                    tint = if (isDirty) Success else TextSecondary,
+                    enabled = !loading && !saving && loadError == null,
+                    onClick = { saveNow(closeAfter = false) },
+                )
+            }
+            IconButton(onClick = { requestClose() }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextPrimary, modifier = Modifier.size(20.dp))
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item { GlassChip(text = "Find", selected = showFindBar) { showFindBar = !showFindBar } }
+            item {
+                GlassChip(text = "Line $lineCount") {
+                    gotoLineInput = ""
+                    showGotoSheet = true
+                }
+            }
+            item {
+                GlassChip(text = if (wordWrap) "Wrap: On" else "Wrap: Off", selected = wordWrap) {
+                    wordWrap = !wordWrap
+                }
+            }
+            item {
+                GlassChip(text = if (showLineNumbers) "Lines: On" else "Lines: Off", selected = showLineNumbers) {
+                    showLineNumbers = !showLineNumbers
+                }
+            }
+            item { GlassChip(text = encoding.label) { showEncodingSheet = true } }
+            item { GlassChip(text = "A-") { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(10f) } }
+            item { GlassChip(text = "A+") { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(22f) } }
+            if (onCompare != null) {
+                item { GlassChip(text = "Diff", selected = false) { onCompare(item) } }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showFindBar,
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .liquidGlass(16.dp)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = findQuery,
+                        onValueChange = { findQuery = it; matchIndex = 0 },
+                        placeholder = { Text("Find text…", color = TextSecondary, fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassChip(text = ".*", selected = useRegex) { useRegex = !useRegex; matchIndex = 0 }
+                    EditorIconBtn(Icons.Rounded.KeyboardArrowUp, "Previous", enabled = matches.isNotEmpty()) { jumpToMatch(-1) }
+                    EditorIconBtn(Icons.Rounded.KeyboardArrowDown, "Next", enabled = matches.isNotEmpty()) { jumpToMatch(1) }
+                }
+                if (!largeMode) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = replaceQuery,
+                            onValueChange = { replaceQuery = it },
+                            placeholder = { Text("Replace with…", color = TextSecondary, fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassChip(text = "Replace", selected = activeMatch != null) {
+                            val r = activeMatch ?: return@GlassChip
+                            val replaced = editorValue.text.replaceRange(r.first, r.last + 1, replaceQuery)
+                            pushTextEdit(TextFieldValue(replaced, TextRange(r.first + replaceQuery.length)))
+                        }
+                        GlassChip(text = "All", selected = matches.isNotEmpty()) {
+                            if (findQuery.isEmpty() || matches.isEmpty()) return@GlassChip
+                            val replaced = if (useRegex) {
+                                runCatching {
+                                    Regex(findQuery, RegexOption.IGNORE_CASE).replace(editorValue.text, replaceQuery)
+                                }.getOrDefault(editorValue.text)
+                            } else {
+                                editorValue.text.replace(findQuery, replaceQuery, ignoreCase = true)
+                            }
+                            pushTextEdit(TextFieldValue(replaced))
+                        }
+                    }
+                }
+                Text(
+                    text = if (findQuery.isEmpty()) "Type to search" else if (matches.isEmpty()) "0 matches" else "${safeMatchIdx + 1} of ${matches.size} matches",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (matches.isNotEmpty()) CronosCyan else TextSecondary,
+                )
+            }
+        }
+
+        if (looksBinary) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Warning.copy(alpha = 0.12f))
+                    .border(0.8.dp, Warning.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Warning, contentDescription = null, tint = Warning, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Binary bytes detected. Viewing safely — saving binary files as text may corrupt them.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Warning,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .liquidGlass(18.dp)
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+        ) {
+            when {
+                loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                }
+                loadError != null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = loadError.orEmpty(),
+                        color = TextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                largeMode -> SelectionContainer {
+                    val textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = (fontSizeSp * 1.45f).sp,
+                    )
+                    val baseMod = Modifier.fillMaxSize().verticalScroll(vScroll)
+                    Text(
+                        text = editorValue.text,
+                        modifier = if (wordWrap) baseMod else baseMod.horizontalScroll(hScroll),
+                        softWrap = wordWrap,
+                        style = textStyle,
+                    )
+                }
+                else -> {
+                    val codeStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = fontSizeSp.sp,
+                        lineHeight = (fontSizeSp * 1.48f).sp,
+                    )
+                    val gutterText = remember(lineCount, showLineNumbers) {
+                        if (!showLineNumbers) ""
+                        else (1..lineCount).joinToString("\n")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(vScroll),
+                    ) {
+                        if (showLineNumbers) {
+                            Text(
+                                text = gutterText,
+                                style = codeStyle.copy(
+                                    color = TextSecondary.copy(alpha = 0.50f),
+                                    textAlign = TextAlign.End,
+                                ),
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .background(Color.White.copy(alpha = 0.08f)),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        val fieldMod = Modifier.weight(1f).let { m ->
+                            if (wordWrap) m else m.horizontalScroll(hScroll)
+                        }
+                        BasicTextField(
+                            value = editorValue,
+                            onValueChange = { pushTextEdit(it) },
+                            modifier = fieldMod,
+                            textStyle = codeStyle,
+                            cursorBrush = SolidColor(CronosCyan),
+                            visualTransformation = syntaxVisual,
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        if (largeMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (totalChunks > 1) {
+                    SecondaryButton(
+                        text = "Prev 256 KB",
+                        modifier = Modifier.weight(1f),
+                        enabled = !loading && chunkIndex > 0,
+                        onClick = { chunkIndex = (chunkIndex - 1).coerceAtLeast(0) },
+                    )
+                    SecondaryButton(
+                        text = "Next 256 KB",
+                        modifier = Modifier.weight(1f),
+                        enabled = !loading && chunkIndex < totalChunks - 1,
+                        onClick = { chunkIndex = (chunkIndex + 1).coerceAtMost(totalChunks - 1) },
+                    )
+                }
+                PrimaryButton(
+                    text = "Close",
+                    modifier = Modifier.weight(0.9f),
+                    onClick = onDismiss,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SecondaryButton(
+                    text = "Close",
+                    modifier = Modifier.weight(1f),
+                    onClick = { requestClose() },
+                )
+                PrimaryButton(
+                    text = if (saving) "Saving…" else if (isDirty) "Save changes" else "Saved",
+                    modifier = Modifier.weight(1.2f),
+                    enabled = !loading && !saving && loadError == null && isDirty,
+                    onClick = { saveNow(closeAfter = true) },
+                )
+            }
+        }
+    }
+
+    if (showGotoSheet) {
+        CronosBottomSheet(onDismissRequest = { showGotoSheet = false }, glow = CronosCyan) {
+            Text("Go to line", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text("Enter a line number between 1 and $lineCount.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = gotoLineInput,
+                onValueChange = { v -> gotoLineInput = v.filter { it.isDigit() } },
+                placeholder = { Text("Line number", color = TextSecondary) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { showGotoSheet = false }
+                PrimaryButton("Jump", Modifier.weight(1f), enabled = gotoLineInput.isNotEmpty()) {
+                    gotoLineInput.toIntOrNull()?.let { jumpToLine(it) }
+                    showGotoSheet = false
+                }
+            }
+        }
+    }
+
+    if (showEncodingSheet) {
+        CronosBottomSheet(onDismissRequest = { showEncodingSheet = false }, glow = CronosCyan) {
+            Text("Text encoding", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text("Re-open file with a different charset (useful for Windows UTF-16LE game configs).", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(10.dp))
+            TextEncoding.entries.forEach { enc ->
+                val active = enc == encoding
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (active) CronosBlue.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
+                        .bounceClick(pressedScale = 0.97f) {
+                            forcedEncoding = enc
+                            showEncodingSheet = false
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = enc.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (active) TextPrimary else TextSecondary,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (active) Text("Active", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showUnsavedSheet) {
+        CronosBottomSheet(onDismissRequest = { showUnsavedSheet = false }, glow = Warning) {
+            Text("Unsaved changes", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("Save your edits to ${item.name} before closing?", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Discard", Modifier.weight(1f)) {
+                    showUnsavedSheet = false
+                    onDismiss()
+                }
+                PrimaryButton("Save & Close", Modifier.weight(1.2f)) {
+                    showUnsavedSheet = false
+                    saveNow(closeAfter = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorIconBtn(
+    icon: ImageVector,
+    desc: String,
+    tint: Color = TextPrimary,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (enabled) GlassWhite.copy(alpha = 0.07f) else Color.Transparent)
+            .bounceClick(enabled = enabled, pressedScale = 0.90f, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = desc,
+            tint = if (enabled) tint else TextSecondary.copy(alpha = 0.35f),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}

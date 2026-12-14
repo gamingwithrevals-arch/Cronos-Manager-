@@ -1,16 +1,16 @@
-# CronosZip {{VERSION_NAME}} — everything new since 1.0.0
+# Cronos Manager {{VERSION_NAME}} — everything new since 1.0.0
 
-CronosZip is still the same idea: **extract huge archives in place, and let the archive shrink as the files come out**, so you never need room for the archive and the extracted files at the same time. This release keeps that engine and adds the parts that make it usable as a daily Android app: a real file manager, Android document-provider support, and an updater that installs over the old version instead of making you hunt for the APK every time.
+Cronos Manager is still the same idea: **extract huge archives in place, and let the archive shrink as the files come out**, so you never need room for the archive and the extracted files at the same time. This release keeps that engine and adds the parts that make it usable as a daily Android app: a real file manager, Android document-provider support, and an updater that installs over the old version instead of making you hunt for the APK every time.
 
 ---
 
 ## ⚠️ One-time reinstall if you are on 1.0.0
 
-If you installed **CronosZip 1.0.0**, you must **uninstall it once** before installing this build.
+If you installed **Cronos Manager 1.0.0**, you must **uninstall it once** before installing this build.
 
 1.0.0 was a debug APK signed by a throwaway CI key. That key no longer exists, so Android sees this release as a different app and refuses to update it in place. Uninstalling removes the old app and its settings/history, but **your extracted files are not touched** — they live in the folders you chose.
 
-After this one-time reinstall, every later CronosZip update installs directly over the previous one. You will not have to uninstall again.
+After this one-time reinstall, every later Cronos Manager update installs directly over the previous one. You will not have to uninstall again.
 
 If you are already on **1.2.x**, install this over the top normally.
 
@@ -33,7 +33,7 @@ If you are already on **1.2.x**, install this over the top normally.
 | Android requirement | Android 8.0 Oreo or newer (API 26+) |
 | Target SDK | 35 (Android 15) |
 | ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` |
-| Build type | Release (`assembleRelease`), signed with the CronosZip release keystore |
+| Build type | Release (`assembleRelease`), signed with the Cronos Manager release keystore |
 
 The APK, its `.sha256` file, and `version.txt` are attached to this release.
 
@@ -96,7 +96,7 @@ The APK, its `.sha256` file, and `version.txt` are attached to this release.
 
 ## 3. Android document-picker (SAF) support — the big one
 
-This is the part that was missing from earlier builds. CronosZip no longer pretends every location is a normal `File` path. It now speaks Android's Storage Access Framework directly.
+This is the part that was missing from earlier builds. Cronos Manager no longer pretends every location is a normal `File` path. It now speaks Android's Storage Access Framework directly.
 
 ### Adding storage
 
@@ -105,7 +105,7 @@ The **Add app storage** dialog now:
 - Lists installed apps that expose storage through Android's document picker (DocumentsProviders), with their labels and package names.
 - Opens the **real system folder picker** (`ACTION_OPEN_DOCUMENT_TREE`) seeded at that provider's root, so you only confirm the folder once.
 - Takes a **persistable URI permission**, so the folder keeps working after a reboot or app restart.
-- Also offers **Choose a folder…** for any provider and **Add CronosZip app storage** for the app's own private folder.
+- Also offers **Choose a folder…** for any provider and **Add Cronos Manager app storage** for the app's own private folder.
 - Shows every pinned location with a remove button.
 
 ### Browsing document-only locations
@@ -155,7 +155,7 @@ On Android 11+, many folders — especially another app's storage, SD-card docum
 
 ### From 1.0.0
 
-1. Uninstall CronosZip 1.0.0 once.
+1. Uninstall Cronos Manager 1.0.0 once.
 2. Install `{{ASSET}}`.
 3. Your extracted files are untouched. App settings and history start fresh.
 4. Future updates install in place.
@@ -178,7 +178,7 @@ Install `{{ASSET}}` over the top. The updater can also do it for you.
    {{APK_SHA256}}
    ```
 3. Open the APK and allow installs from your browser or file manager if Android asks.
-4. Launch CronosZip.
+4. Launch Cronos Manager.
 5. Grant **All files access** if you want to read or write archives on shared storage.
 6. For provider-only folders, open **Files → Add app storage**, pick the storage app or **Choose a folder…**, and confirm the folder once.
 
@@ -186,7 +186,7 @@ Install `{{ASSET}}` over the top. The updater can also do it for you.
 
 ## Known limitations
 
-- **Document providers do not all behave the same.** Some providers do not support creating, renaming, deleting, or copying items. CronosZip reports the provider's error instead of pretending the operation succeeded.
+- **Document providers do not all behave the same.** Some providers do not support creating, renaming, deleting, or copying items. Cronos Manager reports the provider's error instead of pretending the operation succeeded.
 - **Copying folders between document providers is not supported yet.** Copying individual files works. Copying a folder from local storage into a document provider is also not supported yet.
 - **Archives from providers without a filesystem path are copied to the app cache first.** This is required because the native extraction engine works on real paths. Very large archives may need significant free space for that copy.
 - Solid RAR archives still must be kept during extraction (the 1.0.0 engine limitation is unchanged).
@@ -197,4 +197,4 @@ Install `{{ASSET}}` over the top. The updater can also do it for you.
 
 ## Thanks
 
-CronosZip is a port of [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion). The in-place extraction engine, safety model, and format support come from that project. The Android app, file manager, document-provider layer, and updater are built on top of it.
+Cronos Manager is a port of [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion). The in-place extraction engine, safety model, and format support come from that project. The Android app, file manager, document-provider layer, and updater are built on top of it.

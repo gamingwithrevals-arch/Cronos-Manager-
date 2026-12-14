@@ -1,8 +1,8 @@
-# CronosZip {{TAG}} — the first Android release
+# Cronos Manager {{TAG}} — the first Android release
 
 **Extract huge archives in place. The archive shrinks as your files hatch, so you only need room for the files you are unpacking — not for the files *and* the archive at the same time.**
 
-CronosZip is a free, open-source Android archive extractor and a port of [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion). This is the first public Android build: a native Rust extraction engine packed into a Jetpack Compose app, with support for ZIP, 7z, RAR, tar, `.tar.gz` and split archives.
+Cronos Manager is a free, open-source Android archive extractor and a port of [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion). This is the first public Android build: a native Rust extraction engine packed into a Jetpack Compose app, with support for ZIP, 7z, RAR, tar, `.tar.gz` and split archives.
 
 This release is intentionally a **debug APK**. It is not Play Store-signed and it does not auto-update. See [Installation](#installation) and [Known limitations](#known-limitations) before installing.
 
@@ -30,11 +30,11 @@ The APK is attached directly to this release. A matching `.sha256` file is attac
 
 ---
 
-## The problem CronosZip solves
+## The problem Cronos Manager solves
 
 A 180 GB archive that unpacks to 200 GB normally needs **380 GB** of storage: 180 GB for the archive plus 200 GB for the extracted files, all alive at the same time. On a phone or tablet that is already almost full, that is often impossible even though the unpacked files themselves would fit.
 
-CronosZip extracts the archive from the end and cuts away each finished part as it goes. The space released by the archive is immediately available for the next files. For the same 180 GB → 200 GB example, CronosZip needs a little over **200 GB**, not 380 GB.
+Cronos Manager extracts the archive from the end and cuts away each finished part as it goes. The space released by the archive is immediately available for the next files. For the same 180 GB → 200 GB example, Cronos Manager needs a little over **200 GB**, not 380 GB.
 
 This is not a cache trick, a cloud service, or a promise to clean up afterwards. The archive file itself is truncated as entries are completed, on your own storage, under your own control.
 
@@ -71,7 +71,7 @@ This is not a cache trick, a cloud service, or a promise to clean up afterwards.
 - If you decide to give up on an unfinished extraction, **Restore archive** rebuilds a normal archive containing exactly the entries that were not yet extracted.
 - The rebuilt archive opens in 7-Zip, WinRAR, `unzip`, `tar`, and other standard tools.
 - Files that already finished extracting stay in the output folder.
-- Restore gives you an exit path instead of leaving a partially consumed archive that only CronosZip understands.
+- Restore gives you an exit path instead of leaving a partially consumed archive that only Cronos Manager understands.
 
 ### Archive inspection before extraction
 
@@ -94,7 +94,7 @@ This is not a cache trick, a cloud service, or a promise to clean up afterwards.
 - Opens ZIP and 7z split sets such as `.001`, `.002`, `.003`, and so on.
 - Opens multi-volume RAR sets.
 - Deletes each volume only after everything that reaches into it has been extracted.
-- Lets you start from any part of a split set; CronosZip finds the complete set.
+- Lets you start from any part of a split set; Cronos Manager finds the complete set.
 
 ### Android-first interface
 
@@ -212,7 +212,7 @@ This is the first release, so the full history is included here.
    {{APK_SHA256}}
    ```
 3. Open the APK on the Android device. Android will ask you to allow installs from your browser or file manager; this is expected for a debug-signed APK distributed outside the Play Store.
-4. Launch CronosZip.
+4. Launch Cronos Manager.
 5. Open **Settings** and grant **All files access** if you plan to read or modify archives on shared storage such as `Download` or an SD card.
 6. Tap **Get started**, choose an archive, review the extraction plan, choose the destination, and confirm.
 
@@ -229,7 +229,7 @@ This is the first release, so the full history is included here.
 
 ## Safety model
 
-CronosZip deletes parts of the archive while extracting, so the engine is built around a simple rule: **never lose data that has not safely landed on disk.**
+Cronos Manager deletes parts of the archive while extracting, so the engine is built around a simple rule: **never lose data that has not safely landed on disk.**
 
 1. The space plan runs before the first byte is modified.
 2. Files are written under temporary names, flushed, and renamed into place before archive bytes are released.
@@ -239,7 +239,7 @@ CronosZip deletes parts of the archive while extracting, so the engine is built 
 6. Keep-archive mode disables every archive-shrinking path.
 7. Restore can turn the remaining bytes back into a standard archive.
 
-What CronosZip cannot protect against: if the source download is already damaged, the entries before the damage may extract and the archive may already be partly consumed. Use **Verify first** when an archive cannot be downloaded again.
+What Cronos Manager cannot protect against: if the source download is already damaged, the entries before the damage may extract and the archive may already be partly consumed. Use **Verify first** when an archive cannot be downloaded again.
 
 ---
 
@@ -252,14 +252,14 @@ What CronosZip cannot protect against: if the source download is already damaged
 - **No 32-bit x86 APK.** Only `arm64-v8a`, `armeabi-v7a`, and `x86_64` are packaged.
 - **Solid RAR can only be kept.** A solid RAR cannot be freed progressively or resumed mid-way in 1.0.0; use keep-archive mode.
 - **`.tar.zst` and `.tar.xz` are not supported yet.** They are refused before extraction.
-- **Compressed streams that are not tar archives are not supported.** Plain `.gz`, `.zst`, `.xz`, and `.bz2` files are not archives in the sense CronosZip can unpack in place.
+- **Compressed streams that are not tar archives are not supported.** Plain `.gz`, `.zst`, `.xz`, and `.bz2` files are not archives in the sense Cronos Manager can unpack in place.
 - **In-place extraction depends on the filesystem.** Android internal storage and adoptable SD cards generally work. Some exotic or read-only filesystems cannot shrink files; the app will report that the plan cannot run.
-- **Shared-storage lock behavior differs.** FUSE shared storage may not support `flock`. CronosZip treats that as a missing advisory lock and continues; do not run two extractions on the same archive at the same time.
+- **Shared-storage lock behavior differs.** FUSE shared storage may not support `flock`. Cronos Manager treats that as a missing advisory lock and continues; do not run two extractions on the same archive at the same time.
 - **`.tar.gz` streaming depends on punch-hole support.** Where the filesystem cannot punch holes, the compressed bytes may not be reclaimed progressively, so the space advantage can shrink.
 - **Very large archives take time.** Extraction speed depends on the CPU, storage, archive compression, and solid-block size. The app is designed to survive interruption, but Android may still kill long background work if the device is under severe memory pressure.
-- **No archive *creation*.** CronosZip extracts archives. It is not a ZIP/7z/RAR compressor.
+- **No archive *creation*.** Cronos Manager extracts archives. It is not a ZIP/7z/RAR compressor.
 - **No root-only features.** Everything runs with normal Android app permissions.
-- **RAR is decoder-only.** RAR support is provided by UnRAR under its own license; CronosZip is not a RAR-compatible archiver.
+- **RAR is decoder-only.** RAR support is provided by UnRAR under its own license; Cronos Manager is not a RAR-compatible archiver.
 - **First release may have rough edges.** Please include the archive format, Android version, device model, exact error text, and whether the archive was on internal or shared storage when reporting a problem.
 
 ---
@@ -297,11 +297,11 @@ Compare the output with the checksum above before installing.
 
 - Repository: [`{{REPO}}`](https://github.com/{{REPO}})
 - Upstream engine and inspiration: [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion)
-- CronosZip is licensed under **MIT OR Apache-2.0**, at your option.
+- Cronos Manager is licensed under **MIT OR Apache-2.0**, at your option.
 - RAR decoding uses the UnRAR source, freeware under its own license: free for extracting RAR archives, not for building a RAR-compatible archiver.
 - The Android UI is built with Jetpack Compose and Material 3.
 - The extraction engine is Rust, compiled for Android with the NDK.
 
-If CronosZip saves your storage or saves a download you could not otherwise unpack, consider reporting bugs and edge cases so the next release can be even more boring and reliable.
+If Cronos Manager saves your storage or saves a download you could not otherwise unpack, consider reporting bugs and edge cases so the next release can be even more boring and reliable.
 
-**Thank you for trying the first CronosZip Android release.**
+**Thank you for trying the first Cronos Manager Android release.**
