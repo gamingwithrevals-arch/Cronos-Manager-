@@ -121,6 +121,7 @@ import com.cronoszip.app.util.formatBytes
 import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.cronoszip.app.data.CacheCleaner
 
 private object Routes {
     const val Home = "home"
@@ -156,6 +157,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val extraction by viewModel.extraction.collectAsState()
     val batchState by BatchExtractor.state.collectAsState()
     val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val cacheProgress by CacheCleaner.progress.collectAsState()
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
     val animateNav = viewModel.settings.animations
@@ -182,7 +184,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         Routes.Settings -> MainTab.Settings
         else -> null
     }
-    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null
+    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || cacheProgress?.running == true
     val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
     KeepScreenOn(active = extraction.running || batchState.running)
 
