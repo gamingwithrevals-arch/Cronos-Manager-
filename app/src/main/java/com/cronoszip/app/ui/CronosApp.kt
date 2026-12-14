@@ -91,8 +91,6 @@ import com.cronoszip.app.ui.components.cronosPopEnter
 import com.cronoszip.app.ui.components.cronosPopExit
 import com.cronoszip.app.ui.components.cronosPushEnter
 import com.cronoszip.app.ui.components.cronosPushExit
-import com.cronoszip.app.ui.components.cronosTabEnter
-import com.cronoszip.app.ui.components.cronosTabExit
 import com.cronoszip.app.ui.components.PlanBar
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
