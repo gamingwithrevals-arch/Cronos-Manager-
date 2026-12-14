@@ -1,7 +1,7 @@
 //! Builds ZIP, 7Z, TAR, and TAR.GZ archives from files and folders with compression levels,
 //! optional AES-256 ZIP encryption, and optional multi-volume splitting (.001, .002, ...).
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -306,38 +306,94 @@ fn add_tar_path<W: Write>(
 }
 
 fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Result<()> {
+    let total_len = fs::metadata(part)
+        .context("reading archive size for splitting")?
+        .len();
+    let volume_count = if total_len == 0 {
+        1usize
+    } else {
+        total_len.div_ceil(split_bytes) as usize
+    };
+
+    // Pre-check EVERY target volume so no existing .002/.003/... file is ever overwritten
+    for index in 1..=volume_count {
+        let vol_path = PathBuf::from(format!("{base_output}.{:03}", index));
+        if vol_path.exists() {
+            bail!("Split archive {} already exists. Choose another name.", vol_path.display());
+        }
+    }
+
     let mut reader = File::open(part).context("opening archive for splitting")?;
     let mut index = 1usize;
     let mut buf = vec![0u8; COMPRESS_WRITE_BUF];
+    let mut staged_paths: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(volume_count);
 
-    loop {
-        let mut written_in_vol = 0u64;
-        let mut vol_file: Option<File> = None;
-        let vol_path = PathBuf::from(format!("{base_output}.{:03}", index));
+    let write_res: Result<()> = (|| {
+        loop {
+            let mut written_in_vol = 0u64;
+            let mut vol_file: Option<File> = None;
+            let final_path = PathBuf::from(format!("{base_output}.{:03}", index));
+            let stage_path = PathBuf::from(format!("{base_output}.{:03}.cronos-part", index));
 
-        while written_in_vol < split_bytes {
-            let to_read = ((split_bytes - written_in_vol) as usize).min(buf.len());
-            let n = reader.read(&mut buf[..to_read])?;
-            if n == 0 {
+            while written_in_vol < split_bytes {
+                let to_read = ((split_bytes - written_in_vol) as usize).min(buf.len());
+                let n = reader.read(&mut buf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                let file = match vol_file.as_mut() {
+                    Some(f) => f,
+                    None => {
+                        let f = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&stage_path)
+                            .with_context(|| format!("creating {}", stage_path.display()))?;
+                        staged_paths.push((stage_path.clone(), final_path.clone()));
+                        vol_file = Some(f);
+                        vol_file.as_mut().unwrap()
+                    }
+                };
+                file.write_all(&buf[..n])?;
+                written_in_vol += n as u64;
+            }
+
+            if vol_file.is_none() {
                 break;
             }
-            let file = match vol_file.as_mut() {
-                Some(f) => f,
-                None => {
-                    let f = File::create(&vol_path)
-                        .with_context(|| format!("creating {}", vol_path.display()))?;
-                    vol_file = Some(f);
-                    vol_file.as_mut().unwrap()
-                }
-            };
-            file.write_all(&buf[..n])?;
-            written_in_vol += n as u64;
+            index += 1;
         }
+        Ok(())
+    })();
 
-        if vol_file.is_none() {
-            break;
+    if let Err(err) = write_res {
+        for (stage, _) in &staged_paths {
+            let _ = fs::remove_file(stage);
         }
-        index += 1;
+        return Err(err);
+    }
+
+    let mut finalized: Vec<PathBuf> = Vec::with_capacity(staged_paths.len());
+    for (stage, final_path) in &staged_paths {
+        if final_path.exists() {
+            for f in &finalized {
+                let _ = fs::remove_file(f);
+            }
+            for (s, _) in &staged_paths {
+                let _ = fs::remove_file(s);
+            }
+            bail!("Split archive {} already exists. Choose another name.", final_path.display());
+        }
+        if let Err(err) = fs::rename(stage, final_path) {
+            for f in &finalized {
+                let _ = fs::remove_file(f);
+            }
+            for (s, _) in &staged_paths {
+                let _ = fs::remove_file(s);
+            }
+            return Err(err).with_context(|| format!("saving {}", final_path.display()));
+        }
+        finalized.push(final_path.clone());
     }
     Ok(())
 }
