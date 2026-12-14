@@ -8,9 +8,9 @@ import androidx.compose.runtime.setValue
 /** Available app theme palettes. */
 enum class ThemeMode(val label: String, val description: String) {
     Cronos("Cronos blue", "The original Cronos Manager deep navy glass look."),
-    Material("Phone colours (Material You)", "Dynamic accents from your wallpaper (Android 12+)."),
+    Material("Phone colors (Material You)", "Dynamic accents from your wallpaper (Android 12+)."),
     PureMaterial("Pure Material You", "Solid Material You surfaces without glass (Android 12+)."),
-    Custom("Custom colour", "Pick one accent colour used across the entire app."),
+    Custom("Custom color", "Pick one accent color used across the entire app."),
 }
 
 /** App-wide display and browsing preferences, persisted immediately and restored on launch. */

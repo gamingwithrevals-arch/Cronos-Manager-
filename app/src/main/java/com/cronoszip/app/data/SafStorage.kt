@@ -181,15 +181,21 @@ object SafStorage {
     }
 
     /** Copies a SAF document into the app cache so the archive engine can read a real path. */
-    fun copyToCache(context: Context, sourceDocument: Uri, name: String): File? = runCatching {
-        val dir = File(context.cacheDir, "saf")
-        if (!dir.exists()) dir.mkdirs()
+    fun copyToCache(context: Context, sourceDocument: Uri, name: String): File? {
+        val dir = File(context.cacheDir, "saf").apply { mkdirs() }
         val target = uniqueFile(dir, name)
-        context.contentResolver.openInputStream(sourceDocument)?.use { input ->
-            FileOutputStream(target).use { output -> input.copyTo(output) }
-        } ?: return null
-        target
-    }.getOrNull()
+        return runCatching {
+            context.contentResolver.openInputStream(sourceDocument)?.use { input ->
+                FileOutputStream(target).use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
+            } ?: return null
+            target.takeIf { it.isFile && it.length() > 0L } ?: run {
+                target.delete()
+                null
+            }
+        }.onFailure {
+            target.delete()
+        }.getOrNull()
+    }
 
     fun viewIntent(context: Context, documentUri: Uri, mime: String?): Intent? {
         val type = mime ?: context.contentResolver.getType(documentUri) ?: "*/*"

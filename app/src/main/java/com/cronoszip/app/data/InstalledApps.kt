@@ -42,7 +42,7 @@ data class InstalledApp(
 data class AppExtraction(val folder: String, val files: Int, val bytes: Long)
 
 object InstalledApps {
-    private const val OUTPUT_FOLDER = "Chronos Apps"
+    private const val OUTPUT_FOLDER = "Cronos Apps"
     private const val BUFFER_SIZE = 1024 * 1024
     private const val CACHE_TTL_MS = 30_000L
     private val iconCache = object : LruCache<String, Bitmap>(128) {}

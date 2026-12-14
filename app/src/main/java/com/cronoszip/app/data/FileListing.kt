@@ -75,7 +75,7 @@ object FileListing {
         val items = ArrayList<FileItem>(children.size)
         for (child in children) {
             val name = child.name
-            if (!options.showHidden && name.startsWith(".")) continue
+            if (!options.showHidden && (name.startsWith(".") || name.endsWith(".cronos-part"))) continue
             val isDir = child.isDirectory
             items.add(
                 FileItem(
