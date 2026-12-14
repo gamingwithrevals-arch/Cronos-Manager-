@@ -3,8 +3,9 @@ package com.cronoszip.app.util
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.zip.CRC32
 
@@ -86,10 +87,13 @@ fun formatDuration(seconds: Long): String {
     }
 }
 
+private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm")
+
 fun formatTime(millis: Long?): String {
     if (millis == null || millis <= 0) return ""
-    val format = SimpleDateFormat("d MMM, HH:mm", Locale.getDefault())
-    return format.format(Date(millis))
+    return Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .format(TIME_FORMATTER)
 }
 
 fun fileName(path: String): String = path.substringAfterLast('/').ifEmpty { path }
