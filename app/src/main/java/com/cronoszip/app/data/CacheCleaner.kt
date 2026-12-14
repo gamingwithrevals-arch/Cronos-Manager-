@@ -248,20 +248,22 @@ object CacheCleaner {
     }
 
     private fun cleanExternalCache(packageName: String) {
+        val cacheDir = "/storage/emulated/0/Android/data/$packageName/cache"
+        val codeCacheDir = "/storage/emulated/0/Android/data/$packageName/code_cache"
         val script = buildString {
-            appendLine("for d in '/storage/emulated/0/Android/data/$packageName/cache' '/storage/emulated/0/Android/data/$packageName/code_cache'; do")
-            appendLine("  if [ -d "\$d" ]; then rm -rf "\$d"/* "\$d"/.[!.]* 2>/dev/null || true; fi")
-            appendLine("done")
+            appendLine("if [ -d '$cacheDir' ]; then rm -rf '$cacheDir'/* '$cacheDir'/.[!.]* 2>/dev/null || true; fi")
+            appendLine("if [ -d '$codeCacheDir' ]; then rm -rf '$codeCacheDir'/* '$codeCacheDir'/.[!.]* 2>/dev/null || true; fi")
             appendLine("true")
         }
         PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
     }
 
     private fun cleanPrivateCacheRoot(packageName: String) {
+        val cacheDir = "/data/user/0/$packageName/cache"
+        val codeCacheDir = "/data/user/0/$packageName/code_cache"
         val script = buildString {
-            appendLine("for d in '/data/user/0/$packageName/cache' '/data/user/0/$packageName/code_cache'; do")
-            appendLine("  if [ -d "\$d" ]; then rm -rf "\$d"/* "\$d"/.[!.]* 2>/dev/null || true; fi")
-            appendLine("done")
+            appendLine("if [ -d '$cacheDir' ]; then rm -rf '$cacheDir'/* '$cacheDir'/.[!.]* 2>/dev/null || true; fi")
+            appendLine("if [ -d '$codeCacheDir' ]; then rm -rf '$codeCacheDir'/* '$codeCacheDir'/.[!.]* 2>/dev/null || true; fi")
             appendLine("true")
         }
         PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
