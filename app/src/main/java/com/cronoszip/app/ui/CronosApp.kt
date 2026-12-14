@@ -106,6 +106,7 @@ import com.cronoszip.app.ui.screens.FileBrowserScreen
 import com.cronoszip.app.ui.screens.FileManagerScreen
 import com.cronoszip.app.ui.screens.InstalledAppsScreen
 import com.cronoszip.app.ui.screens.LanTransferScreen
+import com.cronoszip.app.ui.screens.OnboardingScreen
 import com.cronoszip.app.ui.screens.SettingsScreen
 import com.cronoszip.app.ui.screens.TasksScreen
 import com.cronoszip.app.ui.screens.ThemeScreen
@@ -127,6 +128,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 
 private object Routes {
+    const val Onboarding = "onboarding"
     const val Home = "home"
     const val Setup = "setup"
     const val Extract = "extract"
@@ -298,7 +300,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         Column(Modifier.fillMaxSize()) {
             NavHost(
                 navController = nav,
-                startDestination = Routes.Home,
+                startDestination = remember { if (AppPrefs.onboardingCompleted) Routes.Home else Routes.Onboarding },
                 modifier = Modifier.weight(1f),
                 enterTransition = {
                     if (!animateNav) EnterTransition.None
@@ -337,6 +339,16 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     } else cronosPopExit()
                 },
             ) {
+                composable(Routes.Onboarding) {
+                    OnboardingScreen(
+                        onFinished = {
+                            nav.navigate(Routes.Home) {
+                                popUpTo(Routes.Onboarding) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        },
+                    )
+                }
                 composable(Routes.Home) {
                     DashboardScreen(
                         onOpenBrowse = { category, folder ->
