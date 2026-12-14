@@ -323,6 +323,7 @@ private object RecentHighlightStore {
 private class SelectionState {
     var selecting by mutableStateOf(false)
     val selected = mutableStateListOf<String>()
+    var sourcePaneIndex by mutableStateOf<Int?>(null)
     var clipboard: Clip?
         get() = FileClipboardStore.clip
         set(value) { FileClipboardStore.clip = value }
@@ -578,7 +579,9 @@ private fun copyOne(
     dest: String,
     policy: ConflictPolicy,
     move: Boolean,
+    onBytes: (Long) -> Unit = {},
 ): Result<Unit> = runCatching {
+    if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
     val destMounted = SafStorage.isSaf(dest)
     if (!SafStorage.isSaf(src)) {
         if (destMounted) {
@@ -588,13 +591,13 @@ private fun copyOne(
                 try {
                     PrivilegedFileAccess.transfer(TransferKind.Copy, src, staging.absolutePath, ConflictPolicy.Replace).getOrThrow()
                     val staged = File(staging, localSrc.name)
-                    SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false).getOrThrow()
+                    SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false, onBytes = onBytes).getOrThrow()
                     if (move) PrivilegedFileAccess.delete(src).getOrThrow()
                 } finally {
                     staging.deleteRecursively()
                 }
             } else {
-                SafTree.copyToTree(context, localSrc, Uri.parse(dest), policy, move = move).getOrThrow()
+                SafTree.copyToTree(context, localSrc, Uri.parse(dest), policy, move = move, onBytes = onBytes).getOrThrow()
             }
         } else {
             val kind = if (move) TransferKind.Move else TransferKind.Copy
@@ -606,12 +609,22 @@ private fun copyOne(
         val tree = treeUriOf(srcUri) ?: throw IllegalStateException("Could not reach the mounted storage.")
         val docId = DocumentsContract.getDocumentId(srcUri)
         if (destMounted) {
+            val destUri = Uri.parse(dest)
+            if (info.second && SafTree.isSameOrDescendant(srcUri, destUri)) {
+                throw IllegalArgumentException("A folder cannot be copied or moved into itself.")
+            }
+            val effectivePolicy = if (SafTree.isSameParent(srcUri, destUri)) {
+                if (move) return@runCatching
+                ConflictPolicy.KeepBoth
+            } else {
+                policy
+            }
             val staging = File(context.cacheDir, "mount-transfer-${System.nanoTime()}").apply { mkdirs() }
             try {
                 val staged = SafTree.copyFromTree(
-                    context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false,
+                    context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes,
                 ).getOrThrow()
-                SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false).getOrThrow()
+                SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes).getOrThrow()
                 if (move) {
                     SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
                 }
@@ -619,9 +632,25 @@ private fun copyOne(
                 staging.deleteRecursively()
             }
         } else {
-            SafTree.copyFromTree(
-                context, tree, docId, info.first, info.second, File(dest), policy, move = move,
-            ).getOrThrow()
+            val destDir = File(dest)
+            if (PrivilegedFileAccess.supports(dest) && !destDir.canWrite()) {
+                val staging = File(context.cacheDir, "saf-to-priv-${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    val staged = SafTree.copyFromTree(
+                        context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes,
+                    ).getOrThrow()
+                    PrivilegedFileAccess.transfer(TransferKind.Copy, staged.absolutePath, dest, policy).getOrThrow()
+                    if (move) {
+                        SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
+                    }
+                } finally {
+                    staging.deleteRecursively()
+                }
+            } else {
+                SafTree.copyFromTree(
+                    context, tree, docId, info.first, info.second, destDir, policy, move = move, onBytes = onBytes,
+                ).getOrThrow()
+            }
         }
     }
     Unit
@@ -629,16 +658,19 @@ private fun copyOne(
 
 private fun deleteAll(context: Context, paths: List<String>, onProgress: (TransferProgress) -> Unit): Result<Int> =
     runCatching {
+        FileTransfer.resetCancel()
         val mounted = paths.filter { SafStorage.isSaf(it) }
         val local = paths.filter { !SafStorage.isSaf(it) }
         if (local.isNotEmpty()) {
             FileTransfer.run(TransferKind.Delete, local, null) { p -> onProgress(p) }.getOrThrow()
         }
         mounted.forEachIndexed { index, path ->
+            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
             val uri = Uri.parse(path)
-            onProgress(TransferProgress("Deleting", displayNameOf(context, path), 0L, 0L, index, mounted.size))
+            val label = displayNameOf(context, path)
+            onProgress(TransferProgress("Deleting", label, 0L, 0L, index, mounted.size))
             SafTree.delete(context, uri, SafTree.parentDocumentUri(uri)).getOrThrow()
-            onProgress(TransferProgress("Deleting", displayNameOf(context, path), 0L, 0L, index + 1, mounted.size))
+            onProgress(TransferProgress("Deleting", label, 0L, 0L, index + 1, mounted.size))
         }
         paths.size
     }
@@ -656,6 +688,7 @@ private fun performTransfer(
         val kind = if (cut) TransferKind.Move else TransferKind.Copy
         return FileTransfer.run(kind, paths, File(dest), policy) { p -> onProgress(p) }
     }
+    FileTransfer.resetCancel()
     val title = if (cut) "Moving" else "Copying"
     val existingNames = if (policy == ConflictPolicy.Skip) {
         val names = paths.map { displayNameOf(context, it) }
@@ -665,12 +698,22 @@ private fun performTransfer(
         emptySet()
     }
     return runCatching {
+        var transferredBytes = 0L
+        var lastReportAt = 0L
         paths.forEachIndexed { index, src ->
+            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
-            onProgress(TransferProgress(title, name, 0L, 0L, index, paths.size))
+            onProgress(TransferProgress(title, name, transferredBytes, 0L, index, paths.size))
             if (policy == ConflictPolicy.Skip && name in existingNames) return@forEachIndexed
-            copyOne(context, src, dest, policy, move = cut).getOrThrow()
-            onProgress(TransferProgress(title, name, 0L, 0L, index + 1, paths.size))
+            copyOne(context, src, dest, policy, move = cut) { delta ->
+                transferredBytes += delta
+                val now = System.currentTimeMillis()
+                if (now - lastReportAt > 120L) {
+                    lastReportAt = now
+                    onProgress(TransferProgress(title, name, transferredBytes, 0L, index, paths.size))
+                }
+            }.getOrThrow()
+            onProgress(TransferProgress(title, name, transferredBytes, 0L, index + 1, paths.size))
         }
         paths.size
     }
@@ -781,7 +824,6 @@ fun FileManagerScreen(
     fun navigate(pane: PaneState, target: String) {
         openedFromCategory = false
         pane.openFolder(target)
-        sel.selected.clear()
     }
 
     fun jumpToPath(target: String) {
@@ -792,11 +834,10 @@ fun FileManagerScreen(
         query = ""
         searchOpen = false
         message = null
-        sel.selected.clear()
     }
 
     fun up(pane: PaneState) {
-        if (pane.goUp()) sel.selected.clear()
+        pane.goUp()
     }
 
     fun jump(category: Category?, fromShortcut: Boolean = false) {
@@ -811,7 +852,6 @@ fun FileManagerScreen(
         query = ""
         searchOpen = false
         message = null
-        sel.selected.clear()
     }
 
     fun handleOpenArchive(item: FileItem) {
@@ -1016,7 +1056,6 @@ fun FileManagerScreen(
         query = ""
         searchOpen = false
         message = null
-        sel.selected.clear()
     }
 
     fun removeMount(uri: Uri) {
@@ -1063,18 +1102,27 @@ fun FileManagerScreen(
     }
 
     fun runTransfer(paths: List<String>, cut: Boolean, dest: String, policy: ConflictPolicy) {
+        if (BackgroundFileOps.isBusy) {
+            message = "Wait for the current file operation to finish."
+            return
+        }
         val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
+        var createdLocalPaths: List<String> = emptyList()
         BackgroundFileOps.launch(
             context = context,
             initial = initial,
-            work = { onProgress -> performTransfer(context, paths, cut, dest, policy, onProgress) },
+            work = { onProgress ->
+                if (!SafStorage.isSaf(dest)) {
+                    createdLocalPaths = paths.map { File(dest, displayNameOf(context, it)).absolutePath }
+                }
+                performTransfer(context, paths, cut, dest, policy, onProgress)
+            },
             successMessage = { count -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}." },
             cancelledMessage = "Cancelled.",
             onFinished = {
                 if (sel.clipboard?.paths == paths) sel.clipboard = null
-                if (!SafStorage.isSaf(dest)) {
-                    val created = paths.map { File(dest, displayNameOf(context, it)).absolutePath }
-                    RecentHighlightStore.markAll(created)
+                if (createdLocalPaths.isNotEmpty()) {
+                    RecentHighlightStore.markAll(createdLocalPaths)
                 }
             },
         )
@@ -1082,14 +1130,42 @@ fun FileManagerScreen(
 
     fun startTransfer(paths: List<String>, cut: Boolean, dest: String) {
         if (paths.isEmpty()) return
+        if (BackgroundFileOps.isBusy) {
+            message = "Wait for the current file operation to finish."
+            return
+        }
         if (!SafStorage.isSaf(dest) && !insideRoot(dest) && !PrivilegedFileAccess.supports(dest)) {
             message = "Choose a folder inside internal storage, mounted storage, or an elevated folder."
             return
         }
+        // Prevent copying/moving any folder into itself or its own subfolder up front
+        if (SafStorage.isSaf(dest)) {
+            val destUri = Uri.parse(dest)
+            val selfCopy = paths.any { SafStorage.isSaf(it) && SafTree.isSameOrDescendant(Uri.parse(it), destUri) }
+            if (selfCopy) {
+                message = "A folder cannot be copied or moved into itself."
+                return
+            }
+        } else {
+            val destNorm = File(dest).absoluteFile.toPath().normalize()
+            val selfCopy = paths.any { p ->
+                if (SafStorage.isSaf(p)) false
+                else {
+                    val srcFile = File(p)
+                    val srcNorm = srcFile.absoluteFile.toPath().normalize()
+                    (srcFile.isDirectory || PrivilegedFileAccess.supports(p)) && (destNorm == srcNorm || destNorm.startsWith(srcNorm))
+                }
+            }
+            if (selfCopy) {
+                message = "A folder cannot be copied or moved into itself."
+                return
+            }
+        }
+
         val phoneOnly = paths.none { SafStorage.isSaf(it) } && !SafStorage.isSaf(dest)
         val samePhoneDir = phoneOnly && paths.all { File(it).parent == dest }
         val sameSafDir = SafStorage.isSaf(dest) &&
-            paths.all { SafStorage.isSaf(it) && SafTree.parentDocumentUri(Uri.parse(it))?.toString() == dest }
+            paths.all { SafStorage.isSaf(it) && SafTree.isSameParent(Uri.parse(it), Uri.parse(dest)) }
         if (samePhoneDir || sameSafDir) {
             if (cut) {
                 message = "Those items are already in this folder."
@@ -1128,11 +1204,21 @@ fun FileManagerScreen(
 
     fun resolveSplitDestPane(paths: List<String>, fallback: PaneState): PaneState {
         if (!split || paths.isEmpty()) return fallback
-        val inA = paths.any { p -> dataA.entries.any { it.path == p } }
-        val inB = paths.any { p -> dataB.entries.any { it.path == p } }
+        val inA = paths.any { p ->
+            dataA.entries.any { it.path == p } ||
+                (!SafStorage.isSaf(p) && !SafStorage.isSaf(paneA.path) && File(p).parent == paneA.path) ||
+                (SafStorage.isSaf(p) && SafStorage.isSaf(paneA.path) && SafTree.isSameParent(Uri.parse(p), Uri.parse(paneA.path)))
+        }
+        val inB = paths.any { p ->
+            dataB.entries.any { it.path == p } ||
+                (!SafStorage.isSaf(p) && !SafStorage.isSaf(paneB.path) && File(p).parent == paneB.path) ||
+                (SafStorage.isSaf(p) && SafStorage.isSaf(paneB.path) && SafTree.isSameParent(Uri.parse(p), Uri.parse(paneB.path)))
+        }
         return when {
             inA && !inB -> paneB
             inB && !inA -> paneA
+            sel.sourcePaneIndex == 0 -> paneB
+            sel.sourcePaneIndex == 1 -> paneA
             else -> fallback
         }
     }
@@ -1150,11 +1236,17 @@ fun FileManagerScreen(
         }
         sel.selecting = false
         sel.selected.clear()
+        sel.sourcePaneIndex = null
         startTransfer(paths, cut, targetPane.path)
     }
 
     fun deletePaths(paths: List<String>) {
         if (paths.isEmpty()) return
+        if (BackgroundFileOps.isBusy) {
+            message = "Wait for the current file operation to finish."
+            return
+        }
+        val deletedSet = paths.toSet()
         val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
         BackgroundFileOps.launch(
             context = context,
@@ -1162,6 +1254,14 @@ fun FileManagerScreen(
             work = { onProgress -> deleteAll(context, paths, onProgress) },
             successMessage = { count -> "Deleted ${pluralItems(count)}." },
             cancelledMessage = "Delete cancelled.",
+            onFinished = {
+                sel.selected.removeAll(deletedSet)
+                if (sel.selected.isEmpty()) sel.sourcePaneIndex = null
+                sel.clipboard?.let { clip ->
+                    val remaining = clip.paths.filterNot { it in deletedSet }
+                    sel.clipboard = if (remaining.isEmpty()) null else clip.copy(paths = remaining)
+                }
+            },
         )
     }
 
@@ -1201,7 +1301,6 @@ fun FileManagerScreen(
     LaunchedEffect(paneA.path, paneA.category, refresh, optsA) { loadPane(context, paneA, dataA, optsA) }
     LaunchedEffect(paneB.path, paneB.category, refresh, optsB) { loadPane(context, paneB, dataB, optsB) }
     LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) { refresh++ }
-    LaunchedEffect(paneA.path, paneA.category, paneB.path, paneB.category) { sel.selected.clear() }
     LaunchedEffect(batch.finished) { if (batch.finished) refresh++ }
 
     LaunchedEffect(extraction.success, extraction.output) {
@@ -1243,6 +1342,7 @@ fun FileManagerScreen(
             sel.selecting -> {
                 sel.selecting = false
                 sel.selected.clear()
+                sel.sourcePaneIndex = null
             }
             sel.clipboard != null -> {
                 sel.clipboard = null
@@ -1418,7 +1518,7 @@ fun FileManagerScreen(
                 split -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                     PaneView(
                         paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
-                        compact = true, highlighted = activeIndex == 0, hasUp = upA != null,
+                        compact = true, highlighted = activeIndex == 0, paneIndex = 0, hasUp = upA != null,
                         onActivate = { activeIndex = 0 }, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
@@ -1429,7 +1529,7 @@ fun FileManagerScreen(
                     )
                     PaneView(
                         paneB, dataB, sel, sortMode, descending, cycleSort, { descending = !descending },
-                        compact = true, highlighted = activeIndex == 1, hasUp = upB != null,
+                        compact = true, highlighted = activeIndex == 1, paneIndex = 1, hasUp = upB != null,
                         onActivate = { activeIndex = 1 }, onNavigate = { navigate(paneB, it) }, onUp = { up(paneB) },
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
@@ -1441,7 +1541,7 @@ fun FileManagerScreen(
                 }
                 else -> PaneView(
                     paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
-                    compact = false, highlighted = false, hasUp = upA != null,
+                    compact = false, highlighted = false, paneIndex = 0, hasUp = upA != null,
                     onActivate = {}, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
                     onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                     onShare = { sharePaths(listOf(it.path)) },
@@ -1515,8 +1615,17 @@ fun FileManagerScreen(
                     split = split,
                     sideLabel = if (resolveSplitDestPane(sel.selected.toList(), destPane) === paneB) "right" else "left",
                     onSelectAll = {
-                        activeData.entries.forEach { if (it.path !in sel.selected) sel.selected.add(it.path) }
-                        message = "Selected ${pluralItems(sel.selected.size)}."
+                        val currentPaths = activeData.entries.map { it.path }
+                        val allAlreadySelected = currentPaths.isNotEmpty() && currentPaths.all { it in sel.selected }
+                        if (allAlreadySelected) {
+                            sel.selected.removeAll(currentPaths.toSet())
+                            if (sel.selected.isEmpty()) sel.sourcePaneIndex = null
+                            message = "Cleared folder selection."
+                        } else {
+                            currentPaths.forEach { if (it !in sel.selected) sel.selected.add(it) }
+                            if (split) sel.sourcePaneIndex = activeIndex
+                            message = "Selected ${pluralItems(sel.selected.size)}."
+                        }
                     },
                     onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
                     onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
@@ -1611,6 +1720,7 @@ fun FileManagerScreen(
                     onDone = {
                         sel.selecting = false
                         sel.selected.clear()
+                        sel.sourcePaneIndex = null
                     },
                 )
             }
@@ -2012,7 +2122,10 @@ fun FileManagerScreen(
                             if (SafStorage.isSaf(here)) SafTree.createFolder(context, Uri.parse(here), name).map { name }
                             else FileOperations.createFolder(File(here), name).map { it.name }
                         }
-                        result.onSuccess { message = "Created $it." }.onFailure { message = it.message ?: "Could not create folder." }
+                        result.onSuccess {
+                            if (!SafStorage.isSaf(here)) RecentHighlightStore.mark(File(here, it).absolutePath)
+                            message = "Created $it."
+                        }.onFailure { message = it.message ?: "Could not create folder." }
                         refresh++
                     }
                 }
@@ -2050,6 +2163,7 @@ private fun PaneView(
     onToggleDirection: () -> Unit,
     compact: Boolean,
     highlighted: Boolean,
+    paneIndex: Int,
     hasUp: Boolean,
     onActivate: () -> Unit,
     onNavigate: (String) -> Unit,
@@ -2226,7 +2340,10 @@ private fun PaneView(
                                     RecentHighlightStore.clear(item.path)
                                     if (compact) onActivate()
                                     when {
-                                        sel.selecting -> toggleSelect(sel, item.path)
+                                        sel.selecting -> {
+                                            toggleSelect(sel, item.path)
+                                            sel.sourcePaneIndex = if (sel.selected.isEmpty()) null else paneIndex
+                                        }
                                         item.directory -> onNavigate(item.path)
                                         else -> onOpenFile(item)
                                     }
@@ -2342,6 +2459,7 @@ private fun PaneView(
                     ActionSheetRow(Icons.Rounded.SelectAll, "Select") {
                         sel.selecting = true
                         if (item.path !in sel.selected) sel.selected.add(item.path)
+                        sel.sourcePaneIndex = paneIndex
                         actionItem = null
                     }
                     ActionSheetRow(Icons.Rounded.ContentCopy, "Copy") {
