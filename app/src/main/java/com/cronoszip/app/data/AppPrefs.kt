@@ -21,6 +21,7 @@ object AppPrefs {
     private const val KEY_CUSTOM_THEME_COLOR = "custom_theme_color"
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_ROOT_ACCESS_ENABLED = "root_access_enabled"
+    private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private var loaded = false
 
     var amoled by mutableStateOf(false)
@@ -38,6 +39,9 @@ object AppPrefs {
     var rootAccessEnabled by mutableStateOf(false)
         private set
 
+    var onboardingCompleted by mutableStateOf(false)
+        private set
+
     fun load(context: Context) {
         if (loaded) return
         loaded = true
@@ -49,6 +53,7 @@ object AppPrefs {
         customThemeColor = prefs.getInt(KEY_CUSTOM_THEME_COLOR, 0xFF2F7CFF.toInt())
         showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false)
         rootAccessEnabled = prefs.getBoolean(KEY_ROOT_ACCESS_ENABLED, false)
+        onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -67,6 +72,12 @@ object AppPrefs {
         load(context)
         rootAccessEnabled = value
         preferences(context).edit().putBoolean(KEY_ROOT_ACCESS_ENABLED, value).apply()
+    }
+
+    fun setOnboardingCompleted(context: Context, value: Boolean) {
+        load(context)
+        onboardingCompleted = value
+        preferences(context).edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
     }
 
     fun setTheme(context: Context, mode: ThemeMode, customColor: Int = customThemeColor) {
