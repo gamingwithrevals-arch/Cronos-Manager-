@@ -42,7 +42,13 @@ data class CacheCleanResult(
     val afterCacheBytes: Long,
     val method: String,
     val clearedApps: Int = 0,
-    val skippedApps: Int = 0,
+    val remainingApps: Int = 0,
+)
+
+data class SingleAppCleanResult(
+    val freedBytes: Long,
+    val remainingBytes: Long,
+    val needsSystemSettings: Boolean,
 )
 
 object CacheCleaner {
@@ -92,13 +98,18 @@ object CacheCleaner {
         )
     }
 
-    suspend fun cleanApp(context: Context, packageName: String, label: String = packageName): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun cleanApp(
+        context: Context,
+        packageName: String,
+        label: String = packageName,
+    ): Result<SingleAppCleanResult> = withContext(Dispatchers.IO) {
         runCatching {
             if (!SAFE_PKG_REGEX.matches(packageName) || packageName == context.packageName) {
                 throw IllegalArgumentException("Cannot clear cache for this package.")
             }
             val status = PrivilegedFileAccess.detect(forceRefresh = true)
-            if (!PrivilegedFileAccess.isRootActive() && !status.shizukuPermission) {
+            val isRoot = PrivilegedFileAccess.isRootActive()
+            if (!isRoot && !status.shizukuPermission) {
                 throw SecurityException("Grant Shizuku or Root access first.")
             }
 
@@ -112,19 +123,20 @@ object CacheCleaner {
 
             try {
                 val before = queryPackageCache(context, packageName)
-                cleanSinglePackageFast(packageName)
-                delay(300L)
+                cleanExternalCache(packageName)
+                if (isRoot) {
+                    cleanPrivateCacheRoot(packageName)
+                }
+                delay(400L)
                 val after = queryPackageCache(context, packageName)
                 val freed = (before - after).coerceAtLeast(0L)
-                _progress.value = CacheCleanProgress(
-                    running = false,
-                    currentLabel = label,
-                    doneCount = 1,
-                    totalCount = 1,
-                    freedSoFar = freed,
-                )
                 StorageAnalyzerCache.invalidate()
-                freed
+                SingleAppCleanResult(
+                    freedBytes = freed,
+                    remainingBytes = after,
+                    // On unrooted Shizuku, Android blocks direct deletion of /data/user/0/<pkg>/cache
+                    needsSystemSettings = !isRoot && after >= 512L * 1024L,
+                )
             } finally {
                 _progress.value = null
             }
@@ -134,8 +146,9 @@ object CacheCleaner {
     suspend fun cleanAll(context: Context, rootPath: String): Result<CacheCleanResult> = withContext(Dispatchers.IO) {
         runCatching {
             val status = PrivilegedFileAccess.detect(forceRefresh = true)
+            val isRoot = PrivilegedFileAccess.isRootActive()
             val method = when {
-                PrivilegedFileAccess.isRootActive() -> "Root"
+                isRoot -> "Root"
                 status.shizukuPermission -> "Shizuku"
                 else -> throw SecurityException("Grant Shizuku or Root access first to trim app caches.")
             }
@@ -147,68 +160,86 @@ object CacheCleaner {
             val targetApps = beforeScan.apps.filter {
                 it.packageName != ownPkg && SAFE_PKG_REGEX.matches(it.packageName)
             }
-            val totalSteps = targetApps.size + 1
-
+            // Steps: external/root per-app + global pm trim-caches + async settle polling
+            val totalSteps = targetApps.size + 2
             var freedRunning = 0L
-            var clearedCount = 0
-            var skippedCount = 0
 
             try {
-                // Step 1: Global system cache trim (fast, capped timeout so it never hangs)
-                _progress.value = CacheCleanProgress(
-                    running = true,
-                    currentLabel = "System cache trim",
-                    doneCount = 0,
-                    totalCount = totalSteps,
-                    freedSoFar = 0L,
-                )
-                PrivilegedFileAccess.runElevatedShell(
-                    script = "pm trim-caches 4096G >/dev/null 2>&1 || true",
-                    timeoutMillis = 10_000L,
-                )
-
-                // Step 2: App-by-app safe cache cleanup with live progress and per-app timeout
+                // Stage 1: Clear public /Android/data/<pkg>/cache (and private /data/user/0/<pkg>/cache if Root)
                 targetApps.forEachIndexed { index, app ->
                     _progress.value = CacheCleanProgress(
                         running = true,
                         currentLabel = app.label,
-                        doneCount = index + 1,
+                        doneCount = index,
                         totalCount = totalSteps,
                         freedSoFar = freedRunning,
                     )
                     val beforeApp = queryPackageCache(context, app.packageName)
-                    val ok = cleanSinglePackageFast(app.packageName)
+                    cleanExternalCache(app.packageName)
+                    if (isRoot) {
+                        cleanPrivateCacheRoot(app.packageName)
+                    }
                     val afterApp = queryPackageCache(context, app.packageName)
-                    val delta = (beforeApp - afterApp).coerceAtLeast(0L)
-                    freedRunning += delta
-                    if (ok || delta > 0L) clearedCount++ else skippedCount++
+                    freedRunning += (beforeApp - afterApp).coerceAtLeast(0L)
                 }
 
+                // Stage 2: Global system trim-caches (SD Maid SE Shizuku method)
                 _progress.value = CacheCleanProgress(
                     running = true,
-                    currentLabel = "Finishing…",
-                    doneCount = totalSteps,
+                    currentLabel = "System trim-caches",
+                    doneCount = targetApps.size,
                     totalCount = totalSteps,
                     freedSoFar = freedRunning,
                 )
-                delay(400L)
+                PrivilegedFileAccess.runElevatedShell(
+                    script = "pm trim-caches 99999999999999 >/dev/null 2>&1 || pm trim-caches 4096G >/dev/null 2>&1 || true",
+                    timeoutMillis = 12_000L,
+                )
+
+                // Stage 3: Poll StorageStats because pm trim-caches executes asynchronously in Android
+                _progress.value = CacheCleanProgress(
+                    running = true,
+                    currentLabel = "Waiting for Android to release cache…",
+                    doneCount = targetApps.size + 1,
+                    totalCount = totalSteps,
+                    freedSoFar = freedRunning,
+                )
+                var latestScan = scan(context)
+                var bestTotal = latestScan.totalCacheBytes
+                for (attempt in 1..6) {
+                    delay(700L)
+                    val nextScan = scan(context)
+                    if (nextScan.totalCacheBytes < bestTotal) {
+                        bestTotal = nextScan.totalCacheBytes
+                        latestScan = nextScan
+                        val deltaNow = (beforeScan.totalCacheBytes - bestTotal).coerceAtLeast(freedRunning)
+                        _progress.value = CacheCleanProgress(
+                            running = true,
+                            currentLabel = "Releasing cache…",
+                            doneCount = targetApps.size + 1,
+                            totalCount = totalSteps,
+                            freedSoFar = deltaNow,
+                        )
+                    } else if (attempt >= 2) {
+                        break
+                    }
+                }
 
                 val afterSpace = readDeviceStorageSpace(context, rootPath)
-                val afterScan = scan(context)
-
                 val freedFromSpace = (afterSpace.free - beforeSpace.free).coerceAtLeast(0L)
-                val freedFromStats = (beforeScan.totalCacheBytes - afterScan.totalCacheBytes).coerceAtLeast(0L)
+                val freedFromStats = (beforeScan.totalCacheBytes - latestScan.totalCacheBytes).coerceAtLeast(0L)
                 val freed = maxOf(freedFromSpace, freedFromStats, freedRunning)
 
+                val clearedApps = (beforeScan.apps.size - latestScan.apps.size).coerceAtLeast(0)
                 StorageAnalyzerCache.invalidate()
 
                 CacheCleanResult(
                     freedBytes = freed,
                     beforeCacheBytes = beforeScan.totalCacheBytes,
-                    afterCacheBytes = afterScan.totalCacheBytes,
+                    afterCacheBytes = latestScan.totalCacheBytes,
                     method = method,
-                    clearedApps = clearedCount,
-                    skippedApps = skippedCount,
+                    clearedApps = clearedApps,
+                    remainingApps = latestScan.apps.size,
                 )
             } finally {
                 _progress.value = null
@@ -216,20 +247,24 @@ object CacheCleaner {
         }
     }
 
-    private fun cleanSinglePackageFast(packageName: String): Boolean {
-        // 1) Clear external /Android/data/<pkg>/cache only (fast 6s cap, never touches app data)
-        val extOk = PrivilegedFileAccess.runElevatedShell(
-            script = "if [ -d '/storage/emulated/0/Android/data/$packageName/cache' ]; then rm -rf '/storage/emulated/0/Android/data/$packageName/cache/'* '/storage/emulated/0/Android/data/$packageName/cache/'.[!.]* 2>/dev/null || true; fi",
-            timeoutMillis = 6_000L,
-        ).isSuccess
+    private fun cleanExternalCache(packageName: String) {
+        val script = buildString {
+            appendLine("for d in '/storage/emulated/0/Android/data/$packageName/cache' '/storage/emulated/0/Android/data/$packageName/code_cache'; do")
+            appendLine("  if [ -d "\$d" ]; then rm -rf "\$d"/* "\$d"/.[!.]* 2>/dev/null || true; fi")
+            appendLine("done")
+            appendLine("true")
+        }
+        PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
+    }
 
-        // 2) Clear internal app cache via Android's cache-only command (fast 5s cap)
-        val pmOk = PrivilegedFileAccess.runElevatedShell(
-            script = "pm clear --cache-only '$packageName' >/dev/null 2>&1 || true",
-            timeoutMillis = 5_000L,
-        ).isSuccess
-
-        return extOk || pmOk
+    private fun cleanPrivateCacheRoot(packageName: String) {
+        val script = buildString {
+            appendLine("for d in '/data/user/0/$packageName/cache' '/data/user/0/$packageName/code_cache'; do")
+            appendLine("  if [ -d "\$d" ]; then rm -rf "\$d"/* "\$d"/.[!.]* 2>/dev/null || true; fi")
+            appendLine("done")
+            appendLine("true")
+        }
+        PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
     }
 
     private fun queryPackageCache(context: Context, packageName: String): Long {
