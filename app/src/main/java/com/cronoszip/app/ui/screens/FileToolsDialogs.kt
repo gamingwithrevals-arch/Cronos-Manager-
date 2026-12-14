@@ -105,6 +105,7 @@ import com.cronoszip.app.data.CacheCleaner
 import com.cronoszip.app.data.CacheScanReport
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.collectAsState
+import android.net.Uri
 
 @Composable
 fun StorageUsageRing(
@@ -457,10 +458,13 @@ fun StorageAnalyzerDialog(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && report?.hasUsageAccess == false) {
-                if (hasUsageStatsPermission(context)) {
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (report?.hasUsageAccess == false && hasUsageStatsPermission(context)) {
                     StorageAnalyzerCache.invalidate()
                     forceRefresh = true
+                    refreshTick++
+                } else if (tab == 5) {
+                    StorageAnalyzerCache.invalidate()
                     refreshTick++
                 }
             }
@@ -807,7 +811,7 @@ fun StorageAnalyzerDialog(
 
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Runs global pm trim-caches, per-app cache-only clear, and external cache cleanup. App data, accounts, and settings are never touched.",
+                                text = "Cleans public Android/data caches and triggers Android's pm trim-caches (with Root, also clears private /data caches). Tap Clear on any remaining app to wipe its external cache or jump straight to its Android Storage page.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                             )
@@ -890,14 +894,20 @@ fun StorageAnalyzerDialog(
 
                             cacheResult?.let { res ->
                                 Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = if (res.freedBytes > 0L) {
+                                val msg = when {
+                                    res.freedBytes > 0L && res.remainingApps > 0 ->
+                                        "Freed ${formatBytes(res.freedBytes)} via ${res.method}. Remaining apps hold private sandbox cache — tap Clear on any app to open its Storage settings."
+                                    res.freedBytes > 0L ->
                                         "Freed ${formatBytes(res.freedBytes)} via ${res.method}."
-                                    } else {
-                                        "Cache trim finished via ${res.method}. Storage is already clean."
-                                    },
+                                    res.remainingApps > 0 ->
+                                        "External & trimmable cache cleaned via ${res.method}. Remaining cache is inside private app sandboxes — tap Clear on an app to clear it in Android Settings."
+                                    else ->
+                                        "Cache clean finished via ${res.method}. Storage is clean."
+                                }
+                                Text(
+                                    text = msg,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Success,
+                                    color = if (res.freedBytes > 0L) Success else TextSecondary,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
@@ -990,15 +1000,26 @@ fun StorageAnalyzerDialog(
                                                     cacheError = null
                                                     scope.launch {
                                                         CacheCleaner.cleanApp(context, app.packageName, app.label)
-                                                            .onSuccess { freed ->
+                                                            .onSuccess { single ->
                                                                 cacheReport = CacheCleaner.scan(context)
                                                                 cacheResult = CacheCleanResult(
-                                                                    freedBytes = freed,
+                                                                    freedBytes = single.freedBytes,
                                                                     beforeCacheBytes = app.cacheBytes,
-                                                                    afterCacheBytes = (app.cacheBytes - freed).coerceAtLeast(0L),
-                                                                    method = "Shizuku",
-                                                                    clearedApps = 1,
+                                                                    afterCacheBytes = single.remainingBytes,
+                                                                    method = if (PrivilegedFileAccess.isRootActive()) "Root" else "Shizuku",
+                                                                    clearedApps = if (single.freedBytes > 0L) 1 else 0,
+                                                                    remainingApps = if (single.remainingBytes >= 512L * 1024L) 1 else 0,
                                                                 )
+                                                                if (single.needsSystemSettings) {
+                                                                    runCatching {
+                                                                        context.startActivity(
+                                                                            Intent(
+                                                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                                                Uri.fromParts("package", app.packageName, null),
+                                                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                                        )
+                                                                    }
+                                                                }
                                                                 forceRefresh = true
                                                                 refreshTick++
                                                             }
