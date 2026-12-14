@@ -4,6 +4,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 data class TransferProgress(
     val title: String,
@@ -21,17 +23,23 @@ enum class ConflictPolicy { Merge, Replace, Skip, KeepBoth }
 object FileTransfer {
     private const val BUFFER_SIZE = 1024 * 1024
 
-    @Volatile
-    private var cancelled = false
+    private val activeToken = AtomicReference(AtomicBoolean(false))
 
-    fun cancel() {
-        cancelled = true
+    fun beginOperation(): AtomicBoolean {
+        val token = AtomicBoolean(false)
+        activeToken.set(token)
+        return token
     }
 
-    fun isCancelled(): Boolean = cancelled
+    fun cancel() {
+        activeToken.get().set(true)
+    }
+
+    fun isCancelled(token: AtomicBoolean? = null): Boolean =
+        (token?.get() == true) || activeToken.get().get()
 
     fun resetCancel() {
-        cancelled = false
+        activeToken.set(AtomicBoolean(false))
     }
 
     private class Tally {
@@ -47,16 +55,18 @@ object FileTransfer {
         paths: List<String>,
         destDir: File?,
         onProgress: (TransferProgress) -> Unit,
-    ): Result<Int> = run(kind, paths, destDir, ConflictPolicy.KeepBoth, onProgress)
+    ): Result<Int> = run(kind, paths, destDir, ConflictPolicy.KeepBoth, onProgress = onProgress)
 
     fun run(
         kind: TransferKind,
         paths: List<String>,
         destDir: File?,
         policy: ConflictPolicy,
+        cancelToken: AtomicBoolean? = null,
+        onCompletedPath: ((String) -> Unit)? = null,
         onProgress: (TransferProgress) -> Unit,
     ): Result<Int> = runCatching {
-        cancelled = false
+        val token = cancelToken ?: beginOperation()
         val requestedSources = paths.map(::File)
         val requestedDestination = destDir
         if (
@@ -77,11 +87,14 @@ object FileTransfer {
                 TransferKind.Move -> "Moving"
                 TransferKind.Delete -> "Deleting"
             }
+            var completed = 0
             requestedSources.forEachIndexed { index, source ->
-                checkCancel()
-                onProgress(TransferProgress(title, source.name, 0L, 0L, index, requestedSources.size))
-                if (kind == TransferKind.Delete) {
+                checkCancel(token)
+                // Show explicit indeterminate state during single-item elevated transfers
+                onProgress(TransferProgress(title, "${source.name} (elevated…)", 0L, 0L, index, requestedSources.size))
+                val performed = if (kind == TransferKind.Delete) {
                     PrivilegedFileAccess.delete(source.absolutePath).getOrThrow()
+                    true
                 } else {
                     PrivilegedFileAccess.transfer(
                         kind = kind,
@@ -90,11 +103,18 @@ object FileTransfer {
                         policy = policy,
                     ).getOrThrow()
                 }
+                if (performed) {
+                    completed++
+                    onCompletedPath?.invoke(source.absolutePath)
+                }
                 onProgress(TransferProgress(title, source.name, 0L, 0L, index + 1, requestedSources.size))
             }
-            return@runCatching requestedSources.size
+            return@runCatching completed
         }
         val sources = paths.map { File(it) }.filter { it.exists() || Files.isSymbolicLink(it.toPath()) }
+        if (sources.isEmpty() && paths.isNotEmpty()) {
+            throw IllegalStateException("Selected items no longer exist.")
+        }
         val dest: File? = when (kind) {
             TransferKind.Delete -> null
             else -> destDir ?: throw IllegalArgumentException("Choose a destination folder.")
@@ -130,13 +150,19 @@ object FileTransfer {
         }
 
         sources.forEach { src ->
-            checkCancel()
-            when (kind) {
-                TransferKind.Copy -> place(src, dest ?: return@forEach, policy, move = false, tally = tally, buffer = buffer) { current -> report(current) }
-                TransferKind.Move -> place(src, dest ?: return@forEach, policy, move = true, tally = tally, buffer = buffer) { current -> report(current) }
-                TransferKind.Delete -> deleteTree(src, countBytes = true, tally = tally) { current -> report(current) }
+            checkCancel(token)
+            val completed = when (kind) {
+                TransferKind.Copy -> place(src, dest ?: return@forEach, policy, move = false, tally = tally, buffer = buffer, token = token) { current -> report(current) }
+                TransferKind.Move -> place(src, dest ?: return@forEach, policy, move = true, tally = tally, buffer = buffer, token = token) { current -> report(current) }
+                TransferKind.Delete -> {
+                    deleteTree(src, countBytes = true, tally = tally, token = token) { current -> report(current) }
+                    true
+                }
             }
-            tally.items++
+            if (completed) {
+                tally.items++
+                onCompletedPath?.invoke(src.absolutePath)
+            }
             report(src.name, force = true)
         }
         tally.items
@@ -149,59 +175,151 @@ object FileTransfer {
         move: Boolean,
         tally: Tally,
         buffer: ByteArray,
+        token: AtomicBoolean,
         step: (String) -> Unit,
-    ) {
+    ): Boolean {
         val existing = File(dest, src.name)
         val sameItem = existing.absoluteFile.toPath().normalize() == src.absoluteFile.toPath().normalize()
-        val target: File = if (!existing.exists()) {
-            existing
-        } else if (sameItem) {
-            if (move) return
-            uniqueTarget(dest, src.name)
-        } else {
+        if (existing.exists()) {
+            if (sameItem) {
+                if (move) return false
+                val target = uniqueTarget(dest, src.name)
+                copyWithRollback(src, target, tally, buffer, token, step)
+                return true
+            }
             when (policy) {
-                ConflictPolicy.Skip -> return
+                ConflictPolicy.Skip -> return false
                 ConflictPolicy.Replace -> {
-                    deleteTree(existing, countBytes = false, tally = tally, step = step)
-                    existing
+                    // Stage into sibling temp path first so destination is never lost if copy fails or is cancelled
+                    val staged = File(dest, ".cronos-replace-${System.nanoTime()}-${src.name}")
+                    try {
+                        if (move && src.renameTo(staged)) {
+                            tally.bytes += sizeOf(staged)
+                        } else {
+                            copyWithRollback(src, staged, tally, buffer, token, step)
+                        }
+                        swapReplace(staged, existing, tally, token, step)
+                        if (move && src.exists()) {
+                            deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
+                        }
+                        return true
+                    } catch (e: Throwable) {
+                        if (move && !src.exists() && staged.exists()) {
+                            staged.renameTo(src)
+                        } else {
+                            runCatching { staged.deleteRecursively() }
+                        }
+                        throw e
+                    }
                 }
                 ConflictPolicy.Merge -> {
                     if (src.isDirectory != existing.isDirectory) {
-                        deleteTree(existing, countBytes = false, tally = tally, step = step)
+                        val staged = File(dest, ".cronos-replace-${System.nanoTime()}-${src.name}")
+                        try {
+                            copyWithRollback(src, staged, tally, buffer, token, step)
+                            swapReplace(staged, existing, tally, token, step)
+                            if (move) deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
+                            return true
+                        } catch (e: Throwable) {
+                            runCatching { staged.deleteRecursively() }
+                            throw e
+                        }
                     }
-                    existing
+                    copyWithRollback(src, existing, tally, buffer, token, step)
+                    if (move) deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
+                    return true
                 }
-                ConflictPolicy.KeepBoth -> uniqueTarget(dest, src.name)
+                ConflictPolicy.KeepBoth -> {
+                    val target = uniqueTarget(dest, src.name)
+                    if (move && src.renameTo(target)) {
+                        tally.bytes += sizeOf(target)
+                        return true
+                    }
+                    copyWithRollback(src, target, tally, buffer, token, step)
+                    if (move) deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
+                    return true
+                }
             }
         }
-        if (move && !target.exists() && src.renameTo(target)) {
-            tally.bytes += sizeOf(target)
-            return
+        if (move && src.renameTo(existing)) {
+            tally.bytes += sizeOf(existing)
+            return true
         }
-        copyTree(src, target, tally, buffer, step)
-        if (move) deleteTree(src, countBytes = false, tally = tally, step = step)
+        copyWithRollback(src, existing, tally, buffer, token, step)
+        if (move) deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
+        return true
     }
 
-    private fun checkCancel() {
-        if (cancelled) throw InterruptedException("Cancelled")
+    private fun swapReplace(staged: File, target: File, tally: Tally, token: AtomicBoolean, step: (String) -> Unit) {
+        val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
+        val backedUp = target.renameTo(backup)
+        if (!backedUp) {
+            deleteTree(target, countBytes = false, tally = tally, token = token, step = step)
+        }
+        if (!staged.renameTo(target)) {
+            if (backedUp) backup.renameTo(target)
+            throw IllegalStateException("Could not finalize ${target.name}.")
+        }
+        if (backedUp) {
+            runCatching { backup.deleteRecursively() }
+        }
     }
 
-    private fun copyTree(src: File, dst: File, tally: Tally, buffer: ByteArray, step: (String) -> Unit) {
-        checkCancel()
+    private fun copyWithRollback(
+        src: File,
+        dst: File,
+        tally: Tally,
+        buffer: ByteArray,
+        token: AtomicBoolean,
+        step: (String) -> Unit,
+    ) {
+        val created = ArrayList<File>()
+        try {
+            copyTree(src, dst, tally, buffer, token, created, step)
+        } catch (e: Throwable) {
+            for (item in created.asReversed()) {
+                runCatching { item.deleteRecursively() }
+            }
+            throw e
+        }
+    }
+
+    private fun checkCancel(token: AtomicBoolean) {
+        if (isCancelled(token)) throw InterruptedException("Cancelled")
+    }
+
+    private fun copyTree(
+        src: File,
+        dst: File,
+        tally: Tally,
+        buffer: ByteArray,
+        token: AtomicBoolean,
+        created: MutableList<File>,
+        step: (String) -> Unit,
+    ) {
+        checkCancel(token)
         if (Files.isSymbolicLink(src.toPath())) return
         if (src.isDirectory) {
-            if (dst.isFile) dst.delete()
-            dst.mkdirs()
-            src.listFiles()?.forEach { copyTree(it, File(dst, it.name), tally, buffer, step) }
+            val existedBefore = dst.exists()
+            if (dst.isFile && !dst.delete()) {
+                throw IllegalStateException("Could not replace file ${dst.name}.")
+            }
+            if (!dst.isDirectory && !dst.mkdirs()) {
+                throw IllegalStateException("Could not create folder ${dst.name}.")
+            }
+            if (!existedBefore) created.add(dst)
+            val children = src.listFiles()
+                ?: throw IllegalStateException("Could not read folder ${src.name}.")
+            children.forEach { copyTree(it, File(dst, it.name), tally, buffer, token, created, step) }
         } else if (src.isFile) {
-            if (dst.isDirectory) dst.deleteRecursively()
+            val existedBefore = dst.exists()
             step(src.name)
             val part = File(dst.parentFile, "${dst.name}.cronos-part")
             try {
                 FileInputStream(src).use { input ->
                     FileOutputStream(part).use { output ->
                         while (true) {
-                            checkCancel()
+                            checkCancel(token)
                             val n = input.read(buffer)
                             if (n < 0) break
                             output.write(buffer, 0, n)
@@ -210,10 +328,23 @@ object FileTransfer {
                         }
                     }
                 }
-                if (dst.exists()) dst.delete()
-                if (!part.renameTo(dst)) {
-                    throw IllegalStateException("Could not finalize ${dst.name}.")
+                if (dst.exists()) {
+                    val backup = File(dst.parentFile, ".cronos-bak-${System.nanoTime()}-${dst.name}")
+                    val backedUp = dst.renameTo(backup)
+                    if (!backedUp && !dst.deleteRecursively()) {
+                        throw IllegalStateException("Could not replace ${dst.name}.")
+                    }
+                    if (!part.renameTo(dst)) {
+                        if (backedUp) backup.renameTo(dst)
+                        throw IllegalStateException("Could not finalize ${dst.name}.")
+                    }
+                    if (backedUp) runCatching { backup.deleteRecursively() }
+                } else {
+                    if (!part.renameTo(dst)) {
+                        throw IllegalStateException("Could not finalize ${dst.name}.")
+                    }
                 }
+                if (!existedBefore) created.add(dst)
             } catch (e: Throwable) {
                 part.delete()
                 throw e
@@ -221,10 +352,12 @@ object FileTransfer {
         }
     }
 
-    private fun deleteTree(f: File, countBytes: Boolean, tally: Tally, step: (String) -> Unit) {
-        checkCancel()
+    private fun deleteTree(f: File, countBytes: Boolean, tally: Tally, token: AtomicBoolean, step: (String) -> Unit) {
+        checkCancel(token)
         if (f.isDirectory && !Files.isSymbolicLink(f.toPath())) {
-            f.listFiles()?.forEach { deleteTree(it, countBytes, tally, step) }
+            val children = f.listFiles()
+                ?: throw IllegalStateException("Could not read folder ${f.name}.")
+            children.forEach { deleteTree(it, countBytes, tally, token, step) }
         } else if (f.isFile && countBytes) {
             tally.bytes += f.length()
         }

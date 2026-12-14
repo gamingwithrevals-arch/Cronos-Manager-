@@ -123,9 +123,11 @@ object CacheCleaner {
 
             try {
                 val before = queryPackageCache(context, packageName)
-                cleanExternalCache(packageName)
-                if (isRoot) {
-                    cleanPrivateCacheRoot(packageName)
+                val extResult = cleanExternalCache(packageName)
+                val privResult = if (isRoot) cleanPrivateCacheRoot(packageName) else null
+                if (extResult.isFailure && (privResult == null || privResult.isFailure)) {
+                    throw (privResult?.exceptionOrNull() ?: extResult.exceptionOrNull()
+                        ?: IllegalStateException("Elevated cache clean command failed."))
                 }
                 delay(400L)
                 val after = queryPackageCache(context, packageName)
@@ -166,6 +168,8 @@ object CacheCleaner {
 
             try {
                 // Stage 1: Clear public /Android/data/<pkg>/cache (and private /data/user/0/<pkg>/cache if Root)
+                var succeededCommands = 0
+                var lastError: Throwable? = null
                 targetApps.forEachIndexed { index, app ->
                     _progress.value = CacheCleanProgress(
                         running = true,
@@ -176,8 +180,12 @@ object CacheCleaner {
                     )
                     val beforeApp = queryPackageCache(context, app.packageName)
                     cleanExternalCache(app.packageName)
+                        .onSuccess { succeededCommands++ }
+                        .onFailure { lastError = it }
                     if (isRoot) {
                         cleanPrivateCacheRoot(app.packageName)
+                            .onSuccess { succeededCommands++ }
+                            .onFailure { lastError = it }
                     }
                     val afterApp = queryPackageCache(context, app.packageName)
                     freedRunning += (beforeApp - afterApp).coerceAtLeast(0L)
@@ -191,10 +199,18 @@ object CacheCleaner {
                     totalCount = totalSteps,
                     freedSoFar = freedRunning,
                 )
-                PrivilegedFileAccess.runElevatedShell(
-                    script = "pm trim-caches 99999999999999 >/dev/null 2>&1 || pm trim-caches 4096G >/dev/null 2>&1 || true",
+                val trimResult = PrivilegedFileAccess.runElevatedShell(
+                    script = "pm trim-caches 99999999999999 >/dev/null 2>&1 || pm trim-caches 4096G >/dev/null 2>&1",
                     timeoutMillis = 12_000L,
                 )
+                trimResult
+                    .onSuccess { succeededCommands++ }
+                    .onFailure { lastError = it }
+                if (succeededCommands == 0 && lastError != null) {
+                    throw IllegalStateException(
+                        lastError?.message ?: "Elevated cache cleanup commands failed via $method.",
+                    )
+                }
 
                 // Stage 3: Poll StorageStats because pm trim-caches executes asynchronously in Android
                 _progress.value = CacheCleanProgress(
@@ -247,26 +263,28 @@ object CacheCleaner {
         }
     }
 
-    private fun cleanExternalCache(packageName: String) {
+    private fun cleanExternalCache(packageName: String): Result<String> {
         val cacheDir = "/storage/emulated/0/Android/data/$packageName/cache"
         val codeCacheDir = "/storage/emulated/0/Android/data/$packageName/code_cache"
         val script = buildString {
-            appendLine("if [ -d '$cacheDir' ]; then rm -rf '$cacheDir'/* '$cacheDir'/.[!.]* 2>/dev/null || true; fi")
-            appendLine("if [ -d '$codeCacheDir' ]; then rm -rf '$codeCacheDir'/* '$codeCacheDir'/.[!.]* 2>/dev/null || true; fi")
-            appendLine("true")
+            appendLine("err=0")
+            appendLine("if [ -d '$cacheDir' ]; then find '$cacheDir' -mindepth 1 -maxdepth 1 -exec rm -rf {} + || err=1; fi")
+            appendLine("if [ -d '$codeCacheDir' ]; then find '$codeCacheDir' -mindepth 1 -maxdepth 1 -exec rm -rf {} + || err=1; fi")
+            appendLine("exit \$err")
         }
-        PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
+        return PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
     }
 
-    private fun cleanPrivateCacheRoot(packageName: String) {
+    private fun cleanPrivateCacheRoot(packageName: String): Result<String> {
         val cacheDir = "/data/user/0/$packageName/cache"
         val codeCacheDir = "/data/user/0/$packageName/code_cache"
         val script = buildString {
-            appendLine("if [ -d '$cacheDir' ]; then rm -rf '$cacheDir'/* '$cacheDir'/.[!.]* 2>/dev/null || true; fi")
-            appendLine("if [ -d '$codeCacheDir' ]; then rm -rf '$codeCacheDir'/* '$codeCacheDir'/.[!.]* 2>/dev/null || true; fi")
-            appendLine("true")
+            appendLine("err=0")
+            appendLine("if [ -d '$cacheDir' ]; then find '$cacheDir' -mindepth 1 -maxdepth 1 -exec rm -rf {} + || err=1; fi")
+            appendLine("if [ -d '$codeCacheDir' ]; then find '$codeCacheDir' -mindepth 1 -maxdepth 1 -exec rm -rf {} + || err=1; fi")
+            appendLine("exit \$err")
         }
-        PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
+        return PrivilegedFileAccess.runElevatedShell(script = script, timeoutMillis = 5_000L)
     }
 
     private fun queryPackageCache(context: Context, packageName: String): Long {

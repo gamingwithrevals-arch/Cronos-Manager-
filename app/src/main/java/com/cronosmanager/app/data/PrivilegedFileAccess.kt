@@ -440,13 +440,36 @@ object PrivilegedFileAccess {
             name=${'$'}{src##*/}
             target="${'$'}dest/${'$'}name"
             if [ "${'$'}src" = "${'$'}target" ]; then
-                if [ "${'$'}action" = move ]; then exit 0; fi
+                if [ "${'$'}action" = move ]; then echo "CRONOS_SKIPPED"; exit 0; fi
                 policy=keep
             fi
             if [ -e "${'$'}target" ] || [ -L "${'$'}target" ]; then
                 case "${'$'}policy" in
-                    skip) exit 0 ;;
-                    replace) rm -rf "${'$'}target" ;;
+                    skip)
+                        echo "CRONOS_SKIPPED"
+                        exit 0
+                        ;;
+                    replace)
+                        tmp="${'$'}dest/.cronos-tmp-${'$'}${'$'}-${'$'}name"
+                        bak="${'$'}dest/.cronos-bak-${'$'}${'$'}-${'$'}name"
+                        rm -rf "${'$'}tmp" "${'$'}bak"
+                        if [ "${'$'}action" = move ]; then
+                            mv "${'$'}src" "${'$'}tmp" || { rm -rf "${'$'}tmp"; exit 3; }
+                        else
+                            cp -R "${'$'}src" "${'$'}tmp" || { rm -rf "${'$'}tmp"; exit 3; }
+                        fi
+                        if ! mv "${'$'}target" "${'$'}bak"; then
+                            if [ "${'$'}action" = move ] && [ ! -e "${'$'}src" ]; then mv "${'$'}tmp" "${'$'}src"; else rm -rf "${'$'}tmp"; fi
+                            exit 4
+                        fi
+                        if ! mv "${'$'}tmp" "${'$'}target"; then
+                            mv "${'$'}bak" "${'$'}target"
+                            if [ "${'$'}action" = move ] && [ ! -e "${'$'}src" ]; then mv "${'$'}tmp" "${'$'}src"; else rm -rf "${'$'}tmp"; fi
+                            exit 5
+                        fi
+                        rm -rf "${'$'}bak"
+                        exit 0
+                        ;;
                     keep)
                         dot=${'$'}{name##*.}
                         if [ "${'$'}dot" != "${'$'}name" ]; then base=${'$'}{name%.*}; ext=".${'$'}dot"
@@ -463,7 +486,15 @@ object PrivilegedFileAccess {
                             if [ "${'$'}action" = move ]; then rm -rf "${'$'}src" || exit 4; fi
                             exit 0
                         fi
-                        rm -rf "${'$'}target"
+                        tmp="${'$'}dest/.cronos-tmp-${'$'}${'$'}-${'$'}name"
+                        bak="${'$'}dest/.cronos-bak-${'$'}${'$'}-${'$'}name"
+                        rm -rf "${'$'}tmp" "${'$'}bak"
+                        cp -R "${'$'}src" "${'$'}tmp" || { rm -rf "${'$'}tmp"; exit 3; }
+                        if ! mv "${'$'}target" "${'$'}bak"; then rm -rf "${'$'}tmp"; exit 4; fi
+                        if ! mv "${'$'}tmp" "${'$'}target"; then mv "${'$'}bak" "${'$'}target"; rm -rf "${'$'}tmp"; exit 5; fi
+                        rm -rf "${'$'}bak"
+                        if [ "${'$'}action" = move ]; then rm -rf "${'$'}src" || exit 6; fi
+                        exit 0
                         ;;
                 esac
             fi
@@ -485,7 +516,7 @@ object PrivilegedFileAccess {
             ),
         ).map { result ->
             if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("The file operation failed."))
-            true
+            !result.stdout.contains("CRONOS_SKIPPED")
         }
     }
 
