@@ -62,6 +62,8 @@ import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.formatBytes
 import java.io.File
 import kotlin.math.roundToInt
+import androidx.compose.runtime.key
+import androidx.compose.ui.unit.Dp
 
 private data class TreemapNode(
     val name: String,
@@ -219,78 +221,29 @@ internal fun StorageHeatMapView(
                 }
 
                 tiles.forEach { tile ->
-                    val wPx = (tile.w - gapPx).coerceAtLeast(2f)
-                    val hPx = (tile.h - gapPx).coerceAtLeast(2f)
-                    val wDp = with(density) { wPx.toDp() }
-                    val hDp = with(density) { hPx.toDp() }
-                    val share = tile.node.size.toFloat() / totalInView.toFloat()
-                    val accent = treemapAccent(tile.node, share)
-                    val isSelected = selectedFile?.path == tile.node.path && !tile.node.isDir
-
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(tile.x.roundToInt(), tile.y.roundToInt()) }
-                            .size(width = wDp, height = hDp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        accent.copy(alpha = if (isSelected) 0.48f else 0.30f),
-                                        accent.copy(alpha = if (isSelected) 0.28f else 0.14f),
-                                    ),
-                                ),
-                            )
-                            .border(
-                                width = if (isSelected) 1.4.dp else 0.8.dp,
-                                color = accent.copy(alpha = if (isSelected) 0.95f else 0.45f),
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .bounceClick(enabled = !tile.node.isOther, pressedScale = 0.95f) {
+                    key(tile.node.path) {
+                        val wPx = (tile.w - gapPx).coerceAtLeast(2f)
+                        val hPx = (tile.h - gapPx).coerceAtLeast(2f)
+                        val wDp = with(density) { wPx.toDp() }
+                        val hDp = with(density) { hPx.toDp() }
+                        val share = tile.node.size.toFloat() / totalInView.toFloat()
+                        val accent = treemapAccent(tile.node, share)
+                        val isSelected = selectedFile?.path == tile.node.path && !tile.node.isDir
+                        TreemapTileView(
+                            tile = tile,
+                            wDp = wDp,
+                            hDp = hDp,
+                            accent = accent,
+                            isSelected = isSelected,
+                            onTap = {
                                 if (tile.node.isDir) {
                                     selectedFile = null
                                     currentPath = tile.node.path
                                 } else {
                                     selectedFile = if (isSelected) null else tile.node
                                 }
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                    ) {
-                        if (wDp >= 44.dp && hDp >= 26.dp) {
-                            Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (tile.node.isDir && wDp >= 58.dp) {
-                                        Icon(
-                                            Icons.Rounded.Folder,
-                                            contentDescription = null,
-                                            tint = accent,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                        Spacer(Modifier.width(3.dp))
-                                    }
-                                    Text(
-                                        text = tile.node.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (hDp >= 38.dp) {
-                                    Text(
-                                        text = formatBytes(tile.node.size),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accent,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
+                            },
+                        )
                     }
                 }
             }
@@ -459,5 +412,75 @@ private fun treemapAccent(node: TreemapNode, share: Float): Color {
         ext in setOf("apk", "xapk", "apks") -> Success
         ext in setOf("mp4", "mkv", "mov", "webm", "avi", "mp3", "flac", "wav") -> Color(0xFFA855F7)
         else -> Color(0xFF38BDF8)
+    }
+}
+
+@Composable
+private fun TreemapTileView(
+    tile: TreemapTile,
+    wDp: Dp,
+    hDp: Dp,
+    accent: Color,
+    isSelected: Boolean,
+    onTap: () -> Unit,
+) {
+    val bgBrush = remember(accent, isSelected) {
+        Brush.linearGradient(
+            colors = listOf(
+                accent.copy(alpha = if (isSelected) 0.48f else 0.30f),
+                accent.copy(alpha = if (isSelected) 0.28f else 0.14f),
+            ),
+        )
+    }
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(tile.x.roundToInt(), tile.y.roundToInt()) }
+            .size(width = wDp, height = hDp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgBrush)
+            .border(
+                width = if (isSelected) 1.4.dp else 0.8.dp,
+                color = accent.copy(alpha = if (isSelected) 0.95f else 0.45f),
+                shape = RoundedCornerShape(8.dp),
+            )
+            .bounceClick(enabled = !tile.node.isOther, pressedScale = 0.95f, onClick = onTap)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        if (wDp >= 44.dp && hDp >= 26.dp) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (tile.node.isDir && wDp >= 58.dp) {
+                        Icon(
+                            Icons.Rounded.Folder,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                    }
+                    Text(
+                        text = tile.node.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hDp >= 38.dp) {
+                    Text(
+                        text = formatBytes(tile.node.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }

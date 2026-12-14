@@ -188,6 +188,8 @@ fun DashboardScreen(
         space = loadedSpace
         externalDrives = loadedDrives
         if (granted) {
+            // Let the first 120Hz frames settle before kicking off background scans
+            delay(300L)
             pausedArchives = runCatching { HalfExtracted.scan() }.getOrDefault(emptyList())
             val rootFile = File(rootPath)
             runCatching { quickAnalyzeStorage(context, rootFile) }

@@ -42,10 +42,18 @@ import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.util.isArchive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 private enum class ThumbKind { Apk, Image, Video, Other }
 
-private val thumbCache = LruCache<String, ImageBitmap>(160)
+// 24 MB byte-bounded thumbnail cache (measured in KB)
+private val thumbCache = object : LruCache<String, ImageBitmap>(24 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val thumbDispatcher = Dispatchers.IO.limitedParallelism(3)
 
 private val audioExtensions = setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus")
 
@@ -80,7 +88,7 @@ fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
 
     val thumb by produceState<ImageBitmap?>(initialValue = cached, cacheKey, kind) {
         if (value != null || kind == ThumbKind.Other) return@produceState
-        value = withContext(Dispatchers.IO) { loadThumb(context, item, kind, px, cacheKey) }
+        value = withContext(thumbDispatcher) { loadThumb(context, item, kind, px, cacheKey) }
     }
     val tint = if (item.directory) CronosCyan else Color(0xFF9CC7FF)
     Box(

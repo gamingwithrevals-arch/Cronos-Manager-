@@ -209,6 +209,11 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.composed
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private object ExtractionHint {
     var applied: String? = null
@@ -514,16 +519,22 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
     val needsMeasure = initial.any { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
     if (needsMeasure) {
         val sized = withContext(Dispatchers.IO) {
-            val out = ArrayList<FileItem>(initial.size)
-            for (item in initial) {
-                if (!isActive) return@withContext null
-                if (item.directory) {
-                    out.add(item.copy(size = FolderSizeCache.measure(item.path, item.modified)))
-                } else {
-                    out.add(item)
-                }
+            val sem = Semaphore(4)
+            val measured = coroutineScope {
+                initial.map { item ->
+                    if (!item.directory || FolderSizeCache.cached(item.path, item.modified) != null) {
+                        async { item }
+                    } else {
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                if (!isActive) item
+                                else item.copy(size = FolderSizeCache.measure(item.path, item.modified))
+                            }
+                        }
+                    }
+                }.awaitAll()
             }
-            FileSort.sort(out, opts.sort, opts.descending)
+            if (!isActive) null else FileSort.sort(measured, opts.sort, opts.descending)
         }
         if (sized != null) {
             data.entries = sized
@@ -622,17 +633,34 @@ private fun copyOne(
             } else {
                 policy
             }
-            val staging = File(context.cacheDir, "mount-transfer-${System.nanoTime()}").apply { mkdirs() }
-            try {
-                val staged = SafTree.copyFromTree(
-                    context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
-                ).getOrThrow()
-                SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
-                if (move) {
-                    SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
+            val directResult = SafTree.copyTreeToTree(
+                context = context,
+                srcTreeUri = tree,
+                srcDocId = docId,
+                name = info.first,
+                isDirectory = info.second,
+                destParentDocUri = destUri,
+                policy = effectivePolicy,
+                move = move,
+                onBytes = onBytes,
+                onFile = onFile,
+            )
+            if (directResult.isFailure) {
+                val err = directResult.exceptionOrNull()
+                if (err is InterruptedException || FileTransfer.isCancelled()) throw (err ?: InterruptedException("Cancelled"))
+                // Fallback to cache staging only if a picky SAF provider rejects direct streaming
+                val staging = File(context.cacheDir, "mount-transfer-${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    val staged = SafTree.copyFromTree(
+                        context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
+                    ).getOrThrow()
+                    SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
+                    if (move) {
+                        SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
+                    }
+                } finally {
+                    staging.deleteRecursively()
                 }
-            } finally {
-                staging.deleteRecursively()
             }
         } else {
             val destDir = File(dest)
@@ -731,9 +759,7 @@ private fun performTransfer(
             val name = displayNameOf(context, src)
             if (policy == ConflictPolicy.Skip && name.lowercase() in existingNames) continue
             val itemBytes = if (SafStorage.isSaf(src)) {
-                val sz = SafTree.sizeOf(context, Uri.parse(src))
-                // SAF -> SAF reads into cache then writes to destination (2x streamed bytes)
-                if (destMounted) sz * 2L else sz
+                SafTree.sizeOf(context, Uri.parse(src))
             } else {
                 FileTransfer.sizeOf(File(src))
             }
@@ -1441,7 +1467,7 @@ fun FileManagerScreen(
                 mountUris = mounts,
                 priorityMountUri = activeMount,
             ) { name -> name.contains(typed, ignoreCase = true) }
-                .collect { searchResults = FileSort.sort(it, sortMode, descending) }
+                .collect { batchFound -> searchResults = withContext(Dispatchers.Default) { FileSort.sort(batchFound, sortMode, descending) } }
             searching = false
         }
     }
@@ -2420,13 +2446,15 @@ private fun PaneView(
                                 }
                             }
                         }
+                        val selectedSet = sel.selected.toHashSet()
+                        val highlightSet = RecentHighlightStore.paths.toHashSet()
                         itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
                             EntryRow(
                                 modifier = Modifier.animateItem(),
                                 item = item,
                                 selecting = sel.selecting,
-                                checked = item.path in sel.selected,
-                                isNew = item.path in RecentHighlightStore.paths,
+                                checked = item.path in selectedSet,
+                                isNew = item.path in highlightSet,
                                 compact = compact,
                                 canRename = category == null,
                                 swipedOpen = swipedPath == item.path,
