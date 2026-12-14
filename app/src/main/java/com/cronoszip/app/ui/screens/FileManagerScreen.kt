@@ -322,7 +322,13 @@ private class SelectionState {
 
 private data class Clip(val paths: List<String>, val cut: Boolean)
 private data class PendingTransfer(val paths: List<String>, val cut: Boolean, val dest: String, val names: List<String>)
-private data class FilesChipSpec(val text: String, val selected: Boolean, val onClick: () -> Unit)
+private data class FilesChipSpec(
+    val text: String,
+    val selected: Boolean,
+    val icon: ImageVector,
+    val accent: Color = CronosCyan,
+    val onClick: () -> Unit,
+)
 
 private object MountStore {
     private const val PREFS = "cronoszip.mounts"
@@ -1247,12 +1253,44 @@ fun FileManagerScreen(
         !SafStorage.isSaf(activePane.path) && insideRoot(activePane.path)
     val showRootChip = accessStatus.rootActive || accessStatus.shizukuPermission
     val unifiedLocationChips = buildList {
-        add(FilesChipSpec("Internal", internalSelected) { jump(null) })
+        add(
+            FilesChipSpec(
+                text = "Internal",
+                selected = internalSelected,
+                icon = Icons.Rounded.Storage,
+                accent = CronosCyan,
+            ) { jump(null) },
+        )
         if (showRootChip) {
-            add(FilesChipSpec("Root", isSystemRootPath) { jumpToPath("/") })
+            add(
+                FilesChipSpec(
+                    text = "Root",
+                    selected = isSystemRootPath,
+                    icon = Icons.Rounded.Shield,
+                    accent = CronosBlue,
+                ) { jumpToPath("/") },
+            )
         }
-        activePane.category?.let { activeCat -> add(FilesChipSpec("${activeCat.label} ×", true) { jump(null) }) }
-        mounts.forEach { uri -> add(FilesChipSpec(mountLabels[uri] ?: "Storage", activeMount == uri) { openMount(uri) }) }
+        activePane.category?.let { activeCat ->
+            add(
+                FilesChipSpec(
+                    text = activeCat.label,
+                    selected = true,
+                    icon = Icons.Rounded.Close,
+                    accent = Warning,
+                ) { jump(null) },
+            )
+        }
+        mounts.forEach { uri ->
+            add(
+                FilesChipSpec(
+                    text = mountLabels[uri] ?: "Storage",
+                    selected = activeMount == uri,
+                    icon = Icons.Rounded.FolderOpen,
+                    accent = CronosCyan,
+                ) { openMount(uri) },
+            )
+        }
     }
 
     val upA = if (paneA.category == null) upTargetOf(paneA) else null
@@ -2462,8 +2500,100 @@ private fun SearchRow(icon: ImageVector, title: String, subtitle: String, onClic
 
 @Composable
 private fun FilesChipStrip(chips: List<FilesChipSpec>) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(chips) { chip -> GlassChip(chip.text, chip.selected, onClick = chip.onClick) }
+    val haptics = LocalHapticFeedback.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassSurface(16.dp)
+            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .padding(4.dp),
+    ) {
+        if (chips.size <= 3) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                chips.forEach { chip ->
+                    StorageSwitcherSegment(
+                        chip = chip,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (!chip.selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            chip.onClick()
+                        },
+                    )
+                }
+            }
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                items(chips) { chip ->
+                    StorageSwitcherSegment(
+                        chip = chip,
+                        onClick = {
+                            if (!chip.selected) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            chip.onClick()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageSwitcherSegment(
+    chip: FilesChipSpec,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val bg by animateColorAsState(
+        targetValue = if (chip.selected) chip.accent.copy(alpha = 0.18f) else Color.Transparent,
+        animationSpec = tween(170),
+        label = "storageSegBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (chip.selected) chip.accent.copy(alpha = 0.45f) else Color.Transparent,
+        animationSpec = tween(170),
+        label = "storageSegBorder",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (chip.selected) TextPrimary else TextSecondary,
+        animationSpec = tween(170),
+        label = "storageSegText",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (chip.selected) chip.accent else TextSecondary,
+        animationSpec = tween(170),
+        label = "storageSegIcon",
+    )
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(0.9.dp, borderColor, RoundedCornerShape(12.dp))
+            .bounceClick(pressedScale = 0.94f, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = chip.icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(15.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = chip.text,
+            style = MaterialTheme.typography.labelMedium,
+            color = contentColor,
+            fontWeight = if (chip.selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
