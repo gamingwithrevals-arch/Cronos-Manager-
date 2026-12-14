@@ -114,6 +114,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.graphicsLayer
+import com.cronosmanager.app.service.CacheCleanerAccessibilityService
 
 @Composable
 fun StorageUsageRing(
@@ -836,27 +837,42 @@ fun StorageAnalyzerDialog(
                                         color = TextPrimary,
                                         fontWeight = FontWeight.Bold,
                                     )
+                                    val accReady = CacheCleanerAccessibilityService.isEnabled(context)
+                                    val anyCleanReady = shizukuReady || accReady
                                     Text(
-                                        text = if (shizukuReady) "Shizuku / Root active · Safe cache trim" else "Requires Shizuku or Root access",
+                                        text = when {
+                                            PrivilegedFileAccess.isRootActive() -> "Root active · Full cache clean"
+                                            shizukuReady && accReady -> "Shizuku + Accessibility · Full cache clean"
+                                            shizukuReady -> "Shizuku active · Safe cache trim"
+                                            accReady -> "Accessibility active · Auto cache clean"
+                                            else -> "Requires Shizuku, Root, or Accessibility"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (shizukuReady) Success else Warning,
+                                        color = if (anyCleanReady) Success else Warning,
                                     )
                                 }
                             }
 
+                            val accReadyNow = CacheCleanerAccessibilityService.isEnabled(context)
+                            val anyReadyNow = shizukuReady || accReadyNow
+
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Cleans public Android/data caches and triggers Android's pm trim-caches (with Root, also clears private /data caches). Tap Clear on any remaining app to wipe its external cache or jump straight to its Android Storage page.",
+                                text = if (accReadyNow) {
+                                    "Cleans public Android/data caches via Shizuku, then automatically taps Clear cache in Settings for any leftover private app caches."
+                                } else {
+                                    "Cleans public Android/data caches via Shizuku/Root. Enable Accessibility automation to auto-clear leftover private app caches without Root."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                             )
                             Spacer(Modifier.height(12.dp))
 
-                            if (shizukuReady) {
+                            if (anyReadyNow) {
                                 PrimaryButton(
                                     text = if (cacheCleaning) "Cleaning all app caches…" else "Clean all app cache",
                                     modifier = Modifier.fillMaxWidth(),
-                                    enabled = canClean,
+                                    enabled = !cacheCleaning,
                                 ) {
                                     cacheCleaning = true
                                     cacheError = null
@@ -874,13 +890,23 @@ fun StorageAnalyzerDialog(
                                         cacheCleaning = false
                                     }
                                 }
+                                if (!PrivilegedFileAccess.isRootActive() && !accReadyNow) {
+                                    Spacer(Modifier.height(8.dp))
+                                    SecondaryButton(
+                                        text = "Enable Accessibility (deep clean)",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = { CacheCleanerAccessibilityService.openAccessibilitySettings(context) },
+                                    )
+                                }
                             } else {
                                 PrimaryButton(
-                                    text = if (ShizukuHelper.isRunning()) "Grant Shizuku permission" else "Enable Shizuku in Settings",
+                                    text = if (ShizukuHelper.isRunning()) "Grant Shizuku permission" else "Enable Accessibility",
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     if (ShizukuHelper.isRunning()) {
                                         ShizukuHelper.requestPermission()
+                                    } else {
+                                        CacheCleanerAccessibilityService.openAccessibilitySettings(context)
                                     }
                                 }
                             }

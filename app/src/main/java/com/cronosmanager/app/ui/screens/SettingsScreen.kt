@@ -86,6 +86,7 @@ import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.staggeredEntrance
+import com.cronosmanager.app.service.CacheCleanerAccessibilityService
 
 @Composable
 fun SettingsScreen(
@@ -326,6 +327,32 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
+                Spacer(Modifier.height(14.dp))
+                val accEnabled = remember(accessStatus, checkingAccess) {
+                    CacheCleanerAccessibilityService.isEnabled(context)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cache cleaner automation", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (accEnabled) "Accessibility active — auto-clears leftover private app caches."
+                            else "Enable Accessibility to auto-tap Clear cache on unrooted devices.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(
+                        text = if (accEnabled) "Active" else "Off",
+                        color = if (accEnabled) Success else TextSecondary,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    text = if (accEnabled) "Manage Accessibility" else "Enable Accessibility",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { CacheCleanerAccessibilityService.openAccessibilitySettings(context) },
+                )
             }
         }
 
