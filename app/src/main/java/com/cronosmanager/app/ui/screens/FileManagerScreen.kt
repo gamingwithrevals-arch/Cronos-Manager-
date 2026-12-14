@@ -580,6 +580,7 @@ private fun copyOne(
     policy: ConflictPolicy,
     move: Boolean,
     onBytes: (Long) -> Unit = {},
+    onFile: (String) -> Unit = {},
 ): Result<Unit> = runCatching {
     if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
     val destMounted = SafStorage.isSaf(dest)
@@ -589,15 +590,16 @@ private fun copyOne(
             if (PrivilegedFileAccess.supports(src) && !localSrc.canRead()) {
                 val staging = File(context.cacheDir, "priv-transfer-${System.nanoTime()}").apply { mkdirs() }
                 try {
+                    onFile(localSrc.name)
                     PrivilegedFileAccess.transfer(TransferKind.Copy, src, staging.absolutePath, ConflictPolicy.Replace).getOrThrow()
                     val staged = File(staging, localSrc.name)
-                    SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false, onBytes = onBytes).getOrThrow()
+                    SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
                     if (move) PrivilegedFileAccess.delete(src).getOrThrow()
                 } finally {
                     staging.deleteRecursively()
                 }
             } else {
-                SafTree.copyToTree(context, localSrc, Uri.parse(dest), policy, move = move, onBytes = onBytes).getOrThrow()
+                SafTree.copyToTree(context, localSrc, Uri.parse(dest), policy, move = move, onBytes = onBytes, onFile = onFile).getOrThrow()
             }
         } else {
             val kind = if (move) TransferKind.Move else TransferKind.Copy
@@ -622,9 +624,9 @@ private fun copyOne(
             val staging = File(context.cacheDir, "mount-transfer-${System.nanoTime()}").apply { mkdirs() }
             try {
                 val staged = SafTree.copyFromTree(
-                    context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes,
+                    context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
                 ).getOrThrow()
-                SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes).getOrThrow()
+                SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
                 if (move) {
                     SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
                 }
@@ -637,7 +639,7 @@ private fun copyOne(
                 val staging = File(context.cacheDir, "saf-to-priv-${System.nanoTime()}").apply { mkdirs() }
                 try {
                     val staged = SafTree.copyFromTree(
-                        context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes,
+                        context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
                     ).getOrThrow()
                     PrivilegedFileAccess.transfer(TransferKind.Copy, staged.absolutePath, dest, policy).getOrThrow()
                     if (move) {
@@ -648,7 +650,7 @@ private fun copyOne(
                 }
             } else {
                 SafTree.copyFromTree(
-                    context, tree, docId, info.first, info.second, destDir, policy, move = move, onBytes = onBytes,
+                    context, tree, docId, info.first, info.second, destDir, policy, move = move, onBytes = onBytes, onFile = onFile,
                 ).getOrThrow()
             }
         }
@@ -690,30 +692,68 @@ private fun performTransfer(
     }
     FileTransfer.resetCancel()
     val title = if (cut) "Moving" else "Copying"
-    val existingNames = if (policy == ConflictPolicy.Skip) {
-        val names = paths.map { displayNameOf(context, it) }
-        if (SafStorage.isSaf(dest)) SafTree.conflicts(context, names, Uri.parse(dest)).toSet()
-        else names.filter { File(dest, it).exists() }.toSet()
-    } else {
-        emptySet()
-    }
+    val destMounted = SafStorage.isSaf(dest)
     return runCatching {
+        onProgress(TransferProgress(title, "Calculating size…", 0L, 0L, 0, paths.size))
+        val existingNames = if (policy == ConflictPolicy.Skip) {
+            val names = paths.map { displayNameOf(context, it) }
+            if (destMounted) SafTree.conflicts(context, names, Uri.parse(dest)).toSet()
+            else names.filter { File(dest, it).exists() }.toSet()
+        } else {
+            emptySet()
+        }
+
+        // Pre-calculate total bytes so the progress bar moves smoothly from 0% to 100%
+        var totalBytes = 0L
+        for (src in paths) {
+            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+            val name = displayNameOf(context, src)
+            if (policy == ConflictPolicy.Skip && name in existingNames) continue
+            val itemBytes = if (SafStorage.isSaf(src)) {
+                val sz = SafTree.sizeOf(context, Uri.parse(src))
+                // SAF -> SAF reads into cache then writes to destination (2x streamed bytes)
+                if (destMounted) sz * 2L else sz
+            } else {
+                FileTransfer.sizeOf(File(src))
+            }
+            totalBytes += itemBytes
+        }
+
         var transferredBytes = 0L
         var lastReportAt = 0L
         paths.forEachIndexed { index, src ->
             if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
-            onProgress(TransferProgress(title, name, transferredBytes, 0L, index, paths.size))
+            var currentLabel = name
+            onProgress(TransferProgress(title, currentLabel, transferredBytes, totalBytes, index, paths.size))
             if (policy == ConflictPolicy.Skip && name in existingNames) return@forEachIndexed
-            copyOne(context, src, dest, policy, move = cut) { delta ->
-                transferredBytes += delta
-                val now = System.currentTimeMillis()
-                if (now - lastReportAt > 120L) {
-                    lastReportAt = now
-                    onProgress(TransferProgress(title, name, transferredBytes, 0L, index, paths.size))
-                }
-            }.getOrThrow()
-            onProgress(TransferProgress(title, name, transferredBytes, 0L, index + 1, paths.size))
+            copyOne(
+                context = context,
+                src = src,
+                dest = dest,
+                policy = policy,
+                move = cut,
+                onBytes = { delta ->
+                    transferredBytes += delta
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportAt > 100L) {
+                        lastReportAt = now
+                        val clamped = if (totalBytes > 0L) transferredBytes.coerceAtMost(totalBytes) else transferredBytes
+                        onProgress(TransferProgress(title, currentLabel, clamped, totalBytes, index, paths.size))
+                    }
+                },
+                onFile = { subFile ->
+                    currentLabel = subFile
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportAt > 100L) {
+                        lastReportAt = now
+                        val clamped = if (totalBytes > 0L) transferredBytes.coerceAtMost(totalBytes) else transferredBytes
+                        onProgress(TransferProgress(title, currentLabel, clamped, totalBytes, index, paths.size))
+                    }
+                },
+            ).getOrThrow()
+            val clampedDone = if (totalBytes > 0L) transferredBytes.coerceAtMost(totalBytes) else transferredBytes
+            onProgress(TransferProgress(title, name, clampedDone, totalBytes, index + 1, paths.size))
         }
         paths.size
     }
@@ -1192,13 +1232,16 @@ fun FileManagerScreen(
                 val srcNames = paths.map { displayNameOf(context, it) }
                 when {
                     SafStorage.isSaf(dest) -> SafTree.conflicts(context, srcNames, Uri.parse(dest))
-                    PrivilegedFileAccess.supports(dest) && !File(dest).canRead() -> {
+                    PrivilegedFileAccess.supports(dest) && File(dest).listFiles() == null -> {
                         val existing = runCatching {
                             PrivilegedFileAccess.list(dest, ListOptions(showHidden = true))
-                        }.getOrNull()?.map { it.name }?.toSet().orEmpty()
-                        srcNames.filter { it in existing }
+                        }.getOrNull()?.map { it.name.lowercase() }?.toSet().orEmpty()
+                        srcNames.filter { it.lowercase() in existing }
                     }
-                    else -> srcNames.filter { File(dest, it).exists() }
+                    else -> {
+                        val existingLower = File(dest).list().orEmpty().map { it.lowercase() }.toSet()
+                        srcNames.filter { File(dest, it).exists() || it.lowercase() in existingLower }
+                    }
                 }
             }
             if (names.isNotEmpty()) pending = PendingTransfer(paths, cut, dest, names)
@@ -3226,6 +3269,7 @@ private fun PermissionCard(onAllow: () -> Unit) {
 
 @Composable
 private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
+    val determinate = p.totalBytes > 0L || (p.totalItems > 0 && p.doneItems > 0)
     val fraction = when {
         p.totalBytes > 0L -> (p.doneBytes.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f)
         p.totalItems > 0 -> (p.doneItems.toFloat() / p.totalItems.toFloat()).coerceIn(0f, 1f)
@@ -3234,13 +3278,26 @@ private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
     Column(Modifier.fillMaxWidth().glassSurface(18.dp).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${p.title}… ${p.doneItems} of ${p.totalItems}", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
-            Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = CronosCyan)
+            Text(
+                text = if (determinate) "${(fraction * 100).toInt()}%" else "Working…",
+                style = MaterialTheme.typography.labelMedium,
+                color = CronosCyan,
+            )
         }
         Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
+        if (determinate) {
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
+        }
         Spacer(Modifier.height(5.dp))
+        val detail = when {
+            p.totalBytes > 0L -> "${formatBytes(p.doneBytes)} of ${formatBytes(p.totalBytes)} · ${p.current}"
+            p.doneBytes > 0L -> "${formatBytes(p.doneBytes)} · ${p.current}"
+            else -> p.current
+        }
         Text(
-            if (p.totalBytes > 0L) "${formatBytes(p.doneBytes)} of ${formatBytes(p.totalBytes)} · ${p.current}" else p.current,
+            text = detail,
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             maxLines = 1,

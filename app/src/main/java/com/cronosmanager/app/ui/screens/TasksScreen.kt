@@ -393,6 +393,7 @@ fun TasksScreen(
         }
 
         transfer?.let { p ->
+            val determinate = p.totalBytes > 0L || (p.totalItems > 0 && p.doneItems > 0)
             val fraction = when {
                 p.totalBytes > 0L -> (p.doneBytes.toFloat() / p.totalBytes.toFloat()).coerceIn(0f, 1f)
                 p.totalItems > 0 -> (p.doneItems.toFloat() / p.totalItems.toFloat()).coerceIn(0f, 1f)
@@ -411,18 +412,31 @@ fun TasksScreen(
                     }
                     Spacer(Modifier.width(11.dp))
                     Text("${p.title} (${p.doneItems}/${p.totalItems})", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    StatusPill("${(fraction * 100).toInt()}%", CronosCyan)
+                    StatusPill(if (determinate) "${(fraction * 100).toInt()}%" else "…", CronosCyan)
                 }
                 Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
-                    color = CronosCyan,
-                    trackColor = Color.White.copy(alpha = 0.08f),
-                )
+                if (determinate) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        color = CronosCyan,
+                        trackColor = Color.White.copy(alpha = 0.08f),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        color = CronosCyan,
+                        trackColor = Color.White.copy(alpha = 0.08f),
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
+                val detail = when {
+                    p.totalBytes > 0L -> "${formatBytes(p.doneBytes)} / ${formatBytes(p.totalBytes)} · ${p.current}"
+                    p.doneBytes > 0L -> "${formatBytes(p.doneBytes)} · ${p.current}"
+                    else -> p.current
+                }
                 Text(
-                    text = if (p.totalBytes > 0L) "${formatBytes(p.doneBytes)} / ${formatBytes(p.totalBytes)} · ${p.current}" else p.current,
+                    text = detail,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
