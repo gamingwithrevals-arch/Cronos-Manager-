@@ -233,24 +233,7 @@ fun Modifier.dialogPopIn(): Modifier = composed {
     }
 }
 
-fun cronosTabEnter(direction: Int = 0): EnterTransition {
-    val base = fadeIn(tween(190, easing = FastOutSlowInEasing)) +
-        scaleIn(initialScale = 0.982f, animationSpec = tween(210, easing = FastOutSlowInEasing))
-    return when {
-        direction > 0 -> base + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 12 }
-        direction < 0 -> base + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 12 }
-        else -> base
-    }
-}
 
-fun cronosTabExit(direction: Int = 0): ExitTransition {
-    val base = fadeOut(tween(130, easing = FastOutSlowInEasing))
-    return when {
-        direction > 0 -> base + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 18 }
-        direction < 0 -> base + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 18 }
-        else -> base
-    }
-}
 
 fun cronosPushEnter(): EnterTransition =
     fadeIn(tween(200, easing = FastOutSlowInEasing)) +
