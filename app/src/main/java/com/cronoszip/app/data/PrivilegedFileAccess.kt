@@ -402,7 +402,7 @@ object PrivilegedFileAccess {
     )
 
     fun delete(path: String): Result<Unit> = runScriptResult(
-        "rm -rf \"${'$'}1\"",
+        "if [ -z \"${'$'}1\" ] || [ \"${'$'}1\" = \"/\" ]; then echo 'Refusing to delete root path.' >&2; exit 2; fi; rm -rf \"${'$'}1\"",
         listOf(path),
     )
 
@@ -439,6 +439,10 @@ object PrivilegedFileAccess {
             policy=${'$'}4
             name=${'$'}{src##*/}
             target="${'$'}dest/${'$'}name"
+            if [ "${'$'}src" = "${'$'}target" ]; then
+                if [ "${'$'}action" = move ]; then exit 0; fi
+                policy=keep
+            fi
             if [ -e "${'$'}target" ] || [ -L "${'$'}target" ]; then
                 case "${'$'}policy" in
                     skip) exit 0 ;;

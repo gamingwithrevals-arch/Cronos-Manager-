@@ -90,6 +90,24 @@ object SafTree {
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, candidateId)
     }
 
+    fun isSameOrDescendant(srcDocUri: Uri, destDirUri: Uri): Boolean {
+        if (srcDocUri.authority != destDirUri.authority) return false
+        val srcTree = treeUriOf(srcDocUri)?.let { runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
+        val destTree = treeUriOf(destDirUri)?.let { runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
+        if (srcTree != null && destTree != null && srcTree != destTree) return false
+        val srcId = runCatching { DocumentsContract.getDocumentId(srcDocUri) }.getOrNull()?.trimEnd('/') ?: return false
+        val destId = runCatching { DocumentsContract.getDocumentId(destDirUri) }.getOrNull()?.trimEnd('/') ?: return false
+        return destId == srcId || destId.startsWith("$srcId/")
+    }
+
+    fun isSameParent(srcDocUri: Uri, destDirUri: Uri): Boolean {
+        if (srcDocUri.authority != destDirUri.authority) return false
+        val parentUri = parentDocumentUri(srcDocUri) ?: return false
+        val parentId = runCatching { DocumentsContract.getDocumentId(parentUri) }.getOrNull()?.trimEnd('/') ?: return false
+        val destId = runCatching { DocumentsContract.getDocumentId(destDirUri) }.getOrNull()?.trimEnd('/') ?: return false
+        return parentId == destId
+    }
+
     fun list(context: Context, treeUri: Uri, parentDocId: String): Result<List<FileItem>> = runCatching {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val columns = arrayOf(
@@ -158,6 +176,9 @@ object SafTree {
 
     fun createFolder(context: Context, parentDocUri: Uri, name: String): Result<Uri> = runCatching {
         requireName(name)
+        if (existingChildrenMap(context, parentDocUri).containsKey(name)) {
+            throw IllegalStateException("A file with that name already exists.")
+        }
         DocumentsContract.createDocument(
             context.contentResolver,
             parentDocUri,
@@ -185,6 +206,7 @@ object SafTree {
     }
 
     private fun deleteRecursive(context: Context, docUri: Uri, parentDocUri: Uri?, depth: Int) {
+        if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         if (depth > 32) throw IllegalStateException("Folder nesting is too deep to delete safely.")
         if (isDirectory(context, docUri)) {
             val treeUri = treeUriOf(docUri)
@@ -253,6 +275,7 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): Uri {
+        if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         if (Files.isSymbolicLink(source.toPath())) return parentDocUri
 
         val existingMap = if (checkConflicts) existingChildrenMap(context, parentDocUri) else emptyMap()
@@ -348,6 +371,7 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): File {
+        if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         requireName(name)
         val existing = File(destDir, name)
         val target: File = if (!existing.exists()) {
@@ -448,6 +472,7 @@ object SafTree {
 
     private fun pump(input: InputStream, output: OutputStream, buffer: ByteArray, onBytes: (Long) -> Unit) {
         while (true) {
+            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
             val n = input.read(buffer)
             if (n < 0) break
             output.write(buffer, 0, n)

@@ -28,6 +28,12 @@ object FileTransfer {
         cancelled = true
     }
 
+    fun isCancelled(): Boolean = cancelled
+
+    fun resetCancel() {
+        cancelled = false
+    }
+
     private class Tally {
         var bytes = 0L
         var items = 0
