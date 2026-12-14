@@ -804,7 +804,7 @@ fun StorageAnalyzerDialog(
 
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Uses Android's built-in pm trim-caches to clear temporary app cache only. App data, accounts, and settings are never touched.",
+                                text = "Runs global pm trim-caches, per-app cache-only clear, and external cache cleanup. App data, accounts, and settings are never touched.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                             )
@@ -934,6 +934,40 @@ fun StorageAnalyzerDialog(
                                         color = CronosCyan,
                                         fontWeight = FontWeight.SemiBold,
                                     )
+                                    if (shizukuReady && app.packageName != context.packageName) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(CronosCyan.copy(alpha = 0.14f))
+                                                .bounceClick(enabled = !cacheCleaning, pressedScale = 0.90f) {
+                                                    cacheCleaning = true
+                                                    cacheError = null
+                                                    scope.launch {
+                                                        CacheCleaner.cleanApp(context, app.packageName)
+                                                            .onSuccess { freed ->
+                                                                cacheReport = CacheCleaner.scan(context)
+                                                                cacheResult = CacheCleanResult(
+                                                                    freedBytes = freed,
+                                                                    beforeCacheBytes = app.cacheBytes,
+                                                                    afterCacheBytes = (app.cacheBytes - freed).coerceAtLeast(0L),
+                                                                    method = "Shizuku",
+                                                                    clearedApps = 1,
+                                                                )
+                                                                forceRefresh = true
+                                                                refreshTick++
+                                                            }
+                                                            .onFailure { err ->
+                                                                cacheError = err.message ?: "Could not clear ${app.label} cache."
+                                                            }
+                                                        cacheCleaning = false
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Text("Clear", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
                         } else if (!cacheScanning) {
