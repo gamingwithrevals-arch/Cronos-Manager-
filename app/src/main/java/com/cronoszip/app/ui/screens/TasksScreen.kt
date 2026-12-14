@@ -73,6 +73,8 @@ import com.cronoszip.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.launch
 import com.cronoszip.app.ui.components.bounceClick
 import com.cronoszip.app.ui.components.staggeredEntrance
+import androidx.compose.material.icons.rounded.CleaningServices
+import com.cronoszip.app.data.CacheCleaner
 
 @Composable
 fun TasksScreen(
@@ -83,6 +85,7 @@ fun TasksScreen(
     val extraction by viewModel.extraction.collectAsState()
     val batch by BatchExtractor.state.collectAsState()
     val transfer by LiveTaskStore.transfer.collectAsState()
+    val cacheProgress by CacheCleaner.progress.collectAsState()
     val history = viewModel.history
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
@@ -99,7 +102,8 @@ fun TasksScreen(
     val hasExtraction = extraction.running || extraction.paused
     val hasBatch = batch.items.isNotEmpty()
     val hasTransfer = transfer != null
-    val hasAnyActive = hasExtraction || hasBatch || hasTransfer
+    val hasCacheClean = cacheProgress?.running == true
+    val hasAnyActive = hasExtraction || hasBatch || hasTransfer || hasCacheClean
 
     Column(
         modifier = Modifier
@@ -204,6 +208,61 @@ fun TasksScreen(
                             color = TextSecondary,
                         )
                     }
+                }
+            }
+        }
+
+        cacheProgress?.takeIf { it.running }?.let { prog ->
+            val pct = (prog.fraction * 100f).toInt().coerceIn(0, 100)
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosCyan.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Cleaning app caches",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Clearing ${prog.currentLabel}…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    StatusPill(text = "${prog.doneCount}/${prog.totalCount}", color = CronosCyan)
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { prog.fraction },
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    color = CronosCyan,
+                    trackColor = Color.White.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        text = if (prog.freedSoFar > 0L) "Freed so far: ${formatBytes(prog.freedSoFar)}" else "Trimming temporary caches…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (prog.freedSoFar > 0L) Success else TextSecondary,
+                    )
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
         }

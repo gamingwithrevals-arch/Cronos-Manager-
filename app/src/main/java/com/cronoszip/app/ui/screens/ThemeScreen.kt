@@ -179,7 +179,7 @@ fun ThemeScreen(
                     if (mode == ThemeMode.Custom) {
                         Spacer(Modifier.height(12.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(customSwatches) { argb ->
+                            items(customSwatches, key = { it }) { argb ->
                                 val picked = argb == currentColor && currentMode == ThemeMode.Custom
                                 Box(
                                     modifier = Modifier

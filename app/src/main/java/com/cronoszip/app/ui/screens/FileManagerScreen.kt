@@ -857,10 +857,23 @@ fun FileManagerScreen(
     fun handleOpenArchive(item: FileItem) {
         if (SafStorage.isSaf(item.path)) {
             val uri = Uri.parse(item.path)
-            val local: String? = PinnedStorage.resolveDocumentPath(uri)
-                ?: SafStorage.copyToCache(context, uri, item.name)?.absolutePath
-            if (local != null) onOpenArchive(local)
-            else message = "Could not read this archive from mounted storage."
+            val resolved = PinnedStorage.resolveDocumentPath(uri)
+            if (resolved != null) {
+                onOpenArchive(resolved)
+                return
+            }
+            message = "Preparing ${item.name}…"
+            scope.launch {
+                val local = withContext(Dispatchers.IO) {
+                    SafStorage.copyToCache(context, uri, item.name)?.absolutePath
+                }
+                if (local != null) {
+                    message = null
+                    onOpenArchive(local)
+                } else {
+                    message = "Could not read this archive from mounted storage."
+                }
+            }
             return
         }
         if (needsPrivilegedStage(item.path)) {
@@ -2738,7 +2751,7 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(chips) { chip ->
+                items(chips, key = { it.text }) { chip ->
                     StorageSwitcherSegment(
                         chip = chip,
                         showOwnPill = true,
@@ -2962,7 +2975,7 @@ private fun BreadcrumbBar(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                itemsIndexed(crumbs) { idx, crumb ->
+                itemsIndexed(crumbs, key = { idx, crumb -> "${crumb.path}#$idx" }) { idx, crumb ->
                     val isLast = idx == crumbs.lastIndex
                     Text(
                         text = crumb.label,

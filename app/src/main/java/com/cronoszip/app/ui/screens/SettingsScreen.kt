@@ -240,7 +240,7 @@ fun SettingsScreen(
                     SettingIconBadge(Icons.Rounded.Palette, Color(0xFFA78BFA))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Theme & colours", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("Theme & colors", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
                             "${AppPrefs.themeMode.label}${if (AppPrefs.amoled) " · AMOLED black" else ""}",
                             style = MaterialTheme.typography.bodySmall,

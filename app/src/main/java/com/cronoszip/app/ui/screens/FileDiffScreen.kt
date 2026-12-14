@@ -409,7 +409,7 @@ fun FileDiffScreen(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    itemsIndexed(visibleRows) { _, row ->
+                    itemsIndexed(visibleRows, key = { idx, row -> "${row.leftLine}:${row.rightLine}:$idx" }) { _, row ->
                         if (sideBySide) {
                             SideBySideDiffRow(row = row, horizScroll = horizScroll)
                         } else {
