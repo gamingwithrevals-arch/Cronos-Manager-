@@ -148,8 +148,18 @@ class FtpRemote(
             if (!client.completePendingCommand()) {
                 throw IOException("Download of $remotePath did not finish.")
             }
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) {
+            if (target.exists()) {
+                val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
+                val backedUp = target.renameTo(backup)
+                if (!backedUp && !target.delete()) {
+                    throw IOException("Could not replace ${target.name}.")
+                }
+                if (!part.renameTo(target)) {
+                    if (backedUp) backup.renameTo(target)
+                    throw IOException("Could not save ${target.name}.")
+                }
+                if (backedUp) backup.delete()
+            } else if (!part.renameTo(target)) {
                 throw IOException("Could not save ${target.name}.")
             }
         } catch (e: Exception) {

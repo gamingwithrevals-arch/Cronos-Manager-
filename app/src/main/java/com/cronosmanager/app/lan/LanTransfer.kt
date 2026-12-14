@@ -109,8 +109,7 @@ object LanTransfer {
         if (!entry.directory) {
             return RemoteTreeNode(entry, emptyList(), entry.size.coerceAtLeast(0L))
         }
-        val children = runCatching { remote.list(entry.path) }
-            .getOrDefault(emptyList())
+        val children = remote.list(entry.path)
             .map { buildRemoteTree(remote, it) }
         return RemoteTreeNode(entry, children, children.sumOf { it.totalBytes })
     }
@@ -150,7 +149,9 @@ object LanTransfer {
         val target = remoteJoin(remoteDir, finalName)
         if (local.isDirectory) {
             remote.mkdir(target)
-            local.listFiles()?.sortedBy { it.name }?.forEach { child ->
+            val children = local.listFiles()
+                ?: throw IOException("Could not read folder ${local.name}.")
+            children.sortedBy { it.name }.forEach { child ->
                 uploadTree(remote, child, target, null, tracker)
             }
         } else {

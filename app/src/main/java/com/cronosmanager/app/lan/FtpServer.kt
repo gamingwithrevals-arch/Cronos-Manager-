@@ -241,8 +241,20 @@ private class FtpSession(
                 FileOutputStream(part).use { output ->
                     pump(socket.getInputStream(), output)
                 }
-                if (file.exists()) file.delete()
-                if (!part.renameTo(file)) {
+                if (file.exists()) {
+                    val backup = File(file.parentFile, ".cronos-bak-${System.nanoTime()}-${file.name}")
+                    val backedUp = file.renameTo(backup)
+                    if (!backedUp && !file.delete()) {
+                        part.delete()
+                        throw IllegalStateException("Could not replace ${file.name}")
+                    }
+                    if (!part.renameTo(file)) {
+                        if (backedUp) backup.renameTo(file)
+                        part.delete()
+                        throw IllegalStateException("Could not finalize ${file.name}")
+                    }
+                    if (backedUp) backup.delete()
+                } else if (!part.renameTo(file)) {
                     part.delete()
                     throw IllegalStateException("Could not finalize ${file.name}")
                 }
