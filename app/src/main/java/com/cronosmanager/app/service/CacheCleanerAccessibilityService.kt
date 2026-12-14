@@ -182,7 +182,7 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
 
         private fun isSafeClearCacheLabel(raw: String): Boolean {
             if (raw.isBlank()) return false
-            val lower = raw.lowercase().replace("\s+".toRegex(), " ").trim()
+            val lower = raw.lowercase().replace("\\s+".toRegex(), " ").trim()
             // Hard safety guard: never match Clear data / Clear storage / Uninstall
             if (lower.contains("data") || lower.contains("storage") || lower.contains("uninstall") || lower.contains("force")) {
                 return false
@@ -192,7 +192,7 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
 
         private fun isStorageRowLabel(raw: String): Boolean {
             if (raw.isBlank()) return false
-            val lower = raw.lowercase().replace("\s+".toRegex(), " ").trim()
+            val lower = raw.lowercase().replace("\\s+".toRegex(), " ").trim()
             if (lower.contains("clear") || lower.contains("delete") || lower.contains("manage")) {
                 return false
             }
