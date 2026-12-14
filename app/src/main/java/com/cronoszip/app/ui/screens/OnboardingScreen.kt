@@ -73,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -86,7 +87,6 @@ import com.cronoszip.app.ui.components.MotionPrefs
 import com.cronoszip.app.ui.components.PrimaryButton
 import com.cronoszip.app.ui.components.SecondaryButton
 import com.cronoszip.app.ui.components.bounceClick
-import com.cronoszip.app.ui.components.glassSurface
 import com.cronoszip.app.ui.components.staggeredEntrance
 import com.cronoszip.app.ui.theme.CronosBlue
 import com.cronoszip.app.ui.theme.CronosCyan
@@ -643,7 +643,7 @@ private fun ReadyStep(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .glassSurface(18.dp)
+                .onboardingGlass(18.dp)
                 .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                 .bounceClick(pressedScale = 0.98f) { onToggleAmoled(!amoled) }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -680,7 +680,7 @@ private fun OnboardingFeatureCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .glassSurface(18.dp)
+            .onboardingGlass(18.dp)
             .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -731,7 +731,7 @@ private fun PermissionSetupRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .glassSurface(16.dp)
+            .onboardingGlass(16.dp)
             .border(
                 0.9.dp,
                 if (granted) Success.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.08f),
@@ -815,3 +815,8 @@ private fun PermissionSetupRow(
         }
     }
 }
+
+private fun Modifier.onboardingGlass(radius: Dp): Modifier =
+    this
+        .clip(RoundedCornerShape(radius))
+        .background(GlassWhite.copy(alpha = 0.06f))
