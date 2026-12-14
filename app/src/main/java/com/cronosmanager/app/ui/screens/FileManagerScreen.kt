@@ -184,6 +184,7 @@ import com.cronosmanager.app.util.isArchive
 import com.cronosmanager.app.util.requestAllFilesAccess
 import com.cronosmanager.app.viewmodel.CronosViewModel
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -658,23 +659,35 @@ private fun copyOne(
     Unit
 }
 
-private fun deleteAll(context: Context, paths: List<String>, onProgress: (TransferProgress) -> Unit): Result<Int> =
+private fun deleteAll(
+    context: Context,
+    paths: List<String>,
+    cancelToken: AtomicBoolean,
+    onProgress: (TransferProgress) -> Unit,
+): Result<Int> =
     runCatching {
-        FileTransfer.resetCancel()
         val mounted = paths.filter { SafStorage.isSaf(it) }
         val local = paths.filter { !SafStorage.isSaf(it) }
+        var deletedCount = 0
         if (local.isNotEmpty()) {
-            FileTransfer.run(TransferKind.Delete, local, null) { p -> onProgress(p) }.getOrThrow()
+            deletedCount += FileTransfer.run(
+                kind = TransferKind.Delete,
+                paths = local,
+                destDir = null,
+                policy = ConflictPolicy.KeepBoth,
+                cancelToken = cancelToken,
+            ) { p -> onProgress(p) }.getOrThrow()
         }
         mounted.forEachIndexed { index, path ->
-            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+            if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
             val uri = Uri.parse(path)
             val label = displayNameOf(context, path)
             onProgress(TransferProgress("Deleting", label, 0L, 0L, index, mounted.size))
             SafTree.delete(context, uri, SafTree.parentDocumentUri(uri)).getOrThrow()
+            deletedCount++
             onProgress(TransferProgress("Deleting", label, 0L, 0L, index + 1, mounted.size))
         }
-        paths.size
+        deletedCount
     }
 
 private fun performTransfer(
@@ -683,22 +696,30 @@ private fun performTransfer(
     cut: Boolean,
     dest: String,
     policy: ConflictPolicy,
+    cancelToken: AtomicBoolean,
+    onCompletedPath: (String) -> Unit,
     onProgress: (TransferProgress) -> Unit,
 ): Result<Int> {
     val touchesMount = paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(dest)
     if (!touchesMount) {
         val kind = if (cut) TransferKind.Move else TransferKind.Copy
-        return FileTransfer.run(kind, paths, File(dest), policy) { p -> onProgress(p) }
+        return FileTransfer.run(
+            kind = kind,
+            paths = paths,
+            destDir = File(dest),
+            policy = policy,
+            cancelToken = cancelToken,
+            onCompletedPath = onCompletedPath,
+        ) { p -> onProgress(p) }
     }
-    FileTransfer.resetCancel()
     val title = if (cut) "Moving" else "Copying"
     val destMounted = SafStorage.isSaf(dest)
     return runCatching {
         onProgress(TransferProgress(title, "Calculating size…", 0L, 0L, 0, paths.size))
         val existingNames = if (policy == ConflictPolicy.Skip) {
             val names = paths.map { displayNameOf(context, it) }
-            if (destMounted) SafTree.conflicts(context, names, Uri.parse(dest)).toSet()
-            else names.filter { File(dest, it).exists() }.toSet()
+            if (destMounted) SafTree.conflicts(context, names, Uri.parse(dest)).map { it.lowercase() }.toSet()
+            else names.filter { File(dest, it).exists() }.map { it.lowercase() }.toSet()
         } else {
             emptySet()
         }
@@ -706,9 +727,9 @@ private fun performTransfer(
         // Pre-calculate total bytes so the progress bar moves smoothly from 0% to 100%
         var totalBytes = 0L
         for (src in paths) {
-            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+            if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
-            if (policy == ConflictPolicy.Skip && name in existingNames) continue
+            if (policy == ConflictPolicy.Skip && name.lowercase() in existingNames) continue
             val itemBytes = if (SafStorage.isSaf(src)) {
                 val sz = SafTree.sizeOf(context, Uri.parse(src))
                 // SAF -> SAF reads into cache then writes to destination (2x streamed bytes)
@@ -720,13 +741,14 @@ private fun performTransfer(
         }
 
         var transferredBytes = 0L
+        var completedCount = 0
         var lastReportAt = 0L
         paths.forEachIndexed { index, src ->
-            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+            if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
             var currentLabel = name
             onProgress(TransferProgress(title, currentLabel, transferredBytes, totalBytes, index, paths.size))
-            if (policy == ConflictPolicy.Skip && name in existingNames) return@forEachIndexed
+            if (policy == ConflictPolicy.Skip && name.lowercase() in existingNames) return@forEachIndexed
             copyOne(
                 context = context,
                 src = src,
@@ -752,10 +774,12 @@ private fun performTransfer(
                     }
                 },
             ).getOrThrow()
+            completedCount++
+            onCompletedPath(src)
             val clampedDone = if (totalBytes > 0L) transferredBytes.coerceAtMost(totalBytes) else transferredBytes
             onProgress(TransferProgress(title, name, clampedDone, totalBytes, index + 1, paths.size))
         }
-        paths.size
+        completedCount
     }
 }
 
@@ -1159,21 +1183,49 @@ fun FileManagerScreen(
             message = "Wait for the current file operation to finish."
             return
         }
+        val cancelToken = FileTransfer.beginOperation()
         val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
-        var createdLocalPaths: List<String> = emptyList()
+        val completedPaths = mutableSetOf<String>()
+        val createdLocalPaths = mutableListOf<String>()
         BackgroundFileOps.launch(
             context = context,
             initial = initial,
             work = { onProgress ->
-                if (!SafStorage.isSaf(dest)) {
-                    createdLocalPaths = paths.map { File(dest, displayNameOf(context, it)).absolutePath }
+                val destNames = if (!SafStorage.isSaf(dest)) {
+                    paths.associateWith { File(dest, displayNameOf(context, it)).absolutePath }
+                } else {
+                    emptyMap()
                 }
-                performTransfer(context, paths, cut, dest, policy, onProgress)
+                performTransfer(
+                    context = context,
+                    paths = paths,
+                    cut = cut,
+                    dest = dest,
+                    policy = policy,
+                    cancelToken = cancelToken,
+                    onCompletedPath = { src ->
+                        completedPaths.add(src)
+                        destNames[src]?.let { createdLocalPaths.add(it) }
+                    },
+                    onProgress = onProgress,
+                )
             },
-            successMessage = { count -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}." },
+            successMessage = { count ->
+                val skipped = (paths.size - count).coerceAtLeast(0)
+                when {
+                    count == 0 -> "Skipped ${pluralItems(skipped)} (already exist)."
+                    skipped > 0 -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)} (${pluralItems(skipped)} skipped)."
+                    else -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}."
+                }
+            },
             cancelledMessage = "Cancelled.",
             onFinished = {
-                if (sel.clipboard?.paths == paths) sel.clipboard = null
+                sel.clipboard?.let { clip ->
+                    if (completedPaths.isNotEmpty()) {
+                        val remaining = clip.paths.filterNot { it in completedPaths }
+                        sel.clipboard = if (remaining.isEmpty()) null else clip.copy(paths = remaining)
+                    }
+                }
                 if (createdLocalPaths.isNotEmpty()) {
                     RecentHighlightStore.markAll(createdLocalPaths)
                 }
@@ -1302,12 +1354,13 @@ fun FileManagerScreen(
             message = "Wait for the current file operation to finish."
             return
         }
+        val cancelToken = FileTransfer.beginOperation()
         val deletedSet = paths.toSet()
         val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
         BackgroundFileOps.launch(
             context = context,
             initial = initial,
-            work = { onProgress -> deleteAll(context, paths, onProgress) },
+            work = { onProgress -> deleteAll(context, paths, cancelToken, onProgress) },
             successMessage = { count -> "Deleted ${pluralItems(count)}." },
             cancelledMessage = "Delete cancelled.",
             onFinished = {

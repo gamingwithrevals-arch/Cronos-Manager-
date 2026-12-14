@@ -100,10 +100,11 @@ fun TasksScreen(
     }
 
     val hasExtraction = extraction.running || extraction.paused
-    val hasBatch = batch.items.isNotEmpty()
+    val hasBatchCard = batch.items.isNotEmpty()
+    val hasActiveBatch = batch.running
     val hasTransfer = transfer != null
     val hasCacheClean = cacheProgress?.running == true
-    val hasAnyActive = hasExtraction || hasBatch || hasTransfer || hasCacheClean
+    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCacheClean
 
     Column(
         modifier = Modifier
@@ -320,7 +321,7 @@ fun TasksScreen(
             }
         }
 
-        if (hasBatch) {
+        if (hasBatchCard) {
             val doneCount = batch.items.count { it.status != BatchStatus.Waiting && it.status != BatchStatus.Working }
             val fraction = if (batch.items.isNotEmpty()) doneCount.toFloat() / batch.items.size.toFloat() else 0f
             GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(16.dp)) {
