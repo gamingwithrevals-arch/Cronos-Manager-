@@ -103,6 +103,8 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import com.cronoszip.app.data.CacheCleanResult
 import com.cronoszip.app.data.CacheCleaner
 import com.cronoszip.app.data.CacheScanReport
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.collectAsState
 
 @Composable
 fun StorageUsageRing(
@@ -448,6 +450,7 @@ fun StorageAnalyzerDialog(
     var cacheReport by remember { mutableStateOf<CacheScanReport?>(null) }
     var cacheScanning by remember { mutableStateOf(false) }
     var cacheCleaning by remember { mutableStateOf(false) }
+    val cacheProgress by CacheCleaner.progress.collectAsState()
     var cacheResult by remember { mutableStateOf<CacheCleanResult?>(null) }
     var cacheError by remember { mutableStateOf<String?>(null) }
     var shizukuReady by remember { mutableStateOf(PrivilegedFileAccess.canUseElevatedAccess()) }
@@ -843,6 +846,48 @@ fun StorageAnalyzerDialog(
                                 }
                             }
 
+                            cacheProgress?.let { prog ->
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Clearing ${prog.currentLabel}…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${prog.doneCount}/${prog.totalCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CronosCyan,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                LinearProgressIndicator(
+                                    progress = { prog.fraction },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(50)),
+                                    color = CronosCyan,
+                                    trackColor = GlassWhite.copy(alpha = 0.12f),
+                                )
+                                if (prog.freedSoFar > 0L) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "Freed so far: ${formatBytes(prog.freedSoFar)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Success,
+                                    )
+                                }
+                            }
+
                             cacheResult?.let { res ->
                                 Spacer(Modifier.height(8.dp))
                                 Text(
@@ -944,7 +989,7 @@ fun StorageAnalyzerDialog(
                                                     cacheCleaning = true
                                                     cacheError = null
                                                     scope.launch {
-                                                        CacheCleaner.cleanApp(context, app.packageName)
+                                                        CacheCleaner.cleanApp(context, app.packageName, app.label)
                                                             .onSuccess { freed ->
                                                                 cacheReport = CacheCleaner.scan(context)
                                                                 cacheResult = CacheCleanResult(
