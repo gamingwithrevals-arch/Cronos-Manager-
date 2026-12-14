@@ -485,8 +485,8 @@ object PrivilegedFileAccess {
         }
     }
 
-    fun runElevatedShell(script: String): Result<String> =
-        runScript(script, emptyList(), null).map { result ->
+    fun runElevatedShell(script: String, timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS): Result<String> =
+        runScript(script, emptyList(), null, timeoutMillis).map { result ->
             if (result.exitCode != 0) {
                 throw IllegalStateException(result.errorMessage("Elevated command failed."))
             }
@@ -509,15 +509,16 @@ object PrivilegedFileAccess {
         script: String,
         args: List<String>,
         input: ByteArray? = null,
+        timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
     ): Result<CommandResult> = runCatching {
         if (isRootActive()) {
             val shellCommand = "sh -c ${quote(script)} sh ${args.joinToString(" ", transform = ::quote)}"
-            execute(arrayOf("su", "-c", shellCommand), input)
+            execute(arrayOf("su", "-c", shellCommand), input, timeoutMillis)
         } else {
             if (!runCatching { ShizukuHelper.hasPermission() }.getOrDefault(false)) {
                 throw SecurityException("Root or Shizuku access is not available.")
             }
-            executeShizuku(arrayOf("sh", "-c", script, "sh", *args.toTypedArray()), input)
+            executeShizuku(arrayOf("sh", "-c", script, "sh", *args.toTypedArray()), input, timeoutMillis)
         }
     }
 
@@ -528,8 +529,12 @@ object PrivilegedFileAccess {
         return result.exitCode == 0 && result.stdout.contains("uid=0")
     }
 
-    private fun executeShizuku(command: Array<String>, input: ByteArray?): CommandResult =
-        executeProcess(input, COMMAND_TIMEOUT_MILLIS) {
+    private fun executeShizuku(
+        command: Array<String>,
+        input: ByteArray?,
+        timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
+    ): CommandResult =
+        executeProcess(input, timeoutMillis) {
             shizukuProcessMethod.invoke(null, command, null, null) as? java.lang.Process
                 ?: throw IllegalStateException("Shizuku did not start a shell process.")
         }
