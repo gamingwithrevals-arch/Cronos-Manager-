@@ -837,14 +837,15 @@ fun StorageAnalyzerDialog(
                                         color = TextPrimary,
                                         fontWeight = FontWeight.Bold,
                                     )
-                                    val accReady = CacheCleanerAccessibilityService.isEnabled(context)
-                                    val anyCleanReady = shizukuReady || accReady
+                                    val accConnectedNow by CacheCleanerAccessibilityService.connected.collectAsState()
+                                    val anyCleanReady = shizukuReady || accConnectedNow
                                     Text(
                                         text = when {
                                             PrivilegedFileAccess.isRootActive() -> "Root active · Full cache clean"
-                                            shizukuReady && accReady -> "Shizuku + Accessibility · Full cache clean"
+                                            shizukuReady && accConnectedNow -> "Shizuku + Accessibility · Full cache clean"
                                             shizukuReady -> "Shizuku active · Safe cache trim"
-                                            accReady -> "Accessibility active · Auto cache clean"
+                                            accConnectedNow -> "Accessibility active · Auto cache clean"
+                                            CacheCleanerAccessibilityService.isEnabledInSettings(context) -> "Accessibility disconnected · Re-toggle in Settings"
                                             else -> "Requires Shizuku, Root, or Accessibility"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -853,7 +854,7 @@ fun StorageAnalyzerDialog(
                                 }
                             }
 
-                            val accReadyNow = CacheCleanerAccessibilityService.isEnabled(context)
+                            val accReadyNow by CacheCleanerAccessibilityService.connected.collectAsState()
                             val anyReadyNow = shizukuReady || accReadyNow
 
                             Spacer(Modifier.height(10.dp))
@@ -951,6 +952,12 @@ fun StorageAnalyzerDialog(
                                         color = Success,
                                     )
                                 }
+                                Spacer(Modifier.height(8.dp))
+                                SecondaryButton(
+                                    text = "Stop cleaning",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { CacheCleaner.cancel() },
+                                )
                             }
 
                             cacheResult?.let { res ->

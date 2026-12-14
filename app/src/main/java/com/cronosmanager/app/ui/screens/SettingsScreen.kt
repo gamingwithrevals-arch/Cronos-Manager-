@@ -328,28 +328,44 @@ fun SettingsScreen(
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
                 Spacer(Modifier.height(14.dp))
-                val accEnabled = remember(accessStatus, checkingAccess) {
-                    CacheCleanerAccessibilityService.isEnabled(context)
+                val accConnected by CacheCleanerAccessibilityService.connected.collectAsState()
+                val accInSettings = remember(accessStatus, checkingAccess, accConnected) {
+                    CacheCleanerAccessibilityService.isEnabledInSettings(context)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Cache cleaner automation", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (accEnabled) "Accessibility active — auto-clears leftover private app caches."
-                            else "Enable Accessibility to auto-tap Clear cache on unrooted devices.",
+                            when {
+                                accConnected -> "Accessibility connected — auto-clears leftover private app caches."
+                                accInSettings -> "Service disconnected by Android. Toggle it off & back on in Accessibility."
+                                else -> "Enable Accessibility to auto-tap Clear cache on unrooted devices."
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
+                            color = if (!accConnected && accInSettings) Warning else TextSecondary,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                     StatusPill(
-                        text = if (accEnabled) "Active" else "Off",
-                        color = if (accEnabled) Success else TextSecondary,
+                        text = when {
+                            accConnected -> "Active"
+                            accInSettings -> "Re-toggle"
+                            else -> "Off"
+                        },
+                        color = when {
+                            accConnected -> Success
+                            accInSettings -> Warning
+                            else -> TextSecondary
+                        },
                     )
                 }
                 Spacer(Modifier.height(10.dp))
                 SecondaryButton(
-                    text = if (accEnabled) "Manage Accessibility" else "Enable Accessibility",
+                    text = when {
+                        accConnected -> "Manage Accessibility"
+                        accInSettings -> "Re-enable Accessibility"
+                        else -> "Enable Accessibility"
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { CacheCleanerAccessibilityService.openAccessibilitySettings(context) },
                 )
