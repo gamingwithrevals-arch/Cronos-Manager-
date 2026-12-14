@@ -132,9 +132,9 @@ object FileTransfer {
         sources.forEach { src ->
             checkCancel()
             when (kind) {
-                TransferKind.Copy -> place(src, dest ?: return@forEach, policy, move = false, tally = tally, buffer = buffer) { report(src.name) }
-                TransferKind.Move -> place(src, dest ?: return@forEach, policy, move = true, tally = tally, buffer = buffer) { report(src.name) }
-                TransferKind.Delete -> deleteTree(src, countBytes = true, tally = tally) { report(src.name) }
+                TransferKind.Copy -> place(src, dest ?: return@forEach, policy, move = false, tally = tally, buffer = buffer) { current -> report(current) }
+                TransferKind.Move -> place(src, dest ?: return@forEach, policy, move = true, tally = tally, buffer = buffer) { current -> report(current) }
+                TransferKind.Delete -> deleteTree(src, countBytes = true, tally = tally) { current -> report(current) }
             }
             tally.items++
             report(src.name, force = true)
@@ -149,7 +149,7 @@ object FileTransfer {
         move: Boolean,
         tally: Tally,
         buffer: ByteArray,
-        step: () -> Unit,
+        step: (String) -> Unit,
     ) {
         val existing = File(dest, src.name)
         val sameItem = existing.absoluteFile.toPath().normalize() == src.absoluteFile.toPath().normalize()
@@ -186,7 +186,7 @@ object FileTransfer {
         if (cancelled) throw InterruptedException("Cancelled")
     }
 
-    private fun copyTree(src: File, dst: File, tally: Tally, buffer: ByteArray, step: () -> Unit) {
+    private fun copyTree(src: File, dst: File, tally: Tally, buffer: ByteArray, step: (String) -> Unit) {
         checkCancel()
         if (Files.isSymbolicLink(src.toPath())) return
         if (src.isDirectory) {
@@ -195,6 +195,7 @@ object FileTransfer {
             src.listFiles()?.forEach { copyTree(it, File(dst, it.name), tally, buffer, step) }
         } else if (src.isFile) {
             if (dst.isDirectory) dst.deleteRecursively()
+            step(src.name)
             val part = File(dst.parentFile, "${dst.name}.cronos-part")
             try {
                 FileInputStream(src).use { input ->
@@ -205,7 +206,7 @@ object FileTransfer {
                             if (n < 0) break
                             output.write(buffer, 0, n)
                             tally.bytes += n
-                            step()
+                            step(src.name)
                         }
                     }
                 }
@@ -220,7 +221,7 @@ object FileTransfer {
         }
     }
 
-    private fun deleteTree(f: File, countBytes: Boolean, tally: Tally, step: () -> Unit) {
+    private fun deleteTree(f: File, countBytes: Boolean, tally: Tally, step: (String) -> Unit) {
         checkCancel()
         if (f.isDirectory && !Files.isSymbolicLink(f.toPath())) {
             f.listFiles()?.forEach { deleteTree(it, countBytes, tally, step) }
@@ -228,7 +229,7 @@ object FileTransfer {
             tally.bytes += f.length()
         }
         if (!f.delete() && f.exists()) throw IllegalStateException("Could not delete ${f.name}.")
-        step()
+        step(f.name)
     }
 
     fun sizeOf(f: File): Long {

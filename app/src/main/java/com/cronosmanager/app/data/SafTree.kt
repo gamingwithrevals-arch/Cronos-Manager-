@@ -145,7 +145,45 @@ object SafTree {
 
     fun conflicts(context: Context, names: List<String>, parentDocUri: Uri): List<String> {
         val existing = existingChildrenMap(context, parentDocUri)
-        return names.filter { existing.containsKey(it) }
+        return names.filter { findChild(existing, it) != null }
+    }
+
+    fun sizeOf(context: Context, docUri: Uri, depth: Int = 0): Long {
+        if (FileTransfer.isCancelled() || depth > 32) return 0L
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return 0L
+        val (isDir, size) = cursor.use { c ->
+            if (!c.moveToFirst()) return 0L
+            val dir = c.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR
+            val bytes = if (c.isNull(1)) 0L else c.getLong(1).coerceAtLeast(0L)
+            dir to bytes
+        }
+        if (!isDir) return size
+        val treeUri = treeUriOf(docUri) ?: return 0L
+        val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull()
+            ?: runCatching { DocumentsContract.getTreeDocumentId(docUri) }.getOrNull()
+            ?: return 0L
+        val children = list(context, treeUri, docId).getOrNull().orEmpty()
+        var total = 0L
+        for (child in children) {
+            if (FileTransfer.isCancelled()) break
+            total += if (child.directory) {
+                sizeOf(context, Uri.parse(child.path), depth + 1)
+            } else {
+                child.size.coerceAtLeast(0L)
+            }
+        }
+        return total
     }
 
     fun openInput(context: Context, docUri: Uri): Result<InputStream> = runCatching {
@@ -176,10 +214,15 @@ object SafTree {
 
     fun createFolder(context: Context, parentDocUri: Uri, name: String): Result<Uri> = runCatching {
         requireName(name)
-        if (existingChildrenMap(context, parentDocUri).containsKey(name)) {
+        if (findChild(existingChildrenMap(context, parentDocUri), name) != null) {
             throw IllegalStateException("A file with that name already exists.")
         }
-        DocumentsContract.createDocument(
+        createFolderRaw(context, parentDocUri, name)
+    }
+
+    private fun createFolderRaw(context: Context, parentDocUri: Uri, name: String): Uri {
+        requireName(name)
+        return DocumentsContract.createDocument(
             context.contentResolver,
             parentDocUri,
             DocumentsContract.Document.MIME_TYPE_DIR,
@@ -260,9 +303,20 @@ object SafTree {
         policy: ConflictPolicy = ConflictPolicy.KeepBoth,
         move: Boolean = false,
         onBytes: (Long) -> Unit = {},
+        onFile: (String) -> Unit = {},
     ): Result<Uri> = runCatching {
         val buffer = ByteArray(BUFFER_SIZE)
-        copyToTreeInternal(context, source, parentDocUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes)
+        copyToTreeInternal(
+            context = context,
+            source = source,
+            parentDocUri = parentDocUri,
+            policy = policy,
+            move = move,
+            checkConflicts = true,
+            buffer = buffer,
+            onBytes = onBytes,
+            onFile = onFile,
+        )
     }
 
     private fun copyToTreeInternal(
@@ -274,31 +328,33 @@ object SafTree {
         checkConflicts: Boolean,
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
+        onFile: (String) -> Unit,
     ): Uri {
         if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         if (Files.isSymbolicLink(source.toPath())) return parentDocUri
 
         val existingMap = if (checkConflicts) existingChildrenMap(context, parentDocUri) else emptyMap()
-        val existing = existingMap[source.name]
+        val existing = findChild(existingMap, source.name)
         var targetName = source.name
 
         if (existing != null) {
             val existingUri = Uri.parse(existing.path)
             when (policy) {
-                ConflictPolicy.Skip -> return existingUri
+                ConflictPolicy.Skip -> {
+                    if (!source.isDirectory) onBytes(source.length())
+                    return existingUri
+                }
                 ConflictPolicy.Replace -> {
                     if (!source.isDirectory && !existing.directory) {
-                        val deleted = delete(context, existingUri, parentDocUri).isSuccess
-                        if (!deleted) {
-                            writeLocalToDoc(context, source, existingUri, buffer, onBytes)
-                            if (move) source.delete()
-                            return existingUri
-                        }
+                        onFile(source.name)
+                        val resultUri = overwriteExistingDoc(context, source, parentDocUri, existingUri, targetName, buffer, onBytes)
+                        if (move) source.delete()
+                        return resultUri
                     } else if (source.isDirectory && existing.directory) {
                         val deleted = delete(context, existingUri, parentDocUri).isSuccess
                         if (!deleted) {
                             source.listFiles().orEmpty().forEach { child ->
-                                copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes)
+                                copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes, onFile = onFile)
                             }
                             if (move && source.listFiles().isNullOrEmpty()) source.delete()
                             return existingUri
@@ -310,14 +366,15 @@ object SafTree {
                 ConflictPolicy.Merge -> {
                     if (source.isDirectory && existing.directory) {
                         source.listFiles().orEmpty().forEach { child ->
-                            copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes)
+                            copyToTreeInternal(context, child, existingUri, policy, move, checkConflicts = true, buffer = buffer, onBytes = onBytes, onFile = onFile)
                         }
                         if (move && source.listFiles().isNullOrEmpty()) source.delete()
                         return existingUri
                     } else if (!source.isDirectory && !existing.directory) {
-                        writeLocalToDoc(context, source, existingUri, buffer, onBytes)
+                        onFile(source.name)
+                        val resultUri = overwriteExistingDoc(context, source, parentDocUri, existingUri, targetName, buffer, onBytes)
                         if (move) source.delete()
-                        return existingUri
+                        return resultUri
                     } else {
                         delete(context, existingUri, parentDocUri).getOrThrow()
                     }
@@ -329,18 +386,54 @@ object SafTree {
         }
 
         return if (source.isDirectory) {
-            val folder = createFolder(context, parentDocUri, targetName).getOrThrow()
+            val folder = runCatching { createFolderRaw(context, parentDocUri, targetName) }
+                .getOrElse { err ->
+                    val fallback = findChild(existingChildrenMap(context, parentDocUri), targetName)
+                    if (fallback != null && fallback.directory) Uri.parse(fallback.path) else throw err
+                }
+            val needsChildCheck = policy == ConflictPolicy.Merge || policy == ConflictPolicy.Replace
             source.listFiles().orEmpty().forEach { child ->
-                copyToTreeInternal(context, child, folder, policy, move, checkConflicts = false, buffer = buffer, onBytes = onBytes)
+                copyToTreeInternal(context, child, folder, policy, move, checkConflicts = needsChildCheck, buffer = buffer, onBytes = onBytes, onFile = onFile)
             }
             if (move && source.listFiles().isNullOrEmpty()) source.delete()
             folder
         } else {
+            onFile(source.name)
             val target = createFile(context, parentDocUri, targetName).getOrThrow()
-            writeLocalToDoc(context, source, target, buffer, onBytes)
+            try {
+                writeLocalToDoc(context, source, target, buffer, onBytes)
+            } catch (e: Throwable) {
+                // Remove partial/corrupt file on SAF when cancelled or failed mid-stream
+                runCatching { delete(context, target, parentDocUri) }
+                throw e
+            }
             if (move) source.delete()
             target
         }
+    }
+
+    private fun overwriteExistingDoc(
+        context: Context,
+        source: File,
+        parentDocUri: Uri,
+        existingUri: Uri,
+        targetName: String,
+        buffer: ByteArray,
+        onBytes: (Long) -> Unit,
+    ): Uri {
+        val deleted = delete(context, existingUri, parentDocUri).isSuccess
+        if (deleted) {
+            val fresh = createFile(context, parentDocUri, targetName).getOrThrow()
+            try {
+                writeLocalToDoc(context, source, fresh, buffer, onBytes)
+            } catch (e: Throwable) {
+                runCatching { delete(context, fresh, parentDocUri) }
+                throw e
+            }
+            return fresh
+        }
+        writeLocalToDoc(context, source, existingUri, buffer, onBytes)
+        return existingUri
     }
 
     fun copyFromTree(
@@ -353,9 +446,10 @@ object SafTree {
         policy: ConflictPolicy = ConflictPolicy.KeepBoth,
         move: Boolean = false,
         onBytes: (Long) -> Unit = {},
+        onFile: (String) -> Unit = {},
     ): Result<File> = runCatching {
         val buffer = ByteArray(BUFFER_SIZE)
-        copyFromTreeInternal(context, treeUri, docId, name, isDirectory, destDir, policy, move, parentDocUri = null, buffer = buffer, onBytes = onBytes)
+        copyFromTreeInternal(context, treeUri, docId, name, isDirectory, destDir, policy, move, parentDocUri = null, buffer = buffer, onBytes = onBytes, onFile = onFile)
     }
 
     private fun copyFromTreeInternal(
@@ -370,6 +464,7 @@ object SafTree {
         parentDocUri: Uri?,
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
+        onFile: (String) -> Unit,
     ): File {
         if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         requireName(name)
@@ -399,12 +494,13 @@ object SafTree {
             val children = list(context, treeUri, docId).getOrThrow()
             for (child in children) {
                 val childId = child.documentId ?: continue
-                copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, target, policy, move, docUri, buffer, onBytes)
+                copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, target, policy, move, docUri, buffer, onBytes, onFile)
             }
             if (move && list(context, treeUri, docId).getOrNull().isNullOrEmpty()) {
                 runCatching { delete(context, docUri, parentDocUri) }
             }
         } else {
+            onFile(name)
             val part = File(target.parentFile, "${target.name}.cronos-part")
             try {
                 openInput(context, docUri).getOrThrow().use { rawIn ->
@@ -439,9 +535,14 @@ object SafTree {
 
     private fun existingChildrenMap(context: Context, parentDocUri: Uri): Map<String, FileItem> {
         val treeUri = treeUriOf(parentDocUri) ?: return emptyMap()
-        val parentDocId = runCatching { DocumentsContract.getDocumentId(parentDocUri) }.getOrNull() ?: return emptyMap()
+        val parentDocId = runCatching { DocumentsContract.getDocumentId(parentDocUri) }.getOrNull()
+            ?: runCatching { DocumentsContract.getTreeDocumentId(parentDocUri) }.getOrNull()
+            ?: return emptyMap()
         return list(context, treeUri, parentDocId).getOrNull()?.associateBy { it.name }.orEmpty()
     }
+
+    private fun findChild(existingMap: Map<String, FileItem>, name: String): FileItem? =
+        existingMap[name] ?: existingMap.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
     private fun uniqueSafName(existingNames: Set<String>, name: String): String {
         if (name !in existingNames) return name
