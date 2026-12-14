@@ -1126,19 +1126,31 @@ fun FileManagerScreen(
         startTransfer(clip.paths, clip.cut, activePane.path)
     }
 
+    fun resolveSplitDestPane(paths: List<String>, fallback: PaneState): PaneState {
+        if (!split || paths.isEmpty()) return fallback
+        val inA = paths.any { p -> dataA.entries.any { it.path == p } }
+        val inB = paths.any { p -> dataB.entries.any { it.path == p } }
+        return when {
+            inA && !inB -> paneB
+            inB && !inA -> paneA
+            else -> fallback
+        }
+    }
+
     fun transferSelected(cut: Boolean, dest: PaneState) {
         val paths = sel.selected.toList()
         if (paths.isEmpty()) {
             message = "Tap items to select them first."
             return
         }
-        if (dest.category != null) {
+        val targetPane = resolveSplitDestPane(paths, dest)
+        if (targetPane.category != null) {
             message = "Open a folder in the other pane first."
             return
         }
         sel.selecting = false
         sel.selected.clear()
-        startTransfer(paths, cut, dest.path)
+        startTransfer(paths, cut, targetPane.path)
     }
 
     fun deletePaths(paths: List<String>) {
@@ -1501,7 +1513,7 @@ fun FileManagerScreen(
                     totalBytes = selectedBytes,
                     archiveCount = sel.selected.count { isLocalArchive(it) },
                     split = split,
-                    sideLabel = if (activeIndex == 0) "right" else "left",
+                    sideLabel = if (resolveSplitDestPane(sel.selected.toList(), destPane) === paneB) "right" else "left",
                     onSelectAll = {
                         activeData.entries.forEach { if (it.path !in sel.selected) sel.selected.add(it.path) }
                         message = "Selected ${pluralItems(sel.selected.size)}."
@@ -3361,7 +3373,7 @@ private fun SelectionDock(
         ) {
             SelectionActionTile(
                 icon = Icons.Rounded.ContentCopy,
-                label = if (split) "Copy→" else "Copy",
+                label = if (split) (if (sideLabel == "right") "Copy→" else "←Copy") else "Copy",
                 tint = CronosCyan,
                 enabled = hasSelection,
                 modifier = Modifier.weight(1f),
@@ -3369,7 +3381,7 @@ private fun SelectionDock(
             )
             SelectionActionTile(
                 icon = Icons.Rounded.DriveFileMove,
-                label = if (split) "Move→" else "Move",
+                label = if (split) (if (sideLabel == "right") "Move→" else "←Move") else "Move",
                 tint = CronosBlue,
                 enabled = hasSelection,
                 modifier = Modifier.weight(1f),
