@@ -75,6 +75,7 @@ class FileOperationService : Service() {
             lastNotifAt = now
 
             ensureChannel(context)
+            val determinate = p.totalBytes > 0L || (p.totalItems > 0 && p.doneItems > 0)
             val pct = when {
                 p.totalBytes > 0L -> ((p.doneBytes * 100L) / p.totalBytes).toInt().coerceIn(0, 100)
                 p.totalItems > 0 -> ((p.doneItems * 100) / p.totalItems).toInt().coerceIn(0, 100)
@@ -82,7 +83,8 @@ class FileOperationService : Service() {
             }
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             runCatching {
-                nm.notify(NOTIF_ID, buildNotification(context, "${p.title} (${p.doneItems}/${p.totalItems})", p.current, pct))
+                val label = if (determinate) "${p.title} · $pct%" else "${p.title} (${p.doneItems}/${p.totalItems})"
+                nm.notify(NOTIF_ID, buildNotification(context, label, p.current, if (determinate) pct else 0))
             }
         }
 
