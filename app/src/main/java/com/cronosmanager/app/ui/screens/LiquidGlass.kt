@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.SolidSurface
 import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 
@@ -21,6 +22,15 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
             .clip(shape)
             .background(SolidSurface)
             .border(0.8.dp, SolidSurfaceRim, shape)
+
+        IsLightTheme -> this
+            .clip(shape)
+            .background(Color.White)
+            .border(
+                width = 0.9.dp,
+                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.09f) else glow.copy(alpha = 0.30f),
+                shape = shape,
+            )
 
         AppPrefs.amoled -> this
             .clip(shape)
