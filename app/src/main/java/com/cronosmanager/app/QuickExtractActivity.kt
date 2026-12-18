@@ -23,21 +23,33 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.cronosmanager.app.ui.components.ArchivePasswordDialog
+import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.GlassModalCard
+import com.cronosmanager.app.ui.screens.ArchiveViewerScreen
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.UriResolver
+import com.cronosmanager.app.viewmodel.CronosViewModel
+import com.cronosmanager.app.viewmodel.UiEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import com.cronosmanager.app.ui.screens.BrowseRequest
+import com.cronosmanager.app.ui.screens.BrowseRequests
 
-/** Bridges external "Open With" archive intents cleanly into CronosApp's ArchiveViewerScreen. */
+/** Bridges external "Open With" archive intents cleanly into CronosApp when user taps Fullscreen. */
 object ExternalArchiveBridge {
     private val _pendingArchive = MutableStateFlow<String?>(null)
     val pendingArchive = _pendingArchive.asStateFlow()
@@ -51,7 +63,11 @@ object ExternalArchiveBridge {
     }
 }
 
-/** Handles ACTION_VIEW / ACTION_SEND for archives tapped in browsers, download managers, or chat apps. */
+/**
+ * Handles ACTION_VIEW / ACTION_SEND for archives tapped in external apps (1DM, browsers, chat apps).
+ * Opens directly as a floating popup over the caller app instead of launching full Cronos Manager,
+ * with a Fullscreen button to jump into the full app whenever needed.
+ */
 class QuickExtractActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,42 +84,108 @@ class QuickExtractActivity : ComponentActivity() {
 
         setContent {
             CronosManagerTheme {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f))
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    GlassModalCard(modifier = Modifier.widthIn(max = 330.dp), glow = CronosCyan) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(34.dp),
-                                color = CronosCyan,
-                                strokeWidth = 3.dp,
-                            )
-                            Spacer(Modifier.width(16.dp))
-                            Column {
-                                Text("Opening archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                                Text("Preparing file for Cronos Manager…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            }
-                        }
-                    }
-                }
+                val vm: CronosViewModel = viewModel()
+                var resolvedPath by remember { mutableStateOf<String?>(null) }
+                var resolveFailed by remember { mutableStateOf(false) }
+                var passwordDialog by remember { mutableStateOf(false) }
+                var wrongPassword by remember { mutableStateOf(false) }
+                var password by remember { mutableStateOf("") }
 
                 LaunchedEffect(uri) {
                     val resolved = withContext(Dispatchers.IO) {
                         UriResolver.resolveToLocalFile(this@QuickExtractActivity, uri)
                     }
                     if (resolved != null) {
-                        ExternalArchiveBridge.push(resolved.absolutePath)
-                        startActivity(
-                            Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        resolvedPath = resolved.absolutePath
+                    } else {
+                        resolveFailed = true
+                        finish()
+                    }
+                }
+
+                LaunchedEffect(vm) {
+                    vm.effects.collect { effect ->
+                        if (effect is UiEffect.PasswordNeeded) {
+                            wrongPassword = effect.wrong
+                            password = ""
+                            passwordDialog = true
+                        }
+                    }
+                }
+
+                fun openInFullApp(path: String) {
+                    ExternalArchiveBridge.push(path)
+                    startActivity(
+                        Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        },
+                    )
+                    finish()
+                }
+
+                val activePath = resolvedPath
+                if (activePath == null && !resolveFailed) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GlassModalCard(modifier = Modifier.widthIn(max = 330.dp), glow = CronosCyan) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(34.dp),
+                                    color = CronosCyan,
+                                    strokeWidth = 3.dp,
+                                )
+                                Spacer(Modifier.width(16.dp))
+                                Column {
+                                    Text("Opening archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                    Text("Preparing popup…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                }
+                            }
+                        }
+                    }
+                } else if (activePath != null) {
+                    CronosBottomSheet(
+                        onDismissRequest = { finish() },
+                        glow = CronosCyan,
+                    ) {
+                        ArchiveViewerScreen(
+                            viewModel = vm,
+                            path = activePath,
+                            onBack = { finish() },
+                            onChooseFolder = { openInFullApp(activePath) },
+                            onDone = {
+                                val outDir = vm.extraction.value.output.takeIf { it.isNotBlank() }
+                                if (outDir != null) {
+                                    BrowseRequests.pending = BrowseRequest(folder = outDir)
+                                    startActivity(
+                                        Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                        },
+                                    )
+                                }
+                                finish()
                             },
+                            asPopup = true,
+                            onFullscreen = { openInFullApp(activePath) },
                         )
                     }
-                    finish()
+                }
+
+                if (passwordDialog) {
+                    ArchivePasswordDialog(
+                        password = password,
+                        wrong = wrongPassword,
+                        onPasswordChange = { password = it },
+                        onCancel = { passwordDialog = false },
+                        onUnlock = {
+                            passwordDialog = false
+                            vm.submitPassword(password)
+                        },
+                    )
                 }
             }
         }
