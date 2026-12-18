@@ -362,8 +362,7 @@ private suspend fun calculateMoveSpaceStats(
     val freeBytes = runCatching {
         StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes
     }.getOrDefault(0L)
-    val reserveBytes = runCatching { SettingsStore(context).load().keepFreeBytes }
-        .getOrDefault(2L * 1024L * 1024L * 1024L)
+    val reserveBytes = 1L * 1024L * 1024L * 1024L
 
     return MoveSpaceStats(
         totalBytes = totalBytes,

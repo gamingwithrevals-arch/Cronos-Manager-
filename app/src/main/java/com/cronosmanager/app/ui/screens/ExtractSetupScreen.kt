@@ -230,20 +230,6 @@ fun ExtractSetupScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Text("Keep free space", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                Text("A safety margin the engine never uses.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1, 2, 5, 10).forEach { gigabytes ->
-                        GlassChip(
-                            text = "$gigabytes GB",
-                            selected = options.keepFree == gigabytes * 1024L * 1024L * 1024L,
-                            onClick = { viewModel.updateOptions(options.copy(keepFree = gigabytes * 1024L * 1024L * 1024L)) },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
                 OptionSwitch(
                     title = "Verify before extracting",
                     body = "Check every checksum before anything is modified.",

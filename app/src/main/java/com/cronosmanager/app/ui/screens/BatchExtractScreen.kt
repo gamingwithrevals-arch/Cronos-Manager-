@@ -87,6 +87,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.fillMaxHeight
+import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
 
 /** Holds the selected archive queue when navigating from Files to BatchExtractScreen. */
 object BatchExtractRequest {
@@ -192,6 +194,7 @@ fun BatchExtractScreen(
     viewModel: CronosViewModel,
     onBack: () -> Unit,
     onDone: () -> Unit,
+    asPopup: Boolean = false,
 ) {
     val repository = remember { ArchiveRepository() }
     val batch by BatchExtractor.state.collectAsState()
@@ -204,10 +207,7 @@ fun BatchExtractScreen(
     }
     var passwords by remember { mutableStateOf(BatchExtractRequest.passwords) }
     var keepArchive by remember { mutableStateOf(settings.keepArchiveByDefault) }
-    var keepFree by remember {
-        val defaultBytes = settings.keepFreeBytes.takeIf { it > 0L } ?: (2L * 1024L * 1024L * 1024L)
-        mutableLongStateOf(defaultBytes)
-    }
+    val keepFree = DEFAULT_KEEP_FREE
     var verifyFirst by remember { mutableStateOf(settings.verifyFirstByDefault) }
 
     var audits by remember { mutableStateOf<List<BatchItemAudit>>(emptyList()) }
@@ -300,17 +300,41 @@ fun BatchExtractScreen(
     }
     val canStart = !running && !checking && plan != null && plan.fits && plan.readyCount > 0
 
-    Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
-        ScreenHeader(
-            title = "Batch Extract",
-            onBack = onBack,
-            trailing = {
+    val rootMod = if (asPopup) {
+        Modifier.fillMaxWidth().fillMaxHeight(0.86f)
+    } else {
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)
+    }
+    Column(modifier = rootMod) {
+        if (asPopup) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Batch Extract",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
                 StatusPill(
                     text = "${activePaths.size} ${if (activePaths.size == 1) "archive" else "archives"}",
                     color = CronosCyan,
                 )
-            },
-        )
+            }
+        } else {
+            ScreenHeader(
+                title = "Batch Extract",
+                onBack = onBack,
+                trailing = {
+                    StatusPill(
+                        text = "${activePaths.size} ${if (activePaths.size == 1) "archive" else "archives"}",
+                        color = CronosCyan,
+                    )
+                },
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -360,7 +384,7 @@ fun BatchExtractScreen(
                     verifyFirst = verifyFirst,
                     enabled = !running,
                     onKeepArchive = { keepArchive = it },
-                    onKeepFree = { keepFree = it },
+                    onKeepFree = { },
                     onVerifyFirst = { verifyFirst = it },
                 )
             }
@@ -806,14 +830,6 @@ private fun BatchSettingsCard(
     onKeepFree: (Long) -> Unit,
     onVerifyFirst: (Boolean) -> Unit,
 ) {
-    val gb = 1024L * 1024L * 1024L
-    val reserveOptions = listOf(
-        (1L * gb).toString() to "1 GB",
-        (2L * gb).toString() to "2 GB",
-        (5L * gb).toString() to "5 GB",
-        (10L * gb).toString() to "10 GB",
-    )
-
     Column(modifier = Modifier.fillMaxWidth().liquidGlass(24.dp).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -827,19 +843,6 @@ private fun BatchSettingsCard(
             Spacer(Modifier.width(10.dp))
             Switch(checked = keepArchive, enabled = enabled, onCheckedChange = onKeepArchive)
         }
-
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
-        Spacer(Modifier.height(12.dp))
-
-        Text(text = "Safety reserve", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(7.dp))
-        ArchiveSegmentedBar(
-            options = reserveOptions,
-            selectedKey = keepFreeBytes.toString(),
-            enabled = enabled,
-            onSelect = { key -> key.toLongOrNull()?.let(onKeepFree) },
-        )
 
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))

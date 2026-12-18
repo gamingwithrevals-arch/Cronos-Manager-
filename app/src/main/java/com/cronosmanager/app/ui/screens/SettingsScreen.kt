@@ -381,26 +381,11 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Always keep free", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                        Text("Safety reserve never used during extraction.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text("Permanent 1 GB safety reserve for extractions & moves.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
-                    Text("${settings.keepFreeGb} GB", style = MaterialTheme.typography.titleMedium, color = CronosCyan, fontWeight = FontWeight.Bold)
+                    StatusPill("1 GB", CronosCyan)
                 }
-                Spacer(Modifier.height(6.dp))
-                Slider(
-                    value = settings.keepFreeGb.toFloat(),
-                    onValueChange = { value ->
-                        val gb = value.roundToInt().coerceIn(1, 50)
-                        if (gb != settings.keepFreeGb) viewModel.updateSettings(settings.copy(keepFreeGb = gb))
-                    },
-                    valueRange = 1f..50f,
-                    steps = 48,
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("1 GB", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Text("Reserve ${formatBytes(settings.keepFreeBytes)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                    Text("50 GB", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-                }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 SettingDivider()
                 SettingSwitch(
                     title = "Keep archives by default",

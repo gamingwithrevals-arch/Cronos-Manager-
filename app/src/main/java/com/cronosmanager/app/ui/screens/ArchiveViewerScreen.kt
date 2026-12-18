@@ -57,6 +57,7 @@ import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.prettyFormat
 import com.cronosmanager.app.viewmodel.CronosViewModel
 import com.cronosmanager.app.ui.components.bounceClick
+import androidx.compose.foundation.layout.fillMaxHeight
 
 private const val ARCHIVE_MAX_SHOWN = 300
 
@@ -69,6 +70,7 @@ fun ArchiveViewerScreen(
     onBack: () -> Unit,
     onChooseFolder: () -> Unit,
     onDone: () -> Unit,
+    asPopup: Boolean = false,
 ) {
     val extraction by viewModel.extraction.collectAsState()
     val detailsState by viewModel.details.collectAsState()
@@ -147,16 +149,39 @@ fun ArchiveViewerScreen(
         viewModel.startExtraction()
     }
 
-    Column(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)) {
-        ScreenHeader(
-            title = "Archive",
-            onBack = onBack,
-            trailing = {
+    val rootMod = if (asPopup) {
+        Modifier.fillMaxWidth().fillMaxHeight(0.86f)
+    } else {
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp)
+    }
+    Column(modifier = rootMod) {
+        if (asPopup) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Extract Archive",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
                 if (formatStr.isNotBlank()) {
                     StatusPill(text = prettyFormat(formatStr), color = CronosCyan)
                 }
-            },
-        )
+            }
+        } else {
+            ScreenHeader(
+                title = "Archive",
+                onBack = onBack,
+                trailing = {
+                    if (formatStr.isNotBlank()) {
+                        StatusPill(text = prettyFormat(formatStr), color = CronosCyan)
+                    }
+                },
+            )
+        }
 
         Column(
             modifier = Modifier

@@ -419,13 +419,6 @@ fun ArchiveUnifiedSettingsCard(
     onKeepFree: (Long) -> Unit,
     onReplaceMode: (String) -> Unit,
 ) {
-    val gb = 1024L * 1024L * 1024L
-    val reserveOptions = listOf(
-        (1L * gb).toString() to "1 GB",
-        (2L * gb).toString() to "2 GB",
-        (5L * gb).toString() to "5 GB",
-        (10L * gb).toString() to "10 GB",
-    )
     val dupOptions = listOf(
         "none" to "Ask",
         "replace" to "Replace",
@@ -483,19 +476,6 @@ fun ArchiveUnifiedSettingsCard(
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
         Spacer(Modifier.height(12.dp))
 
-        Text(text = "Safety reserve", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(7.dp))
-        ArchiveSegmentedBar(
-            options = reserveOptions,
-            selectedKey = keepFreeBytes.toString(),
-            enabled = canChangeOptions,
-            onSelect = { key -> key.toLongOrNull()?.let(onKeepFree) },
-        )
-
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
-        Spacer(Modifier.height(12.dp))
-
         Text(text = "If files already exist", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(7.dp))
         ArchiveSegmentedBar(
@@ -539,7 +519,6 @@ fun ArchiveOptionsCard(
     onKeepArchive: (Boolean) -> Unit,
     onKeepFree: (Long) -> Unit,
 ) {
-    val gb = 1024L * 1024L * 1024L
     Column(modifier = Modifier.fillMaxWidth().archiveSurface(22.dp).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -552,20 +531,6 @@ fun ArchiveOptionsCard(
             }
             Switch(checked = keepArchive, enabled = enabled, onCheckedChange = onKeepArchive)
         }
-        Spacer(Modifier.height(12.dp))
-        Text(text = "Keep free space", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-        Spacer(Modifier.height(8.dp))
-        ArchiveSegmentedBar(
-            options = listOf(
-                (1L * gb).toString() to "1 GB",
-                (2L * gb).toString() to "2 GB",
-                (5L * gb).toString() to "5 GB",
-                (10L * gb).toString() to "10 GB",
-            ),
-            selectedKey = keepFreeBytes.toString(),
-            enabled = enabled,
-            onSelect = { key -> key.toLongOrNull()?.let(onKeepFree) },
-        )
     }
 }
 
