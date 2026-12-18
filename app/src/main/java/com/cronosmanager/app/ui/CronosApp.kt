@@ -100,7 +100,6 @@ import com.cronosmanager.app.ui.screens.BatchExtractScreen
 import com.cronosmanager.app.ui.screens.BrowseRequest
 import com.cronosmanager.app.ui.screens.BrowseRequests
 import com.cronosmanager.app.ui.screens.DashboardScreen
-import com.cronosmanager.app.ui.screens.ExtractSetupScreen
 import com.cronosmanager.app.ui.screens.ExtractingScreen
 import com.cronosmanager.app.ui.screens.FileBrowserScreen
 import com.cronosmanager.app.ui.screens.FileManagerScreen
@@ -130,7 +129,6 @@ import androidx.compose.animation.slideOutHorizontally
 private object Routes {
     const val Onboarding = "onboarding"
     const val Home = "home"
-    const val Setup = "setup"
     const val Extract = "extract"
     const val Details = "details"
     const val Settings = "settings"
@@ -139,11 +137,8 @@ private object Routes {
     const val Lan = "lan"
     const val Apps = "apps"
     const val Tasks = "tasks"
-    const val BatchExtract = "batch_extract"
-    const val ArchivePattern = "archive/{path}"
 
     fun browser(mode: BrowserMode) = "browser/${mode.name}"
-    fun archiveView(path: String) = "archive/${Uri.encode(path)}"
 }
 
 private fun Context.findAppActivity(): Activity? {
@@ -192,7 +187,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         else -> null
     }
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || cacheProgress?.running == true
-    val onArchiveScreen = { nav.currentBackStackEntry?.destination?.route?.startsWith("archive/") == true }
     KeepScreenOn(active = extraction.running || batchState.running)
 
     LaunchedEffect(homeExitArmed) {
@@ -217,7 +211,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     LaunchedEffect(pendingExternalArchive) {
         val archivePath = pendingExternalArchive ?: return@LaunchedEffect
         ExternalArchiveBridge.consume()
-        nav.navigate(Routes.archiveView(archivePath)) { launchSingleTop = true }
+        archiveSheetPath = archivePath
     }
 
     val anyExtractionRunning = extraction.running || batchState.running
@@ -274,7 +268,12 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                is UiEffect.OpenSetup -> if (!onArchiveScreen()) nav.navigate(Routes.Setup) { launchSingleTop = true }
+                is UiEffect.OpenSetup -> {
+                    // Always open in the unified Extract Archive popup (never the legacy full-screen setup)
+                    if (archiveSheetPath != effect.check.archive) {
+                        archiveSheetPath = effect.check.archive
+                    }
+                }
                 is UiEffect.NoSpace -> noSpaceCheck = effect.check
                 is UiEffect.PasswordNeeded -> {
                     wrongPassword = effect.wrong
@@ -282,7 +281,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     passwordDialog = true
                 }
                 is UiEffect.Message -> scope.launch { snackbar.showSnackbar(effect.text) }
-                is UiEffect.ExtractionStarted -> if (!onArchiveScreen()) nav.navigate(Routes.Extract) { launchSingleTop = true }
+                is UiEffect.ExtractionStarted -> {
+                    if (archiveSheetPath == null) {
+                        nav.navigate(Routes.Extract) { launchSingleTop = true }
+                    }
+                }
                 is UiEffect.RestoreCompleted -> {
                     viewModel.resetExtraction()
                     scope.launch { snackbar.showSnackbar(effect.message) }
@@ -382,26 +385,10 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         onOpenBatchScreen = { batchSheetOpen = true },
                     )
                 }
-                composable(Routes.BatchExtract) {
-                    BatchExtractScreen(
-                        viewModel = viewModel,
-                        onBack = { nav.popBackStack() },
-                        onDone = { openFilesTab(nav) },
-                    )
-                }
                 composable(Routes.Settings) {
                     SettingsScreen(
                         viewModel = viewModel,
                         onOpenTheme = { nav.navigate(Routes.ThemePicker) },
-                    )
-                }
-                composable(Routes.ArchivePattern, listOf(navArgument("path") { type = NavType.StringType })) { entry ->
-                    ArchiveViewerScreen(
-                        viewModel = viewModel,
-                        path = entry.arguments?.getString("path").orEmpty(),
-                        onBack = { nav.popBackStack() },
-                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                        onDone = { openFilesTab(nav) },
                     )
                 }
                 composable(Routes.browser(BrowserMode.Archive)) {
@@ -412,14 +399,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         viewModel.applyOutputFolder(path)
                         nav.popBackStack()
                     }
-                }
-                composable(Routes.Setup) {
-                    ExtractSetupScreen(
-                        viewModel = viewModel,
-                        onBack = { nav.popBackStack() },
-                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                        onViewContents = { nav.navigate(Routes.Details) },
-                    )
                 }
                 composable(Routes.Extract) {
                     ExtractingScreen(
@@ -606,7 +585,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Open plan", Modifier.weight(1f)) {
                         noSpaceCheck = null
-                        nav.navigate(Routes.Setup) { launchSingleTop = true }
+                        archiveSheetPath = check.archive
                     }
                     SecondaryButton("Pick another", Modifier.weight(1f)) {
                         noSpaceCheck = null
