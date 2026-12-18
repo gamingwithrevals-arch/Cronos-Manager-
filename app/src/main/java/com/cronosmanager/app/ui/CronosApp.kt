@@ -187,7 +187,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         else -> null
     }
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || cacheProgress?.running == true
-    KeepScreenOn(active = extraction.running || batchState.running)
+    KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null)
 
     LaunchedEffect(homeExitArmed) {
         if (homeExitArmed) {
@@ -212,6 +212,15 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         val archivePath = pendingExternalArchive ?: return@LaunchedEffect
         ExternalArchiveBridge.consume()
         archiveSheetPath = archivePath
+    }
+
+    val pendingBrowse = BrowseRequests.pending
+    LaunchedEffect(pendingBrowse) {
+        if (pendingBrowse != null) {
+            archiveSheetPath = null
+            batchSheetOpen = false
+            openFilesTab(nav)
+        }
     }
 
     val anyExtractionRunning = extraction.running || batchState.running
