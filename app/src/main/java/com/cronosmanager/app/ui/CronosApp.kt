@@ -172,6 +172,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
     val nav = rememberNavController()
+    var archiveSheetPath by remember { mutableStateOf<String?>(null) }
+    var batchSheetOpen by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var passwordDialog by remember { mutableStateOf(false) }
@@ -362,14 +364,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
                         onOpenBackupApps = { nav.navigate(Routes.Apps) { launchSingleTop = true } },
                         onOpenLan = { nav.navigate(Routes.Lan) { launchSingleTop = true } },
-                        onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
+                        onOpenArchive = { archiveSheetPath = it },
                     )
                 }
                 composable(Routes.Files) {
                     FileManagerScreen(
                         viewModel = viewModel,
-                        onOpenArchive = { nav.navigate(Routes.archiveView(it)) },
-                        onOpenBatchExtract = { nav.navigate(Routes.BatchExtract) { launchSingleTop = true } },
+                        onOpenArchive = { archiveSheetPath = it },
+                        onOpenBatchExtract = { batchSheetOpen = true },
                         onBackToHome = { nav.popBackStack(Routes.Home, inclusive = false) },
                     )
                 }
@@ -377,7 +379,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     TasksScreen(
                         viewModel = viewModel,
                         onOpenExtractScreen = { nav.navigate(Routes.Extract) { launchSingleTop = true } },
-                        onOpenBatchScreen = { nav.navigate(Routes.BatchExtract) { launchSingleTop = true } },
+                        onOpenBatchScreen = { batchSheetOpen = true },
                     )
                 }
                 composable(Routes.BatchExtract) {
@@ -443,6 +445,41 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     onSelect = { navigateTab(nav, it) },
                     hasActiveTasks = hasActiveTasks,
                 )
+            }
+            val activeSheetArchive = archiveSheetPath
+            if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
+                CronosBottomSheet(
+                    onDismissRequest = { archiveSheetPath = null },
+                    glow = CronosCyan,
+                ) {
+                    ArchiveViewerScreen(
+                        viewModel = viewModel,
+                        path = activeSheetArchive,
+                        onBack = { archiveSheetPath = null },
+                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
+                        onDone = {
+                            archiveSheetPath = null
+                            openFilesTab(nav)
+                        },
+                        asPopup = true,
+                    )
+                }
+            }
+            if (batchSheetOpen) {
+                CronosBottomSheet(
+                    onDismissRequest = { batchSheetOpen = false },
+                    glow = CronosCyan,
+                ) {
+                    BatchExtractScreen(
+                        viewModel = viewModel,
+                        onBack = { batchSheetOpen = false },
+                        onDone = {
+                            batchSheetOpen = false
+                            openFilesTab(nav)
+                        },
+                        asPopup = true,
+                    )
+                }
             }
         }
 
