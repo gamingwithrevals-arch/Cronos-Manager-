@@ -307,7 +307,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     Box(Modifier.fillMaxSize()) {
         when {
             AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-            AppPrefs.amoled -> Box(Modifier.fillMaxSize().background(Color.Black))
+            AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
             else -> LiquidBackground(animate = animateNav)
         }
 
