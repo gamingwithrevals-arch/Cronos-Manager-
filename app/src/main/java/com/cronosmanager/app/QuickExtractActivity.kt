@@ -41,7 +41,7 @@ import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.UriResolver
 import com.cronosmanager.app.viewmodel.CronosViewModel
-import com.cronosmanager.app.viewmodel.UiEffect
+import com.cronosmanager.app.data.UiEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -89,7 +89,6 @@ class QuickExtractActivity : ComponentActivity() {
                 var resolveFailed by remember { mutableStateOf(false) }
                 var passwordDialog by remember { mutableStateOf(false) }
                 var wrongPassword by remember { mutableStateOf(false) }
-                var password by remember { mutableStateOf("") }
 
                 LaunchedEffect(uri) {
                     val resolved = withContext(Dispatchers.IO) {
@@ -107,7 +106,6 @@ class QuickExtractActivity : ComponentActivity() {
                     vm.effects.collect { effect ->
                         if (effect is UiEffect.PasswordNeeded) {
                             wrongPassword = effect.wrong
-                            password = ""
                             passwordDialog = true
                         }
                     }
@@ -177,13 +175,16 @@ class QuickExtractActivity : ComponentActivity() {
 
                 if (passwordDialog) {
                     ArchivePasswordDialog(
-                        password = password,
+                        archiveName = activePath?.substringAfterLast('/').orEmpty().ifBlank { "Archive" },
                         wrong = wrongPassword,
-                        onPasswordChange = { password = it },
-                        onCancel = { passwordDialog = false },
-                        onUnlock = {
+                        busy = false,
+                        onUnlock = { attempt ->
                             passwordDialog = false
-                            vm.submitPassword(password)
+                            vm.retryPassword(attempt)
+                        },
+                        onCancel = {
+                            passwordDialog = false
+                            vm.cancelPassword()
                         },
                     )
                 }
