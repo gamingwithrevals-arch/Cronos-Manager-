@@ -214,6 +214,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 
 private object ExtractionHint {
     var applied: String? = null
@@ -2429,6 +2431,13 @@ private fun PaneView(
                 else -> {
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
                     var swipedPath by remember(pane.path, category) { mutableStateOf<String?>(null) }
+                    var pullRefreshing by remember(pane.path, category) { mutableStateOf(false) }
+                    LaunchedEffect(pullRefreshing, data.loading) {
+                        if (pullRefreshing && !data.loading) {
+                            delay(220L)
+                            pullRefreshing = false
+                        }
+                    }
                     val navAnim = remember { Animatable(1f) }
                     var lastNavKey by remember { mutableStateOf("${pane.path}|${category?.name}") }
                     var navDir by remember { mutableStateOf(1f) }
@@ -2447,6 +2456,18 @@ private fun PaneView(
                             }
                         }
                     }
+                    @OptIn(ExperimentalMaterial3Api::class)
+                    PullToRefreshBox(
+                        isRefreshing = pullRefreshing,
+                        onRefresh = {
+                            if (!pullRefreshing) {
+                                pullRefreshing = true
+                                swipedPath = null
+                                onChanged()
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -2541,6 +2562,7 @@ private fun PaneView(
                         totalItems = totalRows,
                         modifier = Modifier.align(Alignment.CenterEnd),
                     )
+                    }
                 }
             }
         }
@@ -3865,7 +3887,6 @@ private fun BrowserActionsDialog(
             BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
             BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
             if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
-            BrowserActionRow(Icons.Rounded.Refresh, "Refresh folder", "Reload directory contents", onRefresh)
 
             Spacer(Modifier.height(14.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
