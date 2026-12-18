@@ -134,14 +134,27 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
     fun checkArchive(path: String, password: String? = null) {
         lastPassword = password
         pendingCheck = null
+        val defaultOutput = defaultOutputForArchive(path)
         val config = CheckConfig(
             archive = path,
-            output = null,
+            output = defaultOutput,
             keepArchive = settings.keepArchiveByDefault,
             keepFree = settings.keepFreeBytes,
             password = password,
         )
         performCheck(config, navigate = true, full = true, remember = true)
+    }
+
+    private fun defaultOutputForArchive(path: String): String? {
+        val cacheRoot = getApplication<Application>().cacheDir.absolutePath
+        val isPrivateCache = path.startsWith(cacheRoot) ||
+            path.startsWith("/data/user/") ||
+            path.startsWith("/data/data/")
+        if (!isPrivateCache) return null
+        val rawName = File(path).name.replace(Regex("^\\d{10,}_"), "")
+        val baseName = rawName.substringBeforeLast('.').ifBlank { "Extracted" }
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        return File(downloads, baseName).absolutePath
     }
 
     fun retryPassword(password: String) {
