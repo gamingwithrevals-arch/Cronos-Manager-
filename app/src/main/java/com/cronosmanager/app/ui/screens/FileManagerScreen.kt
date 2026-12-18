@@ -2436,6 +2436,7 @@ private fun PaneView(
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
                     var swipedPath by remember(pane.path, category) { mutableStateOf<String?>(null) }
                     var pullRefreshing by remember(pane.path, category) { mutableStateOf(false) }
+                    @OptIn(ExperimentalMaterial3Api::class)
                     val pullState = rememberPullToRefreshState()
                     LaunchedEffect(pullRefreshing) {
                         if (pullRefreshing) {
