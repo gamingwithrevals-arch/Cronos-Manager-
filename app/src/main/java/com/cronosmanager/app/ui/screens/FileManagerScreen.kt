@@ -850,6 +850,7 @@ fun FileManagerScreen(
     var refresh by remember { mutableStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<PendingTransfer?>(null) }
+    var pendingMovePlan by remember { mutableStateOf<MoveSpacePlanRequest?>(null) }
     var openedFromCategory by remember { mutableStateOf(false) }
     var showBrowserMenu by remember { mutableStateOf(false) }
     var showBatch by remember { mutableStateOf(false) }
@@ -1322,8 +1323,13 @@ fun FileManagerScreen(
                     }
                 }
             }
-            if (names.isNotEmpty()) pending = PendingTransfer(paths, cut, dest, names)
-            else runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+            if (names.isNotEmpty()) {
+                pending = PendingTransfer(paths, cut, dest, names)
+            } else if (cut && (paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(dest))) {
+                pendingMovePlan = MoveSpacePlanRequest(paths, dest, pathTitle(context, dest), ConflictPolicy.KeepBoth)
+            } else {
+                runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+            }
         }
     }
 
@@ -2124,9 +2130,24 @@ fun FileManagerScreen(
             names = p.names,
             onChoose = { policy ->
                 pending = null
-                runTransfer(p.paths, p.cut, p.dest, policy)
+                if (p.cut && (p.paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(p.dest))) {
+                    pendingMovePlan = MoveSpacePlanRequest(p.paths, p.dest, pathTitle(context, p.dest), policy)
+                } else {
+                    runTransfer(p.paths, p.cut, p.dest, policy)
+                }
             },
             onCancel = { pending = null },
+        )
+    }
+
+    pendingMovePlan?.let { req ->
+        MoveSpacePlanDialog(
+            request = req,
+            onConfirm = {
+                pendingMovePlan = null
+                runTransfer(req.paths, true, req.dest, req.policy)
+            },
+            onCancel = { pendingMovePlan = null },
         )
     }
 
