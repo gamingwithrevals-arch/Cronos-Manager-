@@ -253,4 +253,4 @@ data class PasswordRequest(
     val wrong: Boolean,
 )
 
-const val DEFAULT_KEEP_FREE = 2L * 1024L * 1024L * 1024L
+const val DEFAULT_KEEP_FREE = 1L * 1024L * 1024L * 1024L
