@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
@@ -18,6 +19,8 @@ object UriResolver {
             return uri.path?.let { File(it) }?.takeIf { it.isFile }
         }
         resolveExternalStoragePath(uri)?.takeIf { it.isFile }?.let { return it }
+        resolveMediaStorePath(context, uri)?.takeIf { it.isFile }?.let { return it }
+        resolveFileProviderPath(uri)?.takeIf { it.isFile }?.let { return it }
 
         val displayName = queryDisplayName(context, uri)
             ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -59,6 +62,48 @@ object UriResolver {
         } else {
             File("/storage/$volume", relPath)
         }
+    }
+
+    private fun resolveMediaStorePath(context: Context, uri: Uri): File? {
+        val cursor = runCatching {
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)
+        }.getOrNull() ?: return null
+        return cursor.use { c ->
+            if (!c.moveToFirst()) return null
+            val idx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+            if (idx < 0) return null
+            val path = c.getString(idx)?.takeIf { it.isNotBlank() } ?: return null
+            File(path)
+        }
+    }
+
+    private fun resolveFileProviderPath(uri: Uri): File? {
+        val rawPath = uri.path ?: return null
+        val storageRoot = Environment.getExternalStorageDirectory()
+        // Direct /storage/emulated/0/... embedded inside FileProvider URI
+        val storageIdx = rawPath.indexOf("/storage/")
+        if (storageIdx >= 0) {
+            File(rawPath.substring(storageIdx)).takeIf { it.isFile }?.let { return it }
+        }
+        // Common FileProvider mount prefixes used by 1DM, browsers, and file managers
+        val prefixes = listOf(
+            "/external_files/",
+            "/external_storage_root/",
+            "/external/",
+            "/root/",
+            "/my_downloads/",
+        )
+        for (prefix in prefixes) {
+            val idx = rawPath.indexOf(prefix)
+            if (idx >= 0) {
+                val tail = rawPath.substring(idx + prefix.length).trimStart('/')
+                if (tail.isNotEmpty()) {
+                    val candidate = if (prefix == "/root/") File("/$tail") else File(storageRoot, tail)
+                    if (candidate.isFile) return candidate
+                }
+            }
+        }
+        return null
     }
 
     private fun queryDisplayName(context: Context, uri: Uri): String? {
