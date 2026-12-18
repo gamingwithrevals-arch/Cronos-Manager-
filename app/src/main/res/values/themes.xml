@@ -9,4 +9,11 @@
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/cronos_blue</item>
     </style>
+
+    <style name="Theme.CronosManager.Transparent" parent="Theme.CronosManager">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>
