@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import com.cronosmanager.app.ui.screens.BrowseRequest
 import com.cronosmanager.app.ui.screens.BrowseRequests
+import androidx.compose.runtime.collectAsState
+import com.cronosmanager.app.ui.KeepScreenOn
+import java.io.File
 
 /** Bridges external "Open With" archive intents cleanly into CronosApp when user taps Fullscreen. */
 object ExternalArchiveBridge {
@@ -85,6 +88,8 @@ class QuickExtractActivity : ComponentActivity() {
         setContent {
             CronosManagerTheme {
                 val vm: CronosViewModel = viewModel()
+                val extraction by vm.extraction.collectAsState()
+                KeepScreenOn(active = extraction.running)
                 var resolvedPath by remember { mutableStateOf<String?>(null) }
                 var resolveFailed by remember { mutableStateOf(false) }
                 var passwordDialog by remember { mutableStateOf(false) }
@@ -157,7 +162,9 @@ class QuickExtractActivity : ComponentActivity() {
                             onChooseFolder = { openInFullApp(activePath) },
                             onDone = {
                                 val outDir = vm.extraction.value.output.takeIf { it.isNotBlank() }
-                                if (outDir != null) {
+                                    ?: File(activePath).parent
+                                ExternalArchiveBridge.consume()
+                                if (!outDir.isNullOrBlank()) {
                                     BrowseRequests.pending = BrowseRequest(folder = outDir)
                                     startActivity(
                                         Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
