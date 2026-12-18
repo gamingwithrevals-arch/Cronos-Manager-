@@ -58,6 +58,9 @@ import com.cronosmanager.app.util.prettyFormat
 import com.cronosmanager.app.viewmodel.CronosViewModel
 import com.cronosmanager.app.ui.components.bounceClick
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.ui.draw.clip
 
 private const val ARCHIVE_MAX_SHOWN = 300
 
@@ -71,6 +74,7 @@ fun ArchiveViewerScreen(
     onChooseFolder: () -> Unit,
     onDone: () -> Unit,
     asPopup: Boolean = false,
+    onFullscreen: (() -> Unit)? = null,
 ) {
     val extraction by viewModel.extraction.collectAsState()
     val detailsState by viewModel.details.collectAsState()
@@ -167,6 +171,24 @@ fun ArchiveViewerScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
+                if (onFullscreen != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .bounceClick(pressedScale = 0.92f, onClick = onFullscreen),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "Open full app",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
                 if (formatStr.isNotBlank()) {
                     StatusPill(text = prettyFormat(formatStr), color = CronosCyan)
                 }

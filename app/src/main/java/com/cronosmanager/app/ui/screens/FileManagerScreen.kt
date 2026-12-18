@@ -216,6 +216,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 private object ExtractionHint {
     var applied: String? = null
@@ -2432,9 +2436,14 @@ private fun PaneView(
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
                     var swipedPath by remember(pane.path, category) { mutableStateOf<String?>(null) }
                     var pullRefreshing by remember(pane.path, category) { mutableStateOf(false) }
-                    LaunchedEffect(pullRefreshing, data.loading) {
-                        if (pullRefreshing && !data.loading) {
-                            delay(220L)
+                    val pullState = rememberPullToRefreshState()
+                    LaunchedEffect(pullRefreshing) {
+                        if (pullRefreshing) {
+                            // Let pull indicator settle, then wait for reload to finish (capped at 4s)
+                            delay(150L)
+                            withTimeoutOrNull(4_000L) {
+                                snapshotFlow { data.loading }.first { !it }
+                            }
                             pullRefreshing = false
                         }
                     }
@@ -2459,6 +2468,7 @@ private fun PaneView(
                     @OptIn(ExperimentalMaterial3Api::class)
                     PullToRefreshBox(
                         isRefreshing = pullRefreshing,
+                        state = pullState,
                         onRefresh = {
                             if (!pullRefreshing) {
                                 pullRefreshing = true
