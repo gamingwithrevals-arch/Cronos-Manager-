@@ -437,6 +437,10 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         onBack = { archiveSheetPath = null },
                         onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
                         onDone = {
+                            val outDir = viewModel.extraction.value.output.takeIf { it.isNotBlank() }
+                            if (outDir != null) {
+                                BrowseRequests.pending = BrowseRequest(folder = outDir)
+                            }
                             archiveSheetPath = null
                             openFilesTab(nav)
                         },
@@ -606,6 +610,7 @@ private fun SpaceRow(label: String, value: String, danger: Boolean = false) {
 }
 
 private fun openFilesTab(nav: NavHostController) {
+    if (nav.currentBackStackEntry?.destination?.route == Routes.Files) return
     nav.navigate(Routes.Files) {
         popUpTo(Routes.Home) { inclusive = false }
         launchSingleTop = true
