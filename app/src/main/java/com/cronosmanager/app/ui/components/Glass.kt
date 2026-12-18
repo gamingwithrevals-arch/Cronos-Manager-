@@ -72,6 +72,7 @@ import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.GlassWhite
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.SolidSurface
 import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.Success
@@ -97,6 +98,15 @@ fun GlassCard(
             .clip(shape)
             .background(SolidSurface)
             .border(0.8.dp, SolidSurfaceRim, shape)
+
+        IsLightTheme -> Modifier
+            .clip(shape)
+            .background(Color.White)
+            .border(
+                width = 0.9.dp,
+                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.09f) else glow.copy(alpha = 0.30f),
+                shape = shape,
+            )
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
@@ -140,6 +150,11 @@ fun GlassModalCard(
             .background(SolidSurface)
             .border(0.8.dp, SolidSurfaceRim, shape)
 
+        IsLightTheme -> Modifier
+            .clip(shape)
+            .background(Color.White)
+            .border(0.9.dp, glow.copy(alpha = 0.28f), shape)
+
         AppPrefs.amoled -> Modifier
             .clip(shape)
             .background(Color(0xFF111319))
@@ -170,6 +185,7 @@ fun CronosBottomSheet(
     val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        IsLightTheme -> Color.White
         AppPrefs.amoled -> Color(0xFF101218)
         else -> Color(0xFF141A26)
     }

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.SolidSurface
 import com.cronosmanager.app.ui.theme.SolidSurfaceRim
@@ -70,6 +71,7 @@ fun BottomNav(
     val shape = RoundedCornerShape(32.dp)
     val bgColor = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        IsLightTheme -> Color.White
         AppPrefs.amoled -> Color(0xFF0E1016)
         else -> Color(0xFF121723)
     }
