@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()
-        versionName = System.getenv("CRONOSZIP_VERSION_NAME") ?: "0.4.0"
+        versionName = System.getenv("CRONOSZIP_VERSION_NAME") ?: "0.4.5"
         resourceConfigurations += listOf("en")
 
         ndk {
