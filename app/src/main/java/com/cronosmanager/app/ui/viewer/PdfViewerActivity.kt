@@ -70,6 +70,8 @@ import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.cronosmanager.app.ui.theme.Ink
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 class PdfViewerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -149,7 +151,7 @@ private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF070B12))
+            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
             .safeDrawingPadding()
             .padding(horizontal = 12.dp),
     ) {
