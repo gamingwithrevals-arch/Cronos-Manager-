@@ -235,7 +235,7 @@ private class FtpSession(
             reply(553, "Cannot write there")
             return
         }
-        val part = File(file.parentFile, "${file.name}.cronos-part")
+        val part = File(file.parentFile, ".cronos-part-${System.nanoTime()}-${file.name}")
         data("Ready to receive ${file.name}", "Upload complete") { socket ->
             try {
                 FileOutputStream(part).use { output ->
@@ -243,17 +243,16 @@ private class FtpSession(
                 }
                 if (file.exists()) {
                     val backup = File(file.parentFile, ".cronos-bak-${System.nanoTime()}-${file.name}")
-                    val backedUp = file.renameTo(backup)
-                    if (!backedUp && !file.delete()) {
+                    if (!file.renameTo(backup)) {
                         part.delete()
-                        throw IllegalStateException("Could not replace ${file.name}")
+                        throw IllegalStateException("Could not safely replace ${file.name}")
                     }
                     if (!part.renameTo(file)) {
-                        if (backedUp) backup.renameTo(file)
+                        backup.renameTo(file)
                         part.delete()
                         throw IllegalStateException("Could not finalize ${file.name}")
                     }
-                    if (backedUp) backup.delete()
+                    backup.delete()
                 } else if (!part.renameTo(file)) {
                     part.delete()
                     throw IllegalStateException("Could not finalize ${file.name}")
