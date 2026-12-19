@@ -1,6 +1,7 @@
 package com.cronosmanager.app.data
 
 import com.cronosmanager.app.data.dmg.DmgArchiveEngine
+import com.cronosmanager.app.data.dmg.XarPkgEngine
 import com.cronosmanager.app.engine.NativeBridge
 import com.cronosmanager.app.engine.NativeEventCallback
 import kotlinx.serialization.encodeToString
@@ -14,17 +15,22 @@ class ArchiveRepository {
         isLenient = true
     }
 
-    fun check(config: CheckConfig): CheckData =
-        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.check(config)
-        else decode(native { NativeBridge.nativeCheck(json.encodeToString(config)) })
+    fun check(config: CheckConfig): CheckData = when {
+        DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.check(config)
+        XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.check(config)
+        else -> decode(native { NativeBridge.nativeCheck(json.encodeToString(config)) })
+    }
 
-    fun list(config: ArchiveConfig): ListData =
-        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.list(config)
-        else decode(native { NativeBridge.nativeList(json.encodeToString(config)) })
+    fun list(config: ArchiveConfig): ListData = when {
+        DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.list(config)
+        XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.list(config)
+        else -> decode(native { NativeBridge.nativeList(json.encodeToString(config)) })
+    }
 
-    fun test(config: ArchiveConfig, onEvent: (NativeEvent) -> Unit): TestSummary =
-        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.test(config, onEvent)
-        else decode(
+    fun test(config: ArchiveConfig, onEvent: (NativeEvent) -> Unit): TestSummary = when {
+        DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.test(config, onEvent)
+        XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.test(config, onEvent)
+        else -> decode(
             native {
                 NativeBridge.nativeTest(
                     json.encodeToString(config),
@@ -32,10 +38,12 @@ class ArchiveRepository {
                 )
             },
         )
+    }
 
-    fun extract(config: ExtractConfig, onEvent: (NativeEvent) -> Unit): ExtractSummary =
-        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.extract(config, onEvent)
-        else decode(
+    fun extract(config: ExtractConfig, onEvent: (NativeEvent) -> Unit): ExtractSummary = when {
+        DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.extract(config, onEvent)
+        XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.extract(config, onEvent)
+        else -> decode(
             native {
                 NativeBridge.nativeExtract(
                     json.encodeToString(config),
@@ -43,6 +51,7 @@ class ArchiveRepository {
                 )
             },
         )
+    }
 
     fun restore(config: RestoreConfig): RestoreResult =
         decode(native { NativeBridge.nativeRestore(json.encodeToString(config)) })
@@ -52,6 +61,7 @@ class ArchiveRepository {
 
     fun cancel() {
         DmgArchiveEngine.cancel()
+        XarPkgEngine.cancel()
         if (NativeBridge.loaded) NativeBridge.nativeCancel()
     }
 
