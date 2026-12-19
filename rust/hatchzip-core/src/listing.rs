@@ -109,6 +109,7 @@ impl Listing {
         }
         archive::size_links(checked.iter_mut().flat_map(|u| &mut u.items));
         engine::check_tail(len, tail_start)?;
+        crate::renames::Renames::plan(&checked).apply(&mut checked);
         engine::check_units(&mut checked, len, tail_start, len)?;
         // A unit left empty, such as one holding only `./`, is one the
         // parsers never make: its bytes go with the unit below it.
@@ -163,10 +164,19 @@ impl Listing {
     /// while it streams needs its data offsets, which a listing doesn't
     /// have. So `peak` is never below what `hatchzip check` asks for the
     /// same archive, and can be above it for one large stored or deflated
-    /// entry on a filesystem that punches holes.
-    pub fn space_needed(&self, reclaims: bool) -> (u64, i128) {
+    /// entry on a filesystem that punches holes. `block` is the unit the
+    /// output's disk allocates files in ([`fsutil::allocation_unit`]).
+    pub fn space_needed(&self, reclaims: bool, block: u64) -> (u64, i128) {
         let tail = self.len - self.tail_start;
-        engine::replay(&self.units, self.len, tail, true, reclaims, |_, _| None)
+        engine::replay(
+            &self.units,
+            self.len,
+            tail,
+            true,
+            reclaims,
+            block,
+            |_, _| None,
+        )
     }
 
     /// The space plan for extracting into `out` an archive that sits, or
@@ -184,8 +194,9 @@ impl Listing {
         self.check_destination(&out)?;
         let reclaims = fsutil::same_filesystem(archive_dir, &out);
         let free = fsutil::available_space(&out)?;
-        let (normal_needs, normal_end) = self.space_needed(false);
-        let (in_place_needs, in_place_end) = self.space_needed(reclaims);
+        let block = fsutil::allocation_unit(&out);
+        let (normal_needs, normal_end) = self.space_needed(false, block);
+        let (in_place_needs, in_place_end) = self.space_needed(reclaims, block);
         // The saved index is deleted at the end, when the archive is kept too.
         let tail = (self.len - self.tail_start) as i128;
         let normal_end = normal_end - if reclaims { tail } else { 0 };
@@ -194,7 +205,7 @@ impl Listing {
         } else {
             (in_place_needs, in_place_end)
         };
-        let fits = free >= needed + keep_free;
+        let fits = fits_with_margin(free, needed, keep_free);
         Ok(SpacePlan {
             free,
             needed,
@@ -213,8 +224,31 @@ impl Listing {
                     .iter()
                     .any(|u| u.items.len() > 1 && u.size() > free),
             archive_kept_whole: false,
+            file_bound: None,
         })
     }
+}
+
+/// A caller supplies `keep_free` directly, without the CLI's size parser.
+/// Adding it to `needed` must never wrap: a wrapped margin would report a
+/// fit when the disk plainly cannot hold the files and the margin.
+fn fits_with_margin(free: u64, needed: u64, keep_free: u64) -> bool {
+    free >= needed.saturating_add(keep_free)
+}
+
+/// An entry name as one line of text: a newline or other control character
+/// in it is shown escaped (`\n`), so it can't break a message or a listing
+/// across lines or pass for another entry.
+pub fn one_line(name: impl AsRef<std::ffi::OsStr>) -> String {
+    let mut out = String::new();
+    for c in name.as_ref().to_string_lossy().chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The entry as the engine extracts it, or `None` for a folder entry that
@@ -222,6 +256,7 @@ impl Listing {
 /// tarballs.
 fn item(entry: Entry) -> Result<Option<Item>> {
     let Entry { name, size, kind } = entry;
+    let shown = one_line(&name);
     let kind = match kind {
         EntryKind::File => Kind::File,
         EntryKind::Dir => Kind::Dir,
@@ -229,14 +264,17 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         EntryKind::HardLink(target) => {
             let Some(target) = safe_path(&target) else {
                 bail!(
-                    "hard link '{name}' points outside the destination folder; extraction refused"
+                    "hard link '{shown}' points outside the destination folder; extraction refused"
                 );
             };
             Kind::HardLink(target)
         }
-        EntryKind::Sparse => bail!("'{name}' is a sparse file, which is not supported"),
+        EntryKind::Sparse => bail!("'{shown}' is a sparse file, which is not supported"),
         EntryKind::Other(what) => {
-            bail!("'{name}' is a {what} entry, which cannot be created")
+            bail!(
+                "'{shown}' is {}, which HatchZip cannot create",
+                other_kind(&what)
+            )
         }
     };
     let Some(path) = safe_path(&name) else {
@@ -244,7 +282,7 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         if kind == Kind::Dir && itself {
             return Ok(None);
         }
-        bail!("'{name}' would be written outside the destination folder; extraction refused");
+        bail!("'{shown}' would be written outside the destination folder; extraction refused");
     };
     Ok(Some(Item {
         path,
@@ -253,6 +291,20 @@ fn item(entry: Entry) -> Result<Option<Item>> {
         mode: None,
         mtime: None,
     }))
+}
+
+/// An [`EntryKind::Other`] name in plain words, with its article. Callers
+/// tend to pass the tar crate's type names (`Fifo`, `Char`, `Block`), which
+/// read as code. The words match the tar parser's own refusals; the two
+/// mappings stay apart because one takes a `tar::EntryType` and this one
+/// whatever name the index gave.
+fn other_kind(what: &str) -> String {
+    match what.to_ascii_lowercase().as_str() {
+        "fifo" => "a named pipe (FIFO)".into(),
+        "char" => "a character device".into(),
+        "block" => "a block device".into(),
+        _ => format!("an entry of unknown type '{what}'"),
+    }
 }
 
 /// Builds a listing from bare paths, for callers that only want the name
@@ -282,6 +334,7 @@ pub fn check_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::ENTRY_RECORD;
     use std::path::PathBuf;
 
     fn file(name: &str, size: u64) -> Entry {
@@ -317,6 +370,16 @@ mod tests {
 
     fn refusal(entries: Vec<Entry>) -> String {
         format!("{:#}", zip_like(entries).err().expect("refused"))
+    }
+
+    /// A margin from a caller instead of the CLI must not wrap into a fit.
+    /// Without saturating, 1 + u64::MAX wraps to 0 and any disk fits.
+    #[test]
+    fn a_margin_that_overflows_never_wraps_into_a_fit() {
+        assert!(fits_with_margin(100, 40, 60));
+        assert!(!fits_with_margin(100, 41, 60));
+        assert!(!fits_with_margin(u64::MAX - 1, 1, u64::MAX));
+        assert!(fits_with_margin(u64::MAX, 1, u64::MAX));
     }
 
     /// `a/../b` and `C:/evil` are refused here though the ZIP parser
@@ -383,7 +446,8 @@ mod tests {
                 assert!(e.to_string().contains("cannot be created"), "{e}");
             }
         }
-        let long = "x".repeat(250);
+        assert!(check_names(["x".repeat(255).as_str()]).is_ok());
+        let long = "x".repeat(256);
         let err = format!("{:#}", check_names([long.as_str()]).unwrap_err());
         assert!(err.contains("cannot be created"), "{err}");
     }
@@ -428,9 +492,16 @@ mod tests {
         assert!(sparse.contains("sparse file"), "{sparse}");
         let fifo = refusal(vec![entry("pipe", EntryKind::Other("Fifo".into()))]);
         assert!(
-            fifo.contains("Fifo entry, which cannot be created"),
+            fifo.contains("'pipe' is a named pipe (FIFO), which HatchZip cannot create"),
             "{fifo}"
         );
+        assert!(!fifo.contains("Fifo"), "{fifo}");
+        let char = refusal(vec![entry("tty", EntryKind::Other("Char".into()))]);
+        assert!(char.contains("'tty' is a character device"), "{char}");
+        let block = refusal(vec![entry("sda", EntryKind::Other("Block".into()))]);
+        assert!(block.contains("'sda' is a block device"), "{block}");
+        let odd = refusal(vec![entry("x", EntryKind::Other("V".into()))]);
+        assert!(odd.contains("'x' is an entry of unknown type 'V'"), "{odd}");
     }
 
     /// A tar header stores 0 for a hard link, and the link may come before
@@ -440,7 +511,12 @@ mod tests {
     fn hard_links_count_at_their_targets_size() {
         let link = entry("link", EntryKind::HardLink("./data.bin".into()));
         let listing = zip_like(vec![link, file("data.bin", 10_240)]).unwrap();
-        assert_eq!(listing.space_needed(false).0, 50 + 2 * 12_288);
+        // The index, the output folder, and two files of 12 KiB each with
+        // their records.
+        assert_eq!(
+            listing.space_needed(false, 4096).0,
+            50 + 4096 + 2 * (12_288 + ENTRY_RECORD)
+        );
         let total: u64 = listing
             .units()
             .iter()
@@ -545,20 +621,114 @@ mod tests {
         assert!(err.to_string().contains("not a folder"), "{err}");
     }
 
-    /// Three 10 KiB files, each rounded up to 12 KiB of 4 KiB blocks, in
-    /// units of 150, 100 and 100 bytes with a 50 byte index: kept, every
-    /// file and the saved index; in place, the last unit done peaks with
-    /// every file out and only its own 100 bytes of archive left.
+    /// Three 10 KiB files, each rounded up to 12 KiB of 4 KiB blocks plus
+    /// its record, in units of 150, 100 and 100 bytes with a 50 byte index,
+    /// and a block for the output folder: kept, every file and the saved
+    /// index; in place, the last unit done peaks with every file out and
+    /// only its own 100 bytes of archive left.
     #[test]
     fn the_replay_counts_files_and_frees_units() {
         let listing = zip_like((0..3).map(|i| file(&format!("f{i}"), 10_240)).collect()).unwrap();
+        let files = 4096 + 3 * (12_288 + ENTRY_RECORD);
         assert_eq!(
-            listing.space_needed(false),
-            (50 + 3 * 12_288, 50 + 3 * 12_288)
+            listing.space_needed(false, 4096),
+            (50 + files, 50 + files as i128)
         );
-        let (peak, end) = listing.space_needed(true);
-        assert_eq!(peak, 50 + 3 * 12_288 - 250);
-        assert_eq!(end, 3 * 12_288 - 350);
+        let (peak, end) = listing.space_needed(true, 4096);
+        assert_eq!(peak, 50 + files - 250);
+        assert_eq!(end, files as i128 - 350);
+    }
+
+    /// Issue 603: a file of one byte takes a whole block of the output's
+    /// disk, whatever the block, and one of exactly two blocks takes two.
+    #[test]
+    fn every_file_takes_whole_blocks_of_the_disk() {
+        let tiny = zip_like((0..2_000).map(|i| file(&format!("f{i}"), 1)).collect()).unwrap();
+        for block in [4096, 65_536] {
+            let (peak, _) = tiny.space_needed(false, block);
+            assert!(peak >= 2_000 * block, "{block}: {peak}");
+            let exact = zip_like(vec![file("f", 2 * block)]).unwrap();
+            // The index, the output folder, and the file with its record.
+            assert_eq!(
+                exact.space_needed(false, block).0,
+                50 + block + 2 * block + ENTRY_RECORD
+            );
+        }
+    }
+
+    /// Issue 603: each folder the run creates takes a block of its own, as
+    /// a folder does on ext4, once however many files are in it.
+    #[test]
+    fn every_folder_takes_a_block() {
+        let flat = zip_like((0..1_000).map(|i| file(&format!("f{i}"), 1)).collect()).unwrap();
+        let nested = (0..1_000).map(|i| file(&format!("d{i}/f"), 1)).collect();
+        let nested = zip_like(nested).unwrap();
+        let shared = (0..1_000).map(|i| file(&format!("d/e/f{i}"), 1)).collect();
+        let shared = zip_like(shared).unwrap();
+        for block in [4096, 65_536] {
+            let flat = flat.space_needed(false, block).0;
+            assert_eq!(nested.space_needed(false, block).0, flat + 1_000 * block);
+            assert_eq!(shared.space_needed(false, block).0, flat + 2 * block);
+            // Folder entries of their own are not counted twice.
+            let listed = zip_like(vec![
+                entry("d", EntryKind::Dir),
+                entry("d/e", EntryKind::Dir),
+                file("d/e/f", 1),
+            ])
+            .unwrap();
+            let one = zip_like(vec![file("f", 1)]).unwrap();
+            assert_eq!(
+                listed.space_needed(false, block).0,
+                one.space_needed(false, block).0 + 2 * block
+            );
+        }
+    }
+
+    /// The pair measured on ext4 with 4 KiB blocks in issue 603: two stored
+    /// ZIPs of 8,192 one-byte entries, 1,056,790 bytes each with the same
+    /// offsets (a 57 byte local header and entry, and a 589,846 byte
+    /// central directory), one named `group-00000-file-00000.txt` and the
+    /// other `group-00000/file-00000.txt`. Both used to plan 33,087,545
+    /// bytes. The nested one stopped after 6,010 files, and even crediting
+    /// the whole ZIP and leaving out the output folder it needed 66,048,000:
+    /// 8,192 blocks of files and 8,192 of folders, less the archive.
+    #[test]
+    fn the_nested_zip_from_issue_603_is_planned_for() {
+        let pair = |sep: &str| {
+            let units = (0..8_192u64)
+                .map(|i| ListedUnit {
+                    start: i * 57,
+                    entries: vec![file(&format!("group-{i:05}{sep}file-{i:05}.txt"), 1)],
+                })
+                .collect();
+            Listing::new(1_056_790, 8_192 * 57, units).unwrap()
+        };
+        let (flat, nested) = (pair("-"), pair("/"));
+        let (flat, _) = flat.space_needed(true, 4096);
+        let (nested, _) = nested.space_needed(true, 4096);
+        assert!(flat >= 33_554_432 - 1_056_790, "flat plans {flat}");
+        assert!(nested >= 66_048_000, "nested plans {nested}");
+        assert_eq!(nested, flat + 8_192 * 4096);
+    }
+
+    /// The plan for a real folder counts in the blocks of its disk.
+    #[test]
+    fn the_plan_counts_the_blocks_of_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let block = fsutil::allocation_unit(&out);
+        let n = 3_000;
+        let flat = zip_like((0..n).map(|i| file(&format!("f{i}"), 1)).collect()).unwrap();
+        let nested = zip_like((0..n).map(|i| file(&format!("d{i}/f"), 1)).collect()).unwrap();
+        let flat = flat.plan(&out, dir.path(), 0, true).unwrap();
+        let nested = nested.plan(&out, dir.path(), 0, true).unwrap();
+        assert!(flat.needed >= n * block, "{} for {n} files", flat.needed);
+        assert!(
+            nested.needed >= flat.needed + n * block,
+            "{} with folders, {} without",
+            nested.needed,
+            flat.needed
+        );
     }
 
     #[test]
