@@ -440,7 +440,7 @@ private fun WelcomeStep() {
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "A super smooth, smart, and safe way to manage files, unpack huge zips, and share over Wi-Fi — all in one app.",
+            text = "A super smooth, smart, and safe way to manage files, unpack huge ZIP, 7Z, RAR, PKG & macOS DMG archives, and share over Wi-Fi — all in one app.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
@@ -509,8 +509,8 @@ private val onboardingPerks: List<OnboardingPerk>
             icon = Icons.Rounded.Archive,
             accent = CronosCyan,
             title = "Shrink-as-You-Unzip",
-            summary = "Unpack huge ZIP, 7Z, RAR, TAR & PKG files even when storage is almost full.",
-            howItWorks = "Normal apps need double the space. Cronos shrinks the archive piece by piece while unpacking, so big games and movies fit easily!",
+            summary = "Unpack huge ZIP, 7Z, RAR, TAR, XZ, ZST, PS4 PKG & macOS DMG/PKG files even when storage is almost full.",
+            howItWorks = "Normal apps need double the space. Cronos shrinks archives piece by piece while unpacking — with multi-core speed for macOS DMG images (HFS+ & APFS) so massive games fit easily!",
         ),
         OnboardingPerk(
             category = PerkCategory.MagicSpace,
@@ -533,8 +533,16 @@ private val onboardingPerks: List<OnboardingPerk>
             icon = Icons.Rounded.PauseCircle,
             accent = Warning,
             title = "Pause, Resume & Batch Unpack",
-            summary = "Unpack multiple archives in a row, or pause and continue anytime.",
-            howItWorks = "Got a huge file? Pause it whenever you want and pick up right where you left off without losing progress.",
+            summary = "Unpack multiple archives in a row, or pause & resume huge solid 7Z files mid-block.",
+            howItWorks = "Got a massive game archive? Pause anytime and pick up right where you left off — even halfway through a solid 7Z block — without losing progress.",
+        ),
+        OnboardingPerk(
+            category = PerkCategory.MagicSpace,
+            icon = Icons.Rounded.AutoAwesome,
+            accent = Color(0xFF38BDF8),
+            title = "Rescue Broken ZIPs",
+            summary = "Salvage intact files from half-downloaded or corrupted ZIP archives.",
+            howItWorks = "If a download cuts off or fails to open, tap Salvage to recover every readable file inside without touching your original ZIP.",
         ),
 
         // 2. Files & Share
@@ -551,7 +559,7 @@ private val onboardingPerks: List<OnboardingPerk>
             icon = Icons.Rounded.Layers,
             accent = Color(0xFF60A5FA),
             title = "Floating Quick-Unzip Popup",
-            summary = "Tap a zip in your browser, download manager, or chat app and unzip right on top.",
+            summary = "Tap a ZIP, 7Z, RAR, PKG, or DMG in your browser or download manager and unzip right on top.",
             howItWorks = "No need to leave your download app! It opens as a clean floating popup — tap Fullscreen anytime to jump into Cronos.",
         ),
         OnboardingPerk(
