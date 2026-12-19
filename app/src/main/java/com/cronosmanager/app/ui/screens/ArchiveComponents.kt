@@ -144,14 +144,29 @@ fun ArchivePlanCard(
     plan: PlanData?,
     refreshing: Boolean = false,
     inPlaceRefusal: String? = null,
+    error: String? = null,
 ) {
     val glowColor = when {
+        error != null -> Danger
         plan == null -> CronosBlue
         plan.fits -> CronosCyan
         else -> Danger
     }
     Column(modifier = Modifier.fillMaxWidth().liquidGlass(24.dp, glow = glowColor).padding(16.dp)) {
-        if (plan == null) {
+        if (plan == null && error != null) {
+            Text(
+                text = "Could not analyze archive",
+                style = MaterialTheme.typography.titleSmall,
+                color = Danger,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+        } else if (plan == null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),

@@ -282,6 +282,7 @@ fun ArchiveViewerScreen(
                     plan = activeCheck?.plan,
                     refreshing = viewModel.isRefreshingPlan,
                     inPlaceRefusal = activeCheck?.inPlaceRefusal,
+                    error = loadError,
                 )
             }
 
