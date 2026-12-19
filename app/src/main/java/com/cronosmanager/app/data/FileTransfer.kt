@@ -111,9 +111,11 @@ object FileTransfer {
             }
             return@runCatching completed
         }
-        val sources = paths.map { File(it) }.filter { it.exists() || Files.isSymbolicLink(it.toPath()) }
-        if (sources.isEmpty() && paths.isNotEmpty()) {
-            throw IllegalStateException("Selected items no longer exist.")
+        val sources = requestedSources
+        val missing = sources.filterNot { it.exists() || Files.isSymbolicLink(it.toPath()) }
+        if (missing.isNotEmpty()) {
+            val names = missing.joinToString { it.name }
+            throw IllegalStateException("Selected items no longer exist: $names")
         }
         val dest: File? = when (kind) {
             TransferKind.Delete -> null
@@ -198,7 +200,7 @@ object FileTransfer {
                         } else {
                             copyWithRollback(src, staged, tally, buffer, token, step)
                         }
-                        swapReplace(staged, existing, tally, token, step)
+                        swapReplace(staged, existing)
                         if (move && src.exists()) {
                             deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
                         }
@@ -217,7 +219,7 @@ object FileTransfer {
                         val staged = File(dest, ".cronos-replace-${System.nanoTime()}-${src.name}")
                         try {
                             copyWithRollback(src, staged, tally, buffer, token, step)
-                            swapReplace(staged, existing, tally, token, step)
+                            swapReplace(staged, existing)
                             if (move) deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
                             return true
                         } catch (e: Throwable) {
@@ -250,19 +252,16 @@ object FileTransfer {
         return true
     }
 
-    private fun swapReplace(staged: File, target: File, tally: Tally, token: AtomicBoolean, step: (String) -> Unit) {
+    private fun swapReplace(staged: File, target: File) {
         val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
-        val backedUp = target.renameTo(backup)
-        if (!backedUp) {
-            deleteTree(target, countBytes = false, tally = tally, token = token, step = step)
-        }
+        if (!target.renameTo(backup)) throw IllegalStateException("Could not safely replace ${target.name}.")
         if (!staged.renameTo(target)) {
-            if (backedUp) backup.renameTo(target)
-            throw IllegalStateException("Could not finalize ${target.name}.")
+            if (!backup.renameTo(target)) {
+                throw IllegalStateException("Could not finalize ${target.name}; the original is preserved at ${backup.name}.")
+            }
+            throw IllegalStateException("Could not finalize ${target.name}. The original was restored.")
         }
-        if (backedUp) {
-            runCatching { backup.deleteRecursively() }
-        }
+        runCatching { backup.deleteRecursively() }
     }
 
     private fun copyWithRollback(
@@ -298,12 +297,26 @@ object FileTransfer {
         step: (String) -> Unit,
     ) {
         checkCancel(token)
-        if (Files.isSymbolicLink(src.toPath())) return
+        if (Files.isSymbolicLink(src.toPath())) {
+            throw IllegalArgumentException("Symbolic links are not supported for file transfers.")
+        }
+        if (src.isDirectory && Files.isSymbolicLink(dst.toPath())) {
+            throw IllegalArgumentException("Cannot merge a folder into a symbolic link.")
+        }
         if (src.isDirectory) {
-            val existedBefore = dst.exists()
-            if (dst.isFile && !dst.delete()) {
-                throw IllegalStateException("Could not replace file ${dst.name}.")
+            if (dst.isFile) {
+                val staged = File(dst.parentFile, ".cronos-replace-${System.nanoTime()}-${dst.name}")
+                if (!staged.mkdir()) throw IllegalStateException("Could not stage folder ${src.name}.")
+                try {
+                    copyTree(src, staged, tally, buffer, token, ArrayList(), step)
+                    swapReplace(staged, dst)
+                } catch (e: Throwable) {
+                    runCatching { staged.deleteRecursively() }
+                    throw e
+                }
+                return
             }
+            val existedBefore = dst.exists()
             if (!dst.isDirectory && !dst.mkdirs()) {
                 throw IllegalStateException("Could not create folder ${dst.name}.")
             }
@@ -314,7 +327,7 @@ object FileTransfer {
         } else if (src.isFile) {
             val existedBefore = dst.exists()
             step(src.name)
-            val part = File(dst.parentFile, "${dst.name}.cronos-part")
+            val part = File(dst.parentFile, "${dst.name}.${System.nanoTime()}.cronos-part")
             try {
                 FileInputStream(src).use { input ->
                     FileOutputStream(part).use { output ->
@@ -330,15 +343,14 @@ object FileTransfer {
                 }
                 if (dst.exists()) {
                     val backup = File(dst.parentFile, ".cronos-bak-${System.nanoTime()}-${dst.name}")
-                    val backedUp = dst.renameTo(backup)
-                    if (!backedUp && !dst.deleteRecursively()) {
-                        throw IllegalStateException("Could not replace ${dst.name}.")
-                    }
+                    if (!dst.renameTo(backup)) throw IllegalStateException("Could not safely replace ${dst.name}.")
                     if (!part.renameTo(dst)) {
-                        if (backedUp) backup.renameTo(dst)
-                        throw IllegalStateException("Could not finalize ${dst.name}.")
+                        if (!backup.renameTo(dst)) {
+                            throw IllegalStateException("Could not finalize ${dst.name}; the original is preserved at ${backup.name}.")
+                        }
+                        throw IllegalStateException("Could not finalize ${dst.name}. The original was restored.")
                     }
-                    if (backedUp) runCatching { backup.deleteRecursively() }
+                    runCatching { backup.deleteRecursively() }
                 } else {
                     if (!part.renameTo(dst)) {
                         throw IllegalStateException("Could not finalize ${dst.name}.")

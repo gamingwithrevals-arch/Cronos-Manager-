@@ -197,4 +197,4 @@ Install `{{ASSET}}` over the top. The updater can also do it for you.
 
 ## Thanks
 
-Cronos Manager is a port of [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion). The in-place extraction engine, safety model, and format support come from that project. The Android app, file manager, document-provider layer, and updater are built on top of it.
+Cronos Manager is an original Android app created by AizenEMU (https://youtube.com/@aizenemu). Its archive functionality is powered by the HatchZip Rust archive engine (`hatchzip-core`, HatchZip 0.1.14).

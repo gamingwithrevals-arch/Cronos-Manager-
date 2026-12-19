@@ -560,7 +560,9 @@ object SafTree {
         onFile: (String) -> Unit,
     ): Uri {
         if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
-        if (Files.isSymbolicLink(source.toPath())) return parentDocUri
+        if (Files.isSymbolicLink(source.toPath())) {
+            throw IllegalArgumentException("Symbolic links are not supported for file transfers.")
+        }
 
         val existing = cachedChildren?.let { findChild(it, source.name) }
         var targetName = source.name
@@ -797,7 +799,7 @@ object SafTree {
             }
         } else {
             onFile(name)
-            val part = File(target.parentFile, "${target.name}.cronos-part")
+            val part = File(target.parentFile, "${target.name}.${System.nanoTime()}.cronos-part")
             try {
                 openInput(context, docUri).getOrThrow().use { rawIn ->
                     BufferedInputStream(rawIn, BUFFER_SIZE).use { input ->

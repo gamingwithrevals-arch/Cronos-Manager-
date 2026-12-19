@@ -8,13 +8,16 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** Resolves external ACTION_VIEW / ACTION_SEND URIs to real local paths when possible, or caches stream copies. */
 object UriResolver {
     private const val COPY_BUFFER_SIZE = 256 * 1024
     private const val CACHE_TTL_MS = 24L * 60 * 60 * 1000
 
-    fun resolveToLocalFile(context: Context, uri: Uri): File? {
+    suspend fun resolveToLocalFile(context: Context, uri: Uri): File? {
         if (uri.scheme == "file") {
             return uri.path?.let { File(it) }?.takeIf { it.isFile }
         }
@@ -31,14 +34,27 @@ object UriResolver {
         pruneOldCache(dir)
 
         val target = File(dir, "${System.currentTimeMillis()}_$displayName")
-        return runCatching {
+        val coroutineContext = currentCoroutineContext()
+        return try {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(target).use { output -> input.copyTo(output, COPY_BUFFER_SIZE) }
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(COPY_BUFFER_SIZE)
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                    }
+                }
             } ?: return null
             target.takeIf { it.isFile && it.length() > 0L }
-        }.onFailure {
+        } catch (cancelled: CancellationException) {
             target.delete()
-        }.getOrNull()
+            throw cancelled
+        } catch (_: Exception) {
+            target.delete()
+            null
+        }
     }
 
     private fun pruneOldCache(dir: File) {
@@ -85,7 +101,7 @@ object UriResolver {
         if (storageIdx >= 0) {
             File(rawPath.substring(storageIdx)).takeIf { it.isFile }?.let { return it }
         }
-        // Common FileProvider mount prefixes used by 1DM, browsers, and file managers
+        // Common FileProvider mount prefixes used by browsers and file managers
         val prefixes = listOf(
             "/external_files/",
             "/external_storage_root/",

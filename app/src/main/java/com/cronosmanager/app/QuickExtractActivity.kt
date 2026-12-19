@@ -43,6 +43,7 @@ import com.cronosmanager.app.util.UriResolver
 import com.cronosmanager.app.viewmodel.CronosViewModel
 import com.cronosmanager.app.data.UiEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
@@ -67,7 +68,7 @@ object ExternalArchiveBridge {
 }
 
 /**
- * Handles ACTION_VIEW / ACTION_SEND for archives tapped in external apps (1DM, browsers, chat apps).
+ * Handles ACTION_VIEW / ACTION_SEND for archives opened from external apps.
  * Opens directly as a floating popup over the caller app instead of launching full Cronos Manager,
  * with a Fullscreen button to jump into the full app whenever needed.
  */
@@ -96,12 +97,19 @@ class QuickExtractActivity : ComponentActivity() {
                 var wrongPassword by remember { mutableStateOf(false) }
 
                 LaunchedEffect(uri) {
-                    val resolved = withContext(Dispatchers.IO) {
-                        UriResolver.resolveToLocalFile(this@QuickExtractActivity, uri)
-                    }
-                    if (resolved != null) {
-                        resolvedPath = resolved.absolutePath
-                    } else {
+                    try {
+                        val resolved = withContext(Dispatchers.IO) {
+                            UriResolver.resolveToLocalFile(this@QuickExtractActivity, uri)
+                        }
+                        if (resolved != null) {
+                            resolvedPath = resolved.absolutePath
+                        } else {
+                            resolveFailed = true
+                            finish()
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
                         resolveFailed = true
                         finish()
                     }

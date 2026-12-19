@@ -2,11 +2,11 @@ Cronos Manager
 
 One app. All your files. No compromises.
 
-Cronos Manager is a powerful, free and feature-packed Android file manager designed to handle everything you do with your files. Browse, organize, copy, move, rename, delete, compress, extract and manage your files, all from one clean interface.
+Cronos Manager is an original Android file manager created by AizenEMU (https://youtube.com/@aizenemu). It is powered by the HatchZip Rust archive engine (`hatchzip-core`, HatchZip 0.1.14). Browse, organize, copy, move, rename, delete, compress, extract and manage your files, all from one clean interface.
 
 But that's not all.
 
-Cronos Manager brings HatchZip's revolutionary low-storage extraction technology to Android, allowing you to extract massive game archives without needing enough storage for both the original ZIP and the extracted files simultaneously.
+Cronos Manager brings low-storage archive extraction to Android, allowing you to extract massive game archives without needing enough storage for both the original ZIP and the extracted files simultaneously.
 
 Whether you're managing everyday files, organizing folders, working with archives or handling massive PC game downloads, Cronos Manager has you covered.
 
@@ -45,7 +45,7 @@ Extract massive archives without needing double the storage.
 
 Traditional extraction requires enough free space to hold both the original archive and the extracted files. This becomes a serious problem when dealing with large PC games.
 
-Cronos Manager uses the low-storage extraction engine inherited from HatchZip to reduce this requirement.
+Cronos Manager uses the HatchZip Rust archive engine (`hatchzip-core`, HatchZip 0.1.14) to reduce this requirement.
 
 How does it work?
 
@@ -95,10 +95,8 @@ The Android application uses Kotlin and Gradle, while the native extraction engi
 
 Credits
 
-- HatchZip: Original low-storage extraction technology.
-- Cronos Manager: Android file manager and archive functionality.
-- HatchZip Android Unofficial: Some features are respectively taken from this project https://github.com/Xnick417x/hatchzip-android
-- AizenEMU: Project support and development. "YouTube" (https://youtube.com/@aizenemu)
+- Cronos Manager: Original Android application created by AizenEMU (https://youtube.com/@aizenemu).
+- HatchZip: Rust archive engine (`hatchzip-core`, HatchZip 0.1.14).
 
 If you find Cronos Manager useful, consider supporting the project and the channel!
 

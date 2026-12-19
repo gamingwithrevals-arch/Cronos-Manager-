@@ -11,8 +11,8 @@ import org.json.JSONObject
 
 /**
  * A pinned storage location: either a SAF tree (picked through the system folder picker) or a plain
- * root-backed path. Ported from BFE's `PinnedStorage` so "Add app storage" actually grants access
- * instead of asking the user to type a path that Android will not let the app read.
+ * root-backed path. SAF-backed locations keep their persistable URI grant so Android can continue
+ * to provide access after the app restarts.
  */
 data class PinnedLocation(
     val label: String,

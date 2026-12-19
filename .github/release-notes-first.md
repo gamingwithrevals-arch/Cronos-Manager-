@@ -2,7 +2,7 @@
 
 **Extract huge archives in place. The archive shrinks as your files hatch, so you only need room for the files you are unpacking — not for the files *and* the archive at the same time.**
 
-Cronos Manager is a free, open-source Android archive extractor and a port of [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion). This is the first public Android build: a native Rust extraction engine packed into a Jetpack Compose app, with support for ZIP, 7z, RAR, tar, `.tar.gz` and split archives.
+Cronos Manager is an original Android app created by AizenEMU (https://youtube.com/@aizenemu). Its archive functionality is powered by the HatchZip Rust archive engine (`hatchzip-core`, HatchZip 0.1.14), integrated into a Jetpack Compose app with support for ZIP, 7z, RAR, tar, `.tar.gz` and split archives.
 
 This release is intentionally a **debug APK**. It is not Play Store-signed and it does not auto-update. See [Installation](#installation) and [Known limitations](#known-limitations) before installing.
 
@@ -160,7 +160,7 @@ This is the first release, so the full history is included here.
 
 ### Native Rust engine and JNI bridge
 
-- Ported the HatchZip Rust core as `hatchzip-core` and built the `cronoszip-jni` bridge.
+- Integrated the HatchZip Rust archive engine as `hatchzip-core` and built the `cronoszip-jni` bridge.
 - Added `nativeCheck`, `nativeList`, `nativeTest`, `nativeExtract`, `nativeRestore`, and `nativeCancel`.
 - Added a JSON envelope (`ok`, `code`, `message`, `data`) shared by all native calls.
 - Added stable error codes: `PASSWORD_NEEDED`, `WRONG_PASSWORD`, `NO_SPACE`, `EXISTS`, `IN_PLACE_REFUSED`, `BUSY`, `DAMAGED`, and `FAILED`.
@@ -295,8 +295,8 @@ Compare the output with the checksum above before installing.
 
 ## Project, source, and licenses
 
-- Repository: [`{{REPO}}`](https://github.com/{{REPO}})
-- Upstream engine and inspiration: [HatchZip](https://github.com/xevrion/hatchzip) by [xevrion](https://github.com/xevrion)
+- Cronos Manager: Original Android app created by AizenEMU (https://youtube.com/@aizenemu).
+- Archive engine: HatchZip Rust archive engine (`hatchzip-core`, HatchZip 0.1.14).
 - Cronos Manager is licensed under **MIT OR Apache-2.0**, at your option.
 - RAR decoding uses the UnRAR source, freeware under its own license: free for extracting RAR archives, not for building a RAR-compatible archiver.
 - The Android UI is built with Jetpack Compose and Material 3.

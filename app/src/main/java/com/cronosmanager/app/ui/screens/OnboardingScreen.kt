@@ -83,7 +83,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.ShizukuHelper
 import com.cronosmanager.app.data.hasUsageStatsPermission
-import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.bounceClick
@@ -106,7 +105,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.rounded.Check
 import com.cronosmanager.app.data.ThemeMode
-import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -553,7 +551,7 @@ private val onboardingPerks: List<OnboardingPerk>
             icon = Icons.Rounded.Layers,
             accent = Color(0xFF60A5FA),
             title = "Floating Quick-Unzip Popup",
-            summary = "Tap a zip in Chrome, 1DM, or WhatsApp and unzip right on top.",
+            summary = "Tap a zip in your browser, download manager, or chat app and unzip right on top.",
             howItWorks = "No need to leave your download app! It opens as a clean floating popup — tap Fullscreen anytime to jump into Cronos.",
         ),
         OnboardingPerk(
@@ -1130,49 +1128,6 @@ private fun OnboardingChoiceChip(
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
         )
-    }
-}
-
-@Composable
-private fun OnboardingFeatureCard(
-    icon: ImageVector,
-    accent: Color,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .onboardingGlass(18.dp)
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .background(accent.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-        }
     }
 }
 

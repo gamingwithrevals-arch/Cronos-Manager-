@@ -41,7 +41,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cronosmanager.app.data.EntryData
@@ -63,8 +62,6 @@ import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.formatBytes
 import com.cronosmanager.app.util.formatCount
 import com.cronosmanager.app.util.prettyFormat
-
-fun Modifier.archiveSurface(radius: Dp = 22.dp): Modifier = liquidGlass(radius = radius)
 
 @Composable
 fun ArchiveSectionLabel(title: String) {
@@ -484,53 +481,6 @@ fun ArchiveUnifiedSettingsCard(
             enabled = enabled,
             onSelect = onReplaceMode,
         )
-    }
-}
-
-@Composable
-fun ArchiveDestinationCard(output: String, enabled: Boolean, onChange: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().archiveSurface(22.dp).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(21.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = "Extract into", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-            Text(
-                text = output.ifBlank { "Next to the archive" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (enabled) {
-            GlassChip(text = "Change", onClick = onChange)
-        }
-    }
-}
-
-@Composable
-fun ArchiveOptionsCard(
-    keepArchive: Boolean,
-    keepFreeBytes: Long,
-    enabled: Boolean,
-    onKeepArchive: (Boolean) -> Unit,
-    onKeepFree: (Long) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxWidth().archiveSurface(22.dp).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Keep the archive", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                Text(
-                    text = "Off: the archive shrinks as files land, which needs the least space.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                )
-            }
-            Switch(checked = keepArchive, enabled = enabled, onCheckedChange = onKeepArchive)
-        }
     }
 }
 

@@ -75,7 +75,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
@@ -187,6 +186,8 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -490,62 +491,68 @@ private fun mountResult(context: Context, docPath: String, opts: ListOptions): R
 private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, opts: ListOptions) {
     data.loading = true
     data.error = null
-    val category = pane.category
-    if (category != null) {
-        data.entries = emptyList()
-        val scanRoot = if (category == Category.Downloads) File(internalRoot(), "Download") else File(internalRoot())
-        FileScan.find(scanRoot) { f ->
-            f.isFile && (category == Category.Downloads || f.extension.lowercase() in category.extensions)
-        }.collect { found ->
-            data.entries = FileSort.sort(found, opts.sort, opts.descending)
+    try {
+        val category = pane.category
+        if (category != null) {
+            data.entries = emptyList()
+            val scanRoot = if (category == Category.Downloads) File(internalRoot(), "Download") else File(internalRoot())
+            FileScan.find(scanRoot) { f ->
+                f.isFile && (category == Category.Downloads || f.extension.lowercase() in category.extensions)
+            }.collect { found ->
+                data.entries = FileSort.sort(found, opts.sort, opts.descending)
+            }
+            return
         }
-        data.loading = false
-        return
-    }
-    val path = pane.path
-    val result: Result<List<FileItem>> = withContext(Dispatchers.IO) {
-        if (SafStorage.isSaf(path)) mountResult(context, path, opts) else localResult(path, opts)
-    }
-    val loaded = result.getOrElse { failure ->
-        data.entries = emptyList()
-        data.error = failure.message ?: "This folder cannot be read."
-        data.loading = false
-        return
-    }
-    if (opts.sort != SortMode.Size || SafStorage.isSaf(path) || loaded.none { it.directory }) {
-        data.entries = loaded
-        data.loading = false
-        return
-    }
-    val initial = loaded.map { item ->
-        if (!item.directory) item
-        else FolderSizeCache.cached(item.path, item.modified)?.let { item.copy(size = it) } ?: item
-    }
-    data.entries = FileSort.sort(initial, opts.sort, opts.descending)
-    data.loading = false
 
-    val needsMeasure = initial.any { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
-    if (needsMeasure) {
-        val sized = withContext(Dispatchers.IO) {
-            val sem = Semaphore(4)
-            val measured = coroutineScope {
-                initial.map { item ->
-                    if (!item.directory || FolderSizeCache.cached(item.path, item.modified) != null) {
-                        async { item }
-                    } else {
-                        async(Dispatchers.IO) {
-                            sem.withPermit {
-                                if (!isActive) item
-                                else item.copy(size = FolderSizeCache.measure(item.path, item.modified))
+        val path = pane.path
+        val result: Result<List<FileItem>> = withContext(Dispatchers.IO) {
+            if (SafStorage.isSaf(path)) mountResult(context, path, opts) else localResult(path, opts)
+        }
+        val loaded = result.getOrElse { failure ->
+            data.entries = emptyList()
+            data.error = failure.message ?: "This folder cannot be read."
+            return
+        }
+        if (opts.sort != SortMode.Size || SafStorage.isSaf(path) || loaded.none { it.directory }) {
+            data.entries = loaded
+            return
+        }
+        val initial = loaded.map { item ->
+            if (!item.directory) item
+            else FolderSizeCache.cached(item.path, item.modified)?.let { item.copy(size = it) } ?: item
+        }
+        data.entries = FileSort.sort(initial, opts.sort, opts.descending)
+
+        val needsMeasure = initial.any { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
+        if (needsMeasure) {
+            val sized = withContext(Dispatchers.IO) {
+                val sem = Semaphore(4)
+                val measured = coroutineScope {
+                    initial.map { item ->
+                        if (!item.directory || FolderSizeCache.cached(item.path, item.modified) != null) {
+                            async { item }
+                        } else {
+                            async(Dispatchers.IO) {
+                                sem.withPermit {
+                                    if (!isActive) item
+                                    else item.copy(size = FolderSizeCache.measure(item.path, item.modified))
+                                }
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+                if (!isActive) null else FileSort.sort(measured, opts.sort, opts.descending)
             }
-            if (!isActive) null else FileSort.sort(measured, opts.sort, opts.descending)
+            if (sized != null) data.entries = sized
         }
-        if (sized != null) {
-            data.entries = sized
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        data.entries = emptyList()
+        data.error = failure.message ?: "This folder cannot be read."
+    } finally {
+        if (currentCoroutineContext().isActive) {
+            data.loading = false
         }
     }
 }
@@ -2114,10 +2121,6 @@ fun FileManagerScreen(
             onRemoveStorage = {
                 showBrowserMenu = false
                 activeMount?.let { removeMount(it) }
-            },
-            onRefresh = {
-                showBrowserMenu = false
-                refresh++
             },
             onDismiss = { showBrowserMenu = false },
         )
@@ -3947,7 +3950,6 @@ private fun BrowserActionsDialog(
     onSelectMode: () -> Unit,
     onAddStorage: () -> Unit,
     onRemoveStorage: () -> Unit,
-    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {

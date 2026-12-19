@@ -34,7 +34,6 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,11 +76,9 @@ import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.theme.Warning
-import com.cronosmanager.app.util.formatBytes
 import com.cronosmanager.app.util.hasStorageAccess
 import com.cronosmanager.app.util.requestAllFilesAccess
 import com.cronosmanager.app.viewmodel.CronosViewModel
-import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import com.cronosmanager.app.ui.components.bounceClick

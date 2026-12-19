@@ -10,7 +10,7 @@ import java.io.FileOutputStream
 
 /**
  * Browsing and operations for locations that only exist behind Android's document picker (SAF).
- * Mirrors BFE's document-tree backend: list children with DocumentsContract, navigate by document
+ * Lists document-tree children with DocumentsContract and navigates by document
  * id, and create/rename/delete/copy through the provider instead of pretending it is a File path.
  */
 object SafStorage {

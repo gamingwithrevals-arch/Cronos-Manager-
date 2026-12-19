@@ -2,7 +2,6 @@ package com.cronosmanager.app.ui.screens
 
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import androidx.compose.foundation.background
@@ -38,9 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.ConflictPolicy
+import com.cronosmanager.app.data.PinnedStorage
 import com.cronosmanager.app.data.SafStorage
 import com.cronosmanager.app.data.SafTree
-import com.cronosmanager.app.data.SettingsStore
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
@@ -55,8 +54,10 @@ import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.formatBytes
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 data class MoveSpacePlanRequest(
@@ -70,13 +71,14 @@ private data class MoveSpaceStats(
     val totalBytes: Long,
     val largestFileBytes: Long,
     val fileCount: Int,
-    val freeBytes: Long,
+    val freeBytes: Long?,
     val reserveBytes: Long,
 ) {
     val peakWithReserve: Long get() = largestFileBytes + reserveBytes
-    val fitsWithReserve: Boolean get() = peakWithReserve <= freeBytes
-    val fitsTight: Boolean get() = largestFileBytes <= freeBytes && !fitsWithReserve
-    val cannotFit: Boolean get() = largestFileBytes > freeBytes
+    val fitsWithReserve: Boolean get() = freeBytes?.let { peakWithReserve <= it } == true
+    val fitsTight: Boolean get() = freeBytes?.let { largestFileBytes <= it && !fitsWithReserve } == true
+    val cannotFit: Boolean get() = freeBytes?.let { largestFileBytes > it } == true
+    val capacityUnknown: Boolean get() = freeBytes == null
 }
 
 @Composable
@@ -87,18 +89,24 @@ fun MoveSpacePlanDialog(
 ) {
     val context = LocalContext.current
     var stats by remember(request) { mutableStateOf<MoveSpaceStats?>(null) }
+    var calculationError by remember(request) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(request) {
-        stats = withContext(Dispatchers.IO) {
-            calculateMoveSpaceStats(context, request.paths)
+        try {
+            stats = withContext(Dispatchers.IO) { calculateMoveSpaceStats(context, request) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            calculationError = failure.message ?: "Could not estimate the required space."
         }
     }
 
     val current = stats
     val glow = when {
+        calculationError != null -> Danger
         current == null -> CronosCyan
         current.cannotFit -> Danger
-        current.fitsTight -> Warning
+        current.fitsTight || current.capacityUnknown -> Warning
         else -> Success
     }
 
@@ -115,8 +123,10 @@ fun MoveSpacePlanDialog(
                 modifier = Modifier.weight(1f),
             )
             when {
+                calculationError != null -> StatusPill("Can't estimate", Danger)
                 current == null -> StatusPill("Checking", CronosCyan)
                 current.cannotFit -> StatusPill("Not enough space", Danger)
+                current.capacityUnknown -> StatusPill("Space unknown", Warning)
                 current.fitsTight -> StatusPill("Tight", Warning)
                 else -> StatusPill("Fits", Success)
             }
@@ -130,6 +140,27 @@ fun MoveSpacePlanDialog(
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(14.dp))
+
+        if (calculationError != null) {
+            Text(
+                text = "Could not estimate the required space: ${calculationError}. Continuing may fail if the destination has insufficient space. Each source file is removed only after its copy succeeds.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Danger,
+            )
+            Spacer(Modifier.height(14.dp))
+            PrimaryButton(
+                text = "Move anyway",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onConfirm,
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Close",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onCancel,
+            )
+            return@CronosBottomSheet
+        }
 
         if (current == null) {
             LinearProgressIndicator(
@@ -156,7 +187,7 @@ fun MoveSpacePlanDialog(
         }
 
         // Segmented visual space bar matching Archive Space Plan
-        val totalBar = maxOf(current.freeBytes, current.peakWithReserve, 1L).toFloat()
+        val totalBar = maxOf(current.freeBytes ?: 0L, current.peakWithReserve, 1L).toFloat()
         val peakFrac = (current.largestFileBytes.toFloat() / totalBar).coerceIn(0f, 1f)
         val reserveFrac = (current.reserveBytes.toFloat() / totalBar).coerceIn(0f, (1f - peakFrac).coerceAtLeast(0f))
 
@@ -203,7 +234,7 @@ fun MoveSpacePlanDialog(
         ) {
             SpaceLegendDot(if (current.cannotFit) Danger else CronosCyan, "Peak ${formatBytes(current.largestFileBytes)}")
             SpaceLegendDot(Warning, "Reserve ${formatBytes(current.reserveBytes)}")
-            SpaceLegendDot(GlassWhite.copy(alpha = 0.65f), "Free ${formatBytes(current.freeBytes)}")
+            SpaceLegendDot(GlassWhite.copy(alpha = 0.65f), "Free ${current.freeBytes?.let(::formatBytes) ?: "Unknown"}")
         }
 
         Spacer(Modifier.height(12.dp))
@@ -220,7 +251,7 @@ fun MoveSpacePlanDialog(
             )
             SpaceStatTile(
                 label = "FREE AFTER",
-                value = formatBytes(current.freeBytes),
+                value = current.freeBytes?.let(::formatBytes) ?: "Unknown",
                 sub = "Moving: ${formatBytes(current.totalBytes)} · ${current.fileCount} ${if (current.fileCount == 1) "file" else "files"}",
                 valueColor = if (current.cannotFit) Danger else if (current.fitsTight) Warning else Success,
                 modifier = Modifier.weight(1f),
@@ -231,7 +262,9 @@ fun MoveSpacePlanDialog(
         Text(
             text = when {
                 current.cannotFit ->
-                    "Largest single file (${formatBytes(current.largestFileBytes)}) exceeds available space (${formatBytes(current.freeBytes)}). Free up space before moving."
+                    "Largest single file (${formatBytes(current.largestFileBytes)}) exceeds available space (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space before moving."
+                current.capacityUnknown ->
+                    "This storage provider does not report free space. Moving may fail if the destination is full. Each source file is removed after its copy succeeds."
                 current.fitsTight ->
                     "Fits, but temporarily dips into your safety reserve while moving the largest file."
                 else ->
@@ -245,7 +278,7 @@ fun MoveSpacePlanDialog(
         PrimaryButton(
             text = when {
                 current.cannotFit -> "Not enough space"
-                current.fitsTight -> "Move anyway"
+                current.fitsTight || current.capacityUnknown -> "Move anyway"
                 else -> "Start move"
             },
             modifier = Modifier.fillMaxWidth(),
@@ -324,14 +357,15 @@ private fun SpaceStatTile(
 
 private suspend fun calculateMoveSpaceStats(
     context: Context,
-    paths: List<String>,
+    request: MoveSpacePlanRequest,
 ): MoveSpaceStats {
+    val coroutineContext = currentCoroutineContext()
     var totalBytes = 0L
     var largestFile = 0L
     var fileCount = 0
 
-    for (src in paths) {
-        if (!kotlinx.coroutines.currentCoroutineContext().isActive) break
+    for (src in request.paths) {
+        coroutineContext.ensureActive()
         if (SafStorage.isSaf(src)) {
             val (t, m, c) = scanSafStats(context, Uri.parse(src), depth = 0)
             totalBytes += t
@@ -339,29 +373,53 @@ private suspend fun calculateMoveSpaceStats(
             fileCount += c
         } else {
             val f = File(src)
+            if (Files.isSymbolicLink(f.toPath())) {
+                throw IllegalStateException("Symbolic links are not supported for file transfers.")
+            }
             if (f.isFile && !Files.isSymbolicLink(f.toPath())) {
                 val len = f.length().coerceAtLeast(0L)
                 totalBytes += len
                 if (len > largestFile) largestFile = len
                 fileCount++
             } else if (f.isDirectory) {
-                f.walkTopDown()
-                    .onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }
-                    .forEach { child ->
-                        if (child.isFile && !Files.isSymbolicLink(child.toPath())) {
-                            val len = child.length().coerceAtLeast(0L)
-                            totalBytes += len
-                            if (len > largestFile) largestFile = len
-                            fileCount++
+                val directories = ArrayDeque<File>()
+                directories.addLast(f)
+                while (directories.isNotEmpty()) {
+                    coroutineContext.ensureActive()
+                    val directory = directories.removeFirst()
+                    val children = directory.listFiles()
+                        ?: throw IllegalStateException("Could not read folder ${directory.name} to estimate space.")
+                    for (child in children) {
+                        coroutineContext.ensureActive()
+                        if (Files.isSymbolicLink(child.toPath())) {
+                            throw IllegalStateException("Symbolic links are not supported for file transfers.")
+                        }
+                        when {
+                            child.isDirectory -> directories.addLast(child)
+                            child.isFile -> {
+                                val len = child.length().coerceAtLeast(0L)
+                                totalBytes += len
+                                if (len > largestFile) largestFile = len
+                                fileCount++
+                            }
+                            else -> throw IllegalStateException("Could not read ${child.name} to estimate space.")
                         }
                     }
+                }
+            } else {
+                throw IllegalStateException("The selected item no longer exists.")
             }
         }
     }
 
-    val freeBytes = runCatching {
-        StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes
-    }.getOrDefault(0L)
+    val destPath = if (SafStorage.isSaf(request.dest)) {
+        val uri = Uri.parse(request.dest)
+        PinnedStorage.resolveDocumentPath(uri)
+            ?: SafTree.treeUriOf(uri)?.let { treeUri -> PinnedStorage.resolveTreePath(treeUri) }
+    } else {
+        request.dest
+    }
+    val freeBytes = destPath?.let { path -> runCatching { StatFs(path).availableBytes }.getOrNull() }
     val reserveBytes = 1L * 1024L * 1024L * 1024L
 
     return MoveSpaceStats(
@@ -373,10 +431,10 @@ private suspend fun calculateMoveSpaceStats(
     )
 }
 
-private fun scanSafStats(context: Context, docUri: Uri, depth: Int): Triple<Long, Long, Int> {
-    if (depth > 32) return Triple(0L, 0L, 0)
-    val cursor = runCatching {
-        context.contentResolver.query(
+private suspend fun scanSafStats(context: Context, docUri: Uri, depth: Int): Triple<Long, Long, Int> {
+    currentCoroutineContext().ensureActive()
+    if (depth > 32) throw IllegalStateException("Folder nesting is too deep to estimate space safely.")
+    val cursor = context.contentResolver.query(
             docUri,
             arrayOf(
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
@@ -385,12 +443,14 @@ private fun scanSafStats(context: Context, docUri: Uri, depth: Int): Triple<Long
             null,
             null,
             null,
-        )
-    }.getOrNull() ?: return Triple(0L, 0L, 0)
+        ) ?: throw IllegalStateException("The storage provider could not report item sizes.")
 
     val (isDir, size) = cursor.use { c ->
-        if (!c.moveToFirst()) return Triple(0L, 0L, 0)
+        if (!c.moveToFirst()) throw IllegalStateException("The selected item no longer exists.")
         val dir = c.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR
+        if (!dir && c.isNull(1)) {
+            throw IllegalStateException("The storage provider does not report the size of this file.")
+        }
         val bytes = if (c.isNull(1)) 0L else c.getLong(1).coerceAtLeast(0L)
         dir to bytes
     }
@@ -401,11 +461,12 @@ private fun scanSafStats(context: Context, docUri: Uri, depth: Int): Triple<Long
         ?: runCatching { DocumentsContract.getTreeDocumentId(docUri) }.getOrNull()
         ?: return Triple(0L, 0L, 0)
 
-    val children = SafTree.list(context, treeUri, docId).getOrNull().orEmpty()
+    val children = SafTree.list(context, treeUri, docId).getOrThrow()
     var total = 0L
     var maxFile = 0L
     var count = 0
     for (child in children) {
+        currentCoroutineContext().ensureActive()
         if (child.directory) {
             val (t, m, c) = scanSafStats(context, Uri.parse(child.path), depth + 1)
             total += t

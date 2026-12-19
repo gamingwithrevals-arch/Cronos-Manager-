@@ -697,7 +697,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Enter the IP shown on the sharing device (works with Cronos or MiXplorer FTP).",
+                            text = "Enter the IP shown by the device running any standard FTP server.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
