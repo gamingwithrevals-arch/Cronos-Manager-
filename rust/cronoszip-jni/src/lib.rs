@@ -539,7 +539,7 @@ fn extract_inner(
         State::Orphan(mut journal) => {
             emitter.phase("finishing", "Finishing an extraction that already completed");
             if let Some(warning) =
-                engine::finish_orphaned(&mut journal, &paths).map_err(EngineError::from)?
+                engine::finish_orphaned(&mut journal, &paths).map_err(EngineError::from)?.warning
             {
                 emitter.log(&warning);
             }
@@ -916,15 +916,12 @@ fn do_salvage(cfg: SalvageConfig) -> Result<Value> {
 #[no_mangle]
 pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeSalvage<'local>(
     mut env: JNIEnv<'local>,
-    _class: JClass<'local>,
+    _this: JObject<'local>,
     config: JString<'local>,
 ) -> jstring {
-    let reply = match read_string(&mut env, &config) {
-        Ok(text) => match serde_json::from_str::<SalvageConfig>(&text) {
-            Ok(cfg) => ok_or_error(do_salvage(cfg)),
-            Err(error) => error_json("BAD_REQUEST", &error.to_string(), None),
-        },
-        Err(error) => error_json("BAD_REQUEST", &error.to_string(), None),
-    };
-    return_string(&mut env, &reply)
+    let result = parse_config::<SalvageConfig>(&mut env, &config).and_then(do_salvage);
+    match result {
+        Ok(data) => reply(&mut env, ok_value(data)),
+        Err(error) => reply(&mut env, error_value(&EngineError::from(error))),
+    }
 }
