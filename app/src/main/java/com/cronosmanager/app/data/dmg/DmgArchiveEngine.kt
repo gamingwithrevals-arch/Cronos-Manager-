@@ -17,13 +17,15 @@ import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 object DmgArchiveEngine {
     private val stopFlag = AtomicBoolean(false)
-    private const val TRUNCATE_STEP_BYTES = 32L * 1024L * 1024L
+    private const val TRUNCATE_STEP_BYTES = 16L * 1024L * 1024L
     private const val MAX_OPEN_OUTPUTS = 32
 
     private data class ChunkWrite(
@@ -69,7 +71,9 @@ object DmgArchiveEngine {
     } catch (e: EngineException) {
         throw e
     } catch (e: Throwable) {
-        throw EngineException("DMG_ERROR", e.message ?: "Could not read this macOS DMG image.")
+        val root = if (e is ExecutionException) e.cause ?: e else e
+        if (root is EngineException) throw root
+        throw EngineException("DMG_ERROR", root.message ?: "Could not read this macOS DMG image.")
     }
 
     fun cancel() {
@@ -310,7 +314,24 @@ object DmgArchiveEngine {
             val part = dmg.mainPartition()
             val fs = ImageFs.open { pos, buf, off, len -> dmg.read(part, pos, buf, off, len) }
             val items = collectAllItems(fs)
-            totalBytes = items.filter { !it.isDir && !it.isSymlink }.sumOf { it.size.coerceAtLeast(0L) }
+            var packedBytes = 0L
+            for (item in items) {
+                if (!item.isDir && !item.isSymlink) {
+                    val sz = item.size.coerceAtLeast(0L)
+                    totalBytes += sz
+                    if (item.packed) packedBytes += sz
+                }
+            }
+            val maxChunkOut = part.chunks.maxOfOrNull { it.sectors * DmgImage.SECTOR } ?: (4L * 1024L * 1024L)
+            val inPlaceNeeds = minOf(
+                totalBytes,
+                maxOf(totalBytes - archiveLen, 0L) + packedBytes + maxChunkOut + TRUNCATE_STEP_BYTES,
+            )
+            val needed = if (config.keepArchive) totalBytes else inPlaceNeeds
+            val free = freeSpaceFor(outDir)
+            if (free < needed + config.keepFree) {
+                throw EngineException("NO_SPACE", "Not enough free space to extract this DMG safely.")
+            }
 
             if (config.replace == "none") {
                 val hasExisting = items.any { !it.isDir && File(outDir, it.path.trimStart('/')).exists() }
@@ -530,8 +551,12 @@ object DmgArchiveEngine {
                                 }
                                 for (w in writes) {
                                     val outRaf = outCache.get(w.target)
-                                    outRaf.seek(w.fileOff)
-                                    outRaf.write(decoded, w.inChunkOff.toInt(), w.length.toInt())
+                                    val ch = outRaf.channel
+                                    val bb = ByteBuffer.wrap(decoded, w.inChunkOff.toInt(), w.length.toInt())
+                                    var writePos = w.fileOff
+                                    while (bb.hasRemaining()) {
+                                        writePos += ch.write(bb, writePos)
+                                    }
                                     doneBytes += w.length
                                     emitProgress(w.displayPath)
                                 }

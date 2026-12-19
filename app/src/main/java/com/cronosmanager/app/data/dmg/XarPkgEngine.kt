@@ -16,6 +16,7 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.tukaani.xz.XZInputStream
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -264,12 +265,13 @@ object XarPkgEngine {
                 return k
             }
         }
+        val buffered = BufferedInputStream(bounded, 256 * 1024)
         val enc = entry.encoding.lowercase()
         return when {
-            enc.contains("zlib") || enc.contains("gzip") -> InflaterInputStream(bounded)
-            enc.contains("bzip2") -> BZip2CompressorInputStream(bounded)
-            enc.contains("xz") || enc.contains("lzma") -> XZInputStream(bounded)
-            else -> bounded
+            enc.contains("zlib") || enc.contains("gzip") -> InflaterInputStream(buffered, java.util.zip.Inflater(), 64 * 1024)
+            enc.contains("bzip2") -> BZip2CompressorInputStream(buffered)
+            enc.contains("xz") || enc.contains("lzma") -> XZInputStream(buffered)
+            else -> buffered
         }
     }
 
@@ -403,8 +405,11 @@ object XarPkgEngine {
         onEvent(NativeEvent(type = "phase", phase = "preparing", message = "Reading macOS PKG (XAR) contents…"))
         val parsed = parseXar(file)
         val totalBytes = parsed.entries.filter { !it.isDir }.sumOf { it.size.coerceAtLeast(0L) }
+        val largestEntry = parsed.entries.filter { !it.isDir }.maxOfOrNull { it.size.coerceAtLeast(0L) } ?: 0L
+        val inPlaceNeeds = minOf(totalBytes, maxOf(totalBytes - archiveLen, 0L) + largestEntry)
+        val needed = if (config.keepArchive) totalBytes else inPlaceNeeds
         val free = freeSpaceFor(outDir)
-        if (free < totalBytes + config.keepFree) {
+        if (free < needed + config.keepFree) {
             throw EngineException("NO_SPACE", "Not enough free space to extract this PKG safely.")
         }
         if (config.replace == "none") {
@@ -487,7 +492,7 @@ object XarPkgEngine {
                     }
                 }
                 extractedCount++
-                if (!config.keepArchive) {
+                if (!config.keepArchive && e.length > 0L) {
                     val cutTo = parsed.heapOffset + e.offset
                     if (cutTo < watermark) {
                         watermark = cutTo
