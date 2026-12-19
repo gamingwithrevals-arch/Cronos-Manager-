@@ -55,6 +55,7 @@ import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Arrangement
 
 enum class MainTab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Rounded.Home),
