@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import com.cronosmanager.app.data.dmg.DmgArchiveEngine
 import com.cronosmanager.app.engine.NativeBridge
 import com.cronosmanager.app.engine.NativeEventCallback
 import kotlinx.serialization.encodeToString
@@ -14,13 +15,16 @@ class ArchiveRepository {
     }
 
     fun check(config: CheckConfig): CheckData =
-        decode(native { NativeBridge.nativeCheck(json.encodeToString(config)) })
+        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.check(config)
+        else decode(native { NativeBridge.nativeCheck(json.encodeToString(config)) })
 
     fun list(config: ArchiveConfig): ListData =
-        decode(native { NativeBridge.nativeList(json.encodeToString(config)) })
+        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.list(config)
+        else decode(native { NativeBridge.nativeList(json.encodeToString(config)) })
 
     fun test(config: ArchiveConfig, onEvent: (NativeEvent) -> Unit): TestSummary =
-        decode(
+        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.test(config, onEvent)
+        else decode(
             native {
                 NativeBridge.nativeTest(
                     json.encodeToString(config),
@@ -30,7 +34,8 @@ class ArchiveRepository {
         )
 
     fun extract(config: ExtractConfig, onEvent: (NativeEvent) -> Unit): ExtractSummary =
-        decode(
+        if (DmgArchiveEngine.isDmg(config.archive)) DmgArchiveEngine.extract(config, onEvent)
+        else decode(
             native {
                 NativeBridge.nativeExtract(
                     json.encodeToString(config),
@@ -46,6 +51,7 @@ class ArchiveRepository {
         decode(native { NativeBridge.nativeSalvage(json.encodeToString(config)) })
 
     fun cancel() {
+        DmgArchiveEngine.cancel()
         if (NativeBridge.loaded) NativeBridge.nativeCancel()
     }
 
