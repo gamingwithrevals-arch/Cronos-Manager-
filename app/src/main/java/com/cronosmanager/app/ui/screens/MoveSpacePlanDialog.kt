@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import android.os.Environment
 
 data class MoveSpacePlanRequest(
     val paths: List<String>,
@@ -412,14 +413,7 @@ private suspend fun calculateMoveSpaceStats(
         }
     }
 
-    val destPath = if (SafStorage.isSaf(request.dest)) {
-        val uri = Uri.parse(request.dest)
-        PinnedStorage.resolveDocumentPath(uri)
-            ?: SafTree.treeUriOf(uri)?.let { treeUri -> PinnedStorage.resolveTreePath(treeUri) }
-    } else {
-        request.dest
-    }
-    val freeBytes = destPath?.let { path -> runCatching { StatFs(path).availableBytes }.getOrNull() }
+    val freeBytes = resolveDestinationFreeBytes(context, request.dest)
     val reserveBytes = 1L * 1024L * 1024L * 1024L
 
     return MoveSpaceStats(
@@ -480,4 +474,40 @@ private suspend fun scanSafStats(context: Context, docUri: Uri, depth: Int): Tri
         }
     }
     return Triple(total, maxFile, count)
+}
+
+private fun resolveDestinationFreeBytes(context: Context, dest: String): Long? {
+    if (!SafStorage.isSaf(dest)) {
+        return runCatching { StatFs(dest).availableBytes }.getOrNull()
+    }
+    val uri = Uri.parse(dest)
+    val resolvedPath = PinnedStorage.resolveDocumentPath(uri)
+        ?: SafTree.treeUriOf(uri)?.let { treeUri -> PinnedStorage.resolveTreePath(treeUri) }
+    if (resolvedPath != null) {
+        return runCatching { StatFs(resolvedPath).availableBytes }.getOrNull()
+    }
+    // Try querying the SAF provider's reported available bytes first
+    val authority = uri.authority
+    if (!authority.isNullOrBlank()) {
+        val providerAvailable = runCatching {
+            val rootsUri = DocumentsContract.buildRootsUri(authority)
+            context.contentResolver.query(
+                rootsUri,
+                arrayOf(DocumentsContract.Root.COLUMN_AVAILABLE_BYTES),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(DocumentsContract.Root.COLUMN_AVAILABLE_BYTES)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx).takeIf { it >= 0L } else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        if (providerAvailable != null) return providerAvailable
+    }
+    // App-hosted SAF folders (e.g. Winlator, Bannerlator, Termux) live on internal storage
+    return runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes }.getOrNull()
 }
