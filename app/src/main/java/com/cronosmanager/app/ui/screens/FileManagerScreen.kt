@@ -263,7 +263,7 @@ private val TEXT_EDITOR_EXTENSIONS = setOf(
 
 private val KNOWN_BINARY_EXTENSIONS = setOf(
     "apk", "xapk", "apks", "apkm", "zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz",
-    "bz2", "zst", "pkg", "iso", "img", "bin", "exe", "dll", "so", "o", "a", "dex",
+    "bz2", "zst", "pkg", "dmg", "iso", "img", "bin", "exe", "dll", "so", "o", "a", "dex",
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "ico", "mp4", "mkv", "avi",
     "mov", "webm", "3gp", "mp3", "m4a", "flac", "ogg", "wav", "aac", "opus", "pdf",
     "doc", "docx", "xls", "xlsx", "ppt", "pptx", "ttf", "otf", "woff", "woff2", "db", "sqlite",
@@ -295,7 +295,7 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     Downloads("Downloads", emptySet(), "No recent files found in Downloads."),
     Compress(
         "Archives",
-        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "txz", "bz2", "tbz2", "tbz", "zst", "tzst", "z01", "pkg"),
+        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "txz", "bz2", "tbz2", "tbz", "zst", "tzst", "z01", "pkg", "dmg"),
         "No supported archives found in internal storage.",
     ),
 }

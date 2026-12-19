@@ -162,7 +162,7 @@ fun SettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Extraction engine", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (viewModel.engineAvailable) "HatchZip 0.2.0 + PS4 PKG ready" else "Native library unavailable",
+                            if (viewModel.engineAvailable) "HatchZip 0.2.0 + PS4 PKG + macOS DMG ready" else "Native library unavailable",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
