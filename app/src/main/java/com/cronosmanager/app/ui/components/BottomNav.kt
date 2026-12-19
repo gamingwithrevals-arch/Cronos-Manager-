@@ -53,6 +53,8 @@ import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.statusBarsPadding
 
 enum class MainTab(val label: String, val icon: ImageVector) {
     Home("Home", Icons.Rounded.Home),
@@ -221,4 +223,68 @@ private fun ActiveTaskDot(modifier: Modifier = Modifier) {
             .clip(CircleShape)
             .background(Success),
     )
+}
+
+/** Vertical navigation rail for landscape phones, foldables, and tablets (screenWidthDp >= 600). */
+@Composable
+fun CronosNavRail(
+    selected: MainTab,
+    onSelect: (MainTab) -> Unit,
+    hasActiveTasks: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(28.dp)
+    val bgColor = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        IsLightTheme -> Color.White
+        AppPrefs.amoled -> Color(0xFF0E1016)
+        else -> Color(0xFF121723)
+    }
+    val borderColor = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurfaceRim
+        IsLightTheme -> Color(0xFF0F172A).copy(alpha = 0.09f)
+        else -> Color.White.copy(alpha = 0.11f)
+    }
+    val tabs = MainTab.entries
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+            .width(76.dp)
+            .clip(shape)
+            .background(bgColor)
+            .border(0.8.dp, borderColor, shape)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        tabs.forEach { tab ->
+            val active = tab == selected
+            val pillShape = RoundedCornerShape(18.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(pillShape)
+                    .background(if (active) CronosBlue.copy(alpha = 0.22f) else Color.Transparent)
+                    .border(
+                        width = if (active) 0.8.dp else 0.dp,
+                        color = if (active) CronosCyan.copy(alpha = 0.32f) else Color.Transparent,
+                        shape = pillShape,
+                    )
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                BottomNavItem(
+                    tab = tab,
+                    selected = active,
+                    showBadge = tab == MainTab.Tasks && hasActiveTasks,
+                    onClick = { onSelect(tab) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
 }

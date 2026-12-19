@@ -182,7 +182,9 @@ fun CronosBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetShape = RoundedCornerShape(28.dp)
-    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp * 0.78f).dp
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
+    val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.80f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
         IsLightTheme -> Color.White
@@ -228,8 +230,8 @@ fun CronosBottomSheet(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 540.dp)
+                    .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
                     .sheetSlideIn()
                     .clip(sheetShape)
