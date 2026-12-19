@@ -290,13 +290,17 @@ object XarPkgEngine {
             if (!e.isDir && dest.exists() && existing.size < 200) existing.add(rel)
         }
         val free = freeSpaceFor(outDir)
-        val fits = free >= totalBytes + config.keepFree
-        val freeAfter = (free - totalBytes + if (config.keepArchive) 0L else file.length()).coerceAtLeast(0L)
+        val archiveSize = file.length()
+        val largestEntry = parsed.entries.filter { !it.isDir }.maxOfOrNull { it.size.coerceAtLeast(0L) } ?: 0L
+        val inPlaceNeeds = minOf(totalBytes, maxOf(totalBytes - archiveSize, 0L) + largestEntry)
+        val needed = if (config.keepArchive) totalBytes else inPlaceNeeds
+        val fits = free >= needed + config.keepFree
+        val freeAfter = (free - totalBytes + if (config.keepArchive) 0L else archiveSize).coerceAtLeast(0L)
         CheckData(
             archive = file.absolutePath,
             displayName = file.name,
             format = "macOS PKG (XAR)",
-            archiveSize = file.length(),
+            archiveSize = archiveSize,
             entryCount = parsed.entries.size,
             uncompressedSize = totalBytes,
             totalSize = totalBytes,
@@ -312,17 +316,17 @@ object XarPkgEngine {
             inPlaceRefusal = null,
             plan = PlanData(
                 free = free,
-                needed = totalBytes,
+                needed = needed,
                 keepFree = config.keepFree,
                 fits = fits,
                 freeAfter = freeAfter,
                 keepArchive = config.keepArchive,
                 normalNeeds = totalBytes,
-                inPlaceNeeds = totalBytes,
+                inPlaceNeeds = inPlaceNeeds,
                 either = true,
                 reclaims = !config.keepArchive,
                 solidBlockBound = false,
-                archiveKeptWhole = true,
+                archiveKeptWhole = false,
             ),
         )
     }
@@ -412,6 +416,7 @@ object XarPkgEngine {
         onEvent(NativeEvent(type = "phase", phase = "extracting", message = "Extracting macOS PKG…"))
         val buf = ByteArray(1024 * 1024)
         var doneBytes = 0L
+        var committedBytes = 0L
         var extractedCount = 0
         var lastEmit = 0L
         fun emitProgress(current: String?) {
@@ -423,15 +428,24 @@ object XarPkgEngine {
                         type = "progress",
                         done = doneBytes,
                         total = totalBytes,
-                        committed = 0L,
+                        committed = committedBytes,
                         archiveSize = archiveLen,
                         current = current,
                     ),
                 )
             }
         }
-        RandomAccessFile(file, "r").use { raf ->
-            for (e in parsed.entries) {
+        val orderedEntries = if (config.keepArchive) {
+            parsed.entries
+        } else {
+            val dirs = parsed.entries.filter { it.isDir }
+            val files = parsed.entries.filter { !it.isDir }.sortedByDescending { it.offset + it.length }
+            dirs + files
+        }
+        val rafMode = if (config.keepArchive) "r" else "rw"
+        var watermark = archiveLen
+        RandomAccessFile(file, rafMode).use { raf ->
+            for (e in orderedEntries) {
                 if (stopFlag.get()) {
                     return@runXar ExtractSummary(
                         paused = true,
@@ -473,6 +487,14 @@ object XarPkgEngine {
                     }
                 }
                 extractedCount++
+                if (!config.keepArchive) {
+                    val cutTo = parsed.heapOffset + e.offset
+                    if (cutTo < watermark) {
+                        watermark = cutTo
+                        runCatching { raf.setLength(watermark) }
+                        committedBytes = (archiveLen - watermark).coerceAtLeast(0L)
+                    }
+                }
                 emitProgress(e.path)
             }
         }

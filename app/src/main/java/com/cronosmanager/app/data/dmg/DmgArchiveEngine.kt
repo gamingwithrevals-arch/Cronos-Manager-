@@ -13,12 +13,54 @@ import com.cronosmanager.app.data.NativeEvent
 import com.cronosmanager.app.data.PlanData
 import com.cronosmanager.app.data.TestSummary
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 object DmgArchiveEngine {
     private val stopFlag = AtomicBoolean(false)
+    private const val TRUNCATE_STEP_BYTES = 32L * 1024L * 1024L
+    private const val MAX_OPEN_OUTPUTS = 32
+
+    private data class ChunkWrite(
+        val target: File,
+        val fileOff: Long,
+        val inChunkOff: Long,
+        val length: Long,
+        val displayPath: String,
+    )
+
+    private class OutputRafCache(private val maxOpen: Int = MAX_OPEN_OUTPUTS) : Closeable {
+        private val map = object : LinkedHashMap<String, RandomAccessFile>(maxOpen + 4, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RandomAccessFile>): Boolean {
+                if (size > maxOpen) {
+                    runCatching { eldest.value.close() }
+                    return true
+                }
+                return false
+            }
+        }
+
+        fun get(file: File): RandomAccessFile {
+            val key = file.absolutePath
+            map[key]?.let { return it }
+            file.parentFile?.mkdirs()
+            val raf = RandomAccessFile(file, "rw")
+            map[key] = raf
+            return raf
+        }
+
+        override fun close() {
+            for (raf in map.values) {
+                runCatching { raf.close() }
+            }
+            map.clear()
+        }
+    }
 
     fun isDmg(path: String): Boolean = path.lowercase().endsWith(".dmg")
 
@@ -113,32 +155,43 @@ object DmgArchiveEngine {
         val file = File(config.archive)
         if (!file.isFile) throw EngineException("NOT_FOUND", "DMG file not found: ${file.name}")
         val outDir = config.output?.takeIf { it.isNotBlank() }?.let(::File) ?: defaultOutput(file)
+        val archiveSize = file.length()
         return@runDmg DmgImage(file).use { dmg ->
             val part = dmg.mainPartition()
             val fs = ImageFs.open { pos, buf, off, len -> dmg.read(part, pos, buf, off, len) }
             val items = collectAllItems(fs)
             var totalBytes = 0L
+            var packedBytes = 0L
             val existing = ArrayList<String>()
             val topSegments = HashSet<String>()
             for (item in items) {
                 val rel = item.path.trimStart('/')
                 if (rel.isEmpty()) continue
                 topSegments.add(rel.substringBefore('/'))
-                if (!item.isDir && !item.isSymlink) totalBytes += item.size.coerceAtLeast(0L)
+                if (!item.isDir && !item.isSymlink) {
+                    val sz = item.size.coerceAtLeast(0L)
+                    totalBytes += sz
+                    if (item.packed) packedBytes += sz
+                }
                 val dest = File(outDir, rel)
                 if (!item.isDir && dest.exists() && existing.size < 200) {
                     existing.add(rel)
                 }
             }
             val free = freeSpaceFor(outDir)
-            val needed = totalBytes
+            val maxChunkOut = part.chunks.maxOfOrNull { it.sectors * DmgImage.SECTOR } ?: (4L * 1024L * 1024L)
+            val inPlaceNeeds = minOf(
+                totalBytes,
+                maxOf(totalBytes - archiveSize, 0L) + packedBytes + maxChunkOut + TRUNCATE_STEP_BYTES,
+            )
+            val needed = if (config.keepArchive) totalBytes else inPlaceNeeds
             val fits = free >= needed + config.keepFree
-            val freeAfter = (free - needed + if (config.keepArchive) 0L else file.length()).coerceAtLeast(0L)
+            val freeAfter = (free - totalBytes + if (config.keepArchive) 0L else archiveSize).coerceAtLeast(0L)
             CheckData(
                 archive = file.absolutePath,
                 displayName = file.name,
                 format = "dmg (${fs.kind})",
-                archiveSize = file.length(),
+                archiveSize = archiveSize,
                 entryCount = items.size,
                 uncompressedSize = totalBytes,
                 totalSize = totalBytes,
@@ -160,11 +213,11 @@ object DmgArchiveEngine {
                     freeAfter = freeAfter,
                     keepArchive = config.keepArchive,
                     normalNeeds = totalBytes,
-                    inPlaceNeeds = totalBytes,
+                    inPlaceNeeds = inPlaceNeeds,
                     either = true,
                     reclaims = !config.keepArchive,
                     solidBlockBound = false,
-                    archiveKeptWhole = true,
+                    archiveKeptWhole = false,
                 ),
             )
         }
@@ -251,17 +304,13 @@ object DmgArchiveEngine {
         var extractedCount = 0
         var totalBytes = 0L
         var doneBytes = 0L
+        var committedBytes = 0L
 
         DmgImage(file).use { dmg ->
             val part = dmg.mainPartition()
             val fs = ImageFs.open { pos, buf, off, len -> dmg.read(part, pos, buf, off, len) }
             val items = collectAllItems(fs)
             totalBytes = items.filter { !it.isDir && !it.isSymlink }.sumOf { it.size.coerceAtLeast(0L) }
-
-            val free = freeSpaceFor(outDir)
-            if (free < totalBytes + config.keepFree) {
-                throw EngineException("NO_SPACE", "Not enough free space to extract this DMG safely.")
-            }
 
             if (config.replace == "none") {
                 val hasExisting = items.any { !it.isDir && File(outDir, it.path.trimStart('/')).exists() }
@@ -271,11 +320,8 @@ object DmgArchiveEngine {
             }
 
             outDir.mkdirs()
-            onEvent(NativeEvent(type = "phase", phase = "extracting", message = "Extracting ${fs.kind} volume…"))
 
-            val buf = ByteArray(1024 * 1024) // 1 MiB high-speed streaming buffer
             var lastEmit = 0L
-
             fun emitProgress(current: String?) {
                 val now = System.currentTimeMillis()
                 if (now - lastEmit >= 90L || doneBytes >= totalBytes) {
@@ -285,7 +331,7 @@ object DmgArchiveEngine {
                             type = "progress",
                             done = doneBytes,
                             total = totalBytes,
-                            committed = 0L,
+                            committed = committedBytes,
                             archiveSize = archiveLen,
                             current = current,
                         ),
@@ -293,6 +339,20 @@ object DmgArchiveEngine {
                 }
             }
 
+            onEvent(
+                NativeEvent(
+                    type = "phase",
+                    phase = "extracting",
+                    message = if (config.keepArchive) "Extracting ${fs.kind} (multi-core)…" else "Extracting ${fs.kind} in place (multi-core)…",
+                ),
+            )
+
+            val aliasItems = ArrayList<Pair<ImageFs.Item, File>>()
+            val sizedTargets = ArrayList<Pair<File, Long>>()
+            val chunkWrites = HashMap<Int, ArrayList<ChunkWrite>>()
+            val partChunks = part.chunks
+
+            // Pass 1: Create folders, extract packed (decmpfs) files, and map all plain file pieces to DMG chunks
             for (item in items) {
                 if (stopFlag.get()) {
                     return@runDmg ExtractSummary(
@@ -304,17 +364,12 @@ object DmgArchiveEngine {
                         archive = file.absolutePath,
                     )
                 }
-
                 val targetRaw = safeTarget(outDir, item.path) ?: continue
                 if (item.isDir) {
                     targetRaw.mkdirs()
                     continue
                 }
-                if (item.isSymlink) {
-                    // Symlinks inside macOS app bundles are skipped safely on Android shared storage
-                    continue
-                }
-
+                if (item.isSymlink) continue
                 val target = when {
                     !targetRaw.exists() -> targetRaw
                     config.replace == "skip" -> {
@@ -325,71 +380,214 @@ object DmgArchiveEngine {
                     config.replace == "both" -> uniqueBeside(targetRaw)
                     else -> targetRaw
                 }
-
                 target.parentFile?.mkdirs()
 
                 if (item.aliasOf != null) {
-                    val orig = safeTarget(outDir, item.aliasOf)
-                    if (orig != null && orig.isFile) {
-                        orig.copyTo(target, overwrite = true)
-                        doneBytes += item.size.coerceAtLeast(0L)
-                        extractedCount++
-                        emitProgress(item.path)
-                        continue
-                    }
+                    aliasItems.add(item to target)
+                    continue
                 }
 
-                BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { out ->
-                    if (item.packed) {
+                if (item.packed) {
+                    BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { out ->
                         fs.unpackTo(item) { chunk, off, len ->
                             if (stopFlag.get()) throw InterruptedException("Cancelled")
                             out.write(chunk, off, len)
                             doneBytes += len.toLong()
                             emitProgress(item.path)
                         }
-                    } else {
-                        val pieces = fs.pieces(item).sortedBy { it.third }
-                        var written = 0L
-                        for ((partPos, length, fileOff) in pieces) {
-                            if (stopFlag.get()) throw InterruptedException("Cancelled")
-                            while (written < fileOff) {
-                                val gap = minOf(buf.size.toLong(), fileOff - written).toInt()
-                                buf.fill(0, 0, gap)
-                                out.write(buf, 0, gap)
-                                written += gap
-                                doneBytes += gap
+                    }
+                    extractedCount++
+                    emitProgress(item.path)
+                } else {
+                    val expectedSize = item.size.coerceAtLeast(0L)
+                    if (expectedSize == 0L) {
+                        FileOutputStream(target).close()
+                        extractedCount++
+                        continue
+                    }
+                    var maxWrittenEnd = 0L
+                    val pieces = fs.pieces(item)
+                    for ((partPos, length, fileOff) in pieces) {
+                        var p = partPos
+                        var rem = length
+                        var fOff = fileOff
+                        while (rem > 0L) {
+                            val sector = p / DmgImage.SECTOR
+                            val idx = findChunkIndex(partChunks, sector)
+                            if (idx < 0) {
+                                doneBytes += rem
+                                break
                             }
-                            var rem = length
-                            var srcPos = partPos
-                            while (rem > 0L) {
-                                if (stopFlag.get()) throw InterruptedException("Cancelled")
-                                val step = minOf(buf.size.toLong(), rem).toInt()
-                                dmg.read(part, srcPos, buf, 0, step)
-                                out.write(buf, 0, step)
-                                srcPos += step
-                                rem -= step
-                                written += step
-                                doneBytes += step
-                                emitProgress(item.path)
+                            val c = partChunks[idx]
+                            val chunkStartByte = c.sector * DmgImage.SECTOR
+                            val chunkEndByte = (c.sector + c.sectors) * DmgImage.SECTOR
+                            val inChunk = p - chunkStartByte
+                            val take = minOf(rem, chunkEndByte - p)
+                            if (DmgImage.isStored(c.type)) {
+                                chunkWrites.getOrPut(idx) { ArrayList() }.add(
+                                    ChunkWrite(target, fOff, inChunk, take, item.path),
+                                )
+                                if (fOff + take > maxWrittenEnd) maxWrittenEnd = fOff + take
+                            } else {
+                                doneBytes += take
                             }
-                        }
-                        while (written < item.size) {
-                            val gap = minOf(buf.size.toLong(), item.size - written).toInt()
-                            buf.fill(0, 0, gap)
-                            out.write(buf, 0, gap)
-                            written += gap
-                            doneBytes += gap
+                            p += take
+                            fOff += take
+                            rem -= take
                         }
                     }
+                    // Only record for final setLength if the file has trailing zero/sparse bytes
+                    if (maxWrittenEnd < expectedSize) {
+                        sizedTargets.add(target to expectedSize)
+                    }
+                    extractedCount++
                 }
-                extractedCount++
-                emitProgress(item.path)
+            }
+
+            // Pass 2: Multi-core chunk decode + cached-FD write + batched 32 MiB tail truncation
+            val storedIndices = if (config.keepArchive) {
+                partChunks.indices
+                    .filter { DmgImage.isStored(partChunks[it].type) && chunkWrites.containsKey(it) }
+                    .sortedBy { partChunks[it].offset }
+            } else {
+                partChunks.indices
+                    .filter { DmgImage.isStored(partChunks[it].type) }
+                    .sortedByDescending { partChunks[it].offset + partChunks[it].length }
+            }
+
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+            val batchSize = threads * 2
+            val pool = Executors.newFixedThreadPool(threads)
+            val workerReaders = ThreadLocal<Pair<FileSource, ChunkReader>>()
+            val openedSources = java.util.Collections.synchronizedList(ArrayList<FileSource>())
+
+            fun getWorkerReader(): ChunkReader {
+                workerReaders.get()?.let { return it.second }
+                val src = FileSource(file)
+                openedSources.add(src)
+                val reader = ChunkReader(src, partChunks)
+                workerReaders.set(src to reader)
+                return reader
+            }
+
+            val truncRaf = if (config.keepArchive) null else RandomAccessFile(file, "rw")
+            try {
+                OutputRafCache().use { outCache ->
+                    var watermark = archiveLen
+                    var lastTruncatedWatermark = archiveLen
+
+                    var pos = 0
+                    while (pos < storedIndices.size) {
+                        if (stopFlag.get()) {
+                            return@runDmg ExtractSummary(
+                                paused = true,
+                                kept = config.keepArchive,
+                                itemCount = extractedCount,
+                                totalSize = totalBytes,
+                                output = outDir.absolutePath,
+                                archive = file.absolutePath,
+                            )
+                        }
+
+                        val end = minOf(pos + batchSize, storedIndices.size)
+                        val batch = storedIndices.subList(pos, end)
+
+                        // Decode all chunks in this batch in parallel across CPU cores
+                        val futures = batch.map { idx ->
+                            val writes = chunkWrites[idx]
+                            if (writes.isNullOrEmpty()) {
+                                null
+                            } else {
+                                val c = partChunks[idx]
+                                pool.submit(Callable<ByteArray> {
+                                    if (stopFlag.get()) return@Callable ByteArray(0)
+                                    val reader = getWorkerReader()
+                                    val chunkLen = (c.sectors * DmgImage.SECTOR).toInt()
+                                    val outBuf = ByteArray(chunkLen)
+                                    reader.read(c.sector * DmgImage.SECTOR, outBuf, 0, chunkLen)
+                                    outBuf
+                                })
+                            }
+                        }
+
+                        // Write decoded chunks using cached FDs and batch tail truncation every 32 MiB
+                        for (i in batch.indices) {
+                            val idx = batch[i]
+                            val c = partChunks[idx]
+                            val writes = chunkWrites[idx]
+                            val fut = futures[i]
+                            if (fut != null && writes != null) {
+                                val decoded = fut.get()
+                                if (stopFlag.get()) {
+                                    return@runDmg ExtractSummary(
+                                        paused = true,
+                                        kept = config.keepArchive,
+                                        itemCount = extractedCount,
+                                        totalSize = totalBytes,
+                                        output = outDir.absolutePath,
+                                        archive = file.absolutePath,
+                                    )
+                                }
+                                for (w in writes) {
+                                    val outRaf = outCache.get(w.target)
+                                    outRaf.seek(w.fileOff)
+                                    outRaf.write(decoded, w.inChunkOff.toInt(), w.length.toInt())
+                                    doneBytes += w.length
+                                    emitProgress(w.displayPath)
+                                }
+                            }
+                            if (!config.keepArchive && c.offset < watermark) {
+                                watermark = c.offset
+                                if (lastTruncatedWatermark - watermark >= TRUNCATE_STEP_BYTES) {
+                                    lastTruncatedWatermark = watermark
+                                    runCatching { truncRaf?.setLength(watermark) }
+                                    committedBytes = (archiveLen - watermark).coerceAtLeast(0L)
+                                    emitProgress(writes?.lastOrNull()?.displayPath)
+                                }
+                            }
+                        }
+
+                        pos = end
+                    }
+
+                    // Finalize any trailing-zero files
+                    for ((target, expectedSize) in sizedTargets) {
+                        val outRaf = outCache.get(target)
+                        if (outRaf.length() < expectedSize) {
+                            outRaf.setLength(expectedSize)
+                        }
+                    }
+
+                    // Final tail truncation
+                    if (!config.keepArchive && watermark < lastTruncatedWatermark) {
+                        runCatching { truncRaf?.setLength(watermark) }
+                        committedBytes = (archiveLen - watermark).coerceAtLeast(0L)
+                    }
+                }
+            } finally {
+                pool.shutdownNow()
+                for (src in openedSources) {
+                    runCatching { src.close() }
+                }
+                runCatching { truncRaf?.close() }
+            }
+
+            // Pass 3: Copy any hard-link aliases after their targets are fully written
+            for ((item, target) in aliasItems) {
+                val orig = item.aliasOf?.let { safeTarget(outDir, it) }
+                if (orig != null && orig.isFile) {
+                    orig.copyTo(target, overwrite = true)
+                    doneBytes += item.size.coerceAtLeast(0L)
+                    extractedCount++
+                    emitProgress(item.path)
+                }
             }
         }
 
         if (!config.keepArchive) {
-            onEvent(NativeEvent(type = "phase", phase = "finishing", message = "Cleaning up source DMG…"))
+            onEvent(NativeEvent(type = "phase", phase = "finishing", message = "Cleaning up emptied DMG…"))
             runCatching { file.delete() }
+            committedBytes = archiveLen
         }
 
         onEvent(
@@ -397,7 +595,7 @@ object DmgArchiveEngine {
                 type = "progress",
                 done = totalBytes,
                 total = totalBytes,
-                committed = if (config.keepArchive) 0L else archiveLen,
+                committed = committedBytes,
                 archiveSize = archiveLen,
             ),
         )
@@ -410,5 +608,18 @@ object DmgArchiveEngine {
             output = outDir.absolutePath,
             archive = file.absolutePath,
         )
+    }
+
+    private fun findChunkIndex(chunks: List<DmgImage.Chunk>, sector: Long): Int {
+        var lo = 0
+        var hi = chunks.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val c = chunks[mid]
+            if (sector < c.sector) hi = mid - 1
+            else if (sector >= c.sector + c.sectors) lo = mid + 1
+            else return mid
+        }
+        return -1
     }
 }
