@@ -34,6 +34,8 @@ import com.cronosmanager.app.data.PinnedLocation
 import com.cronosmanager.app.data.PinnedStorage
 import com.cronosmanager.app.data.RestoreConfig
 import com.cronosmanager.app.data.SafStorage
+import com.cronosmanager.app.data.SalvageConfig
+import com.cronosmanager.app.data.SalvageResult
 import com.cronosmanager.app.data.SettingsStore
 import com.cronosmanager.app.data.SetupOptions
 import com.cronosmanager.app.data.StorageRoot
@@ -704,7 +706,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val res = withContext(Dispatchers.IO) {
-                    repo.salvage(
+                    repository.salvage(
                         SalvageConfig(
                             archive = path,
                             output = defaultOutputForArchive(path),
