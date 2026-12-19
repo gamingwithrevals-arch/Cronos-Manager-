@@ -112,6 +112,17 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PhonelinkLock
+import androidx.compose.material.icons.rounded.WbSunny
 
 @Composable
 fun OnboardingScreen(
@@ -355,15 +366,15 @@ fun OnboardingScreen(
 
 @Composable
 private fun WelcomeStep() {
-    val infinite = rememberInfiniteTransition(label = "heroPulse")
-    val floatY by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
+    val pulse = rememberInfiniteTransition(label = "welcomePulse")
+    val glowScale by pulse.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.07f,
         animationSpec = infiniteRepeatable(
             animation = tween(2200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "heroFloat",
+        label = "glowScale",
     )
 
     Column(
@@ -371,196 +382,346 @@ private fun WelcomeStep() {
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Spacer(Modifier.height(12.dp))
-        Box(
-            modifier = Modifier
-                .size(86.dp)
-                .graphicsLayer {
-                    if (MotionPrefs.enabled) translationY = floatY
-                }
-                .clip(RoundedCornerShape(26.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(CronosCyan.copy(alpha = 0.28f), CronosBlue.copy(alpha = 0.26f)),
+        Spacer(Modifier.height(24.dp))
+
+        // Animated glowing app emblem
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(132.dp)
+                    .graphicsLayer {
+                        scaleX = glowScale
+                        scaleY = glowScale
+                    }
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(CronosCyan.copy(alpha = 0.28f), Color.Transparent),
+                        ),
                     ),
-                )
-                .border(1.2.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(26.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.FolderOpen,
-                contentDescription = null,
-                tint = CronosCyan,
-                modifier = Modifier.size(42.dp),
             )
+            Box(
+                modifier = Modifier
+                    .size(92.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(CronosBlue.copy(alpha = 0.34f), CronosCyan.copy(alpha = 0.22f)),
+                        ),
+                    )
+                    .border(1.3.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(28.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FolderOpen,
+                    contentDescription = null,
+                    tint = CronosCyan,
+                    modifier = Modifier.size(46.dp),
+                )
+            }
         }
-        Spacer(Modifier.height(16.dp))
+
+        Spacer(Modifier.height(24.dp))
+
+        Text(
+            text = "Welcome to",
+            style = MaterialTheme.typography.titleMedium,
+            color = CronosCyan,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(4.dp))
         Text(
             text = "Cronos Manager",
-            style = MaterialTheme.typography.headlineMedium,
+            style = MaterialTheme.typography.headlineLarge,
             color = TextPrimary,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
-            text = "Your super smooth and fast file manager, space-saving zip extractor, and instant Wi-Fi file sharing — all in one.",
+            text = "A super smooth, smart, and safe way to manage files, unpack huge zips, and share over Wi-Fi — all in one app.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 10.dp),
+            lineHeight = 22.sp,
+            modifier = Modifier.padding(horizontal = 18.dp),
         )
-        Spacer(Modifier.height(22.dp))
 
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.Archive,
-            accent = CronosCyan,
-            title = "Space-Saving Zip Extractor",
-            subtitle = "Unpack huge ZIP, 7Z, RAR, TAR & PKG files even when storage is low — archives shrink as they unpack.",
-            modifier = Modifier.staggeredEntrance(0),
-        )
-        Spacer(Modifier.height(10.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.Bolt,
-            accent = CronosBlue,
-            title = "Super Smooth & Fast Browser",
-            subtitle = "Open two folders side by side, swipe to copy or delete fast, edit APKs, and browse Android/data with Shizuku.",
-            modifier = Modifier.staggeredEntrance(1),
-        )
-        Spacer(Modifier.height(10.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.Wifi,
-            accent = Success,
-            title = "Instant File Transfer (FTP)",
-            subtitle = "Send big files between your phone, tablet, or PC over Wi-Fi at full speed — no cables, no internet data used.",
-            modifier = Modifier.staggeredEntrance(2),
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(24.dp))
+
+        // Clean, uncluttered highlight pills
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WelcomeMiniPill(Icons.Rounded.Bolt, "Super Fast", CronosCyan)
+            WelcomeMiniPill(Icons.Rounded.AutoAwesome, "Saves Space", Color(0xFFA78BFA))
+            WelcomeMiniPill(Icons.Rounded.Shield, "Safe & Clean", Success)
+        }
+
+        Spacer(Modifier.height(28.dp))
     }
 }
 
+@Composable
+private fun WelcomeMiniPill(icon: ImageVector, label: String, accent: Color) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(accent.copy(alpha = 0.14f))
+            .border(0.9.dp, accent.copy(alpha = 0.36f), RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+private enum class PerkCategory(val label: String) {
+    MagicSpace("Magic Space"),
+    FilesShare("Files & Share"),
+    CleanApps("Clean & Apps"),
+    ViewStyle("View & Style"),
+}
+
 private data class OnboardingPerk(
+    val category: PerkCategory,
     val icon: ImageVector,
     val accent: Color,
     val title: String,
     val summary: String,
-    val tip: String,
+    val howItWorks: String,
 )
 
 private val onboardingPerks: List<OnboardingPerk>
     get() = listOf(
+        // 1. Magic Space — Cronos's biggest superpowers!
         OnboardingPerk(
-            icon = Icons.Rounded.SwapHoriz,
-            accent = CronosCyan,
-            title = "Super Smooth File Manager",
-            summary = "Browse your phone, USB drives, or two folders side by side.",
-            tip = "Swipe left on any file to copy, move, rename, or delete in one tap — and pull down anytime to refresh.",
-        ),
-        OnboardingPerk(
+            category = PerkCategory.MagicSpace,
             icon = Icons.Rounded.Archive,
-            accent = CronosBlue,
-            title = "Space-Saving Zip Extractor",
-            summary = "Unpack huge ZIP, 7Z, RAR, TAR & PKG files even when storage is low.",
-            tip = "Archives can shrink as they unpack, so you don't need double the space for big games or movies.",
+            accent = CronosCyan,
+            title = "Shrink-as-You-Unzip",
+            summary = "Unpack huge ZIP, 7Z, RAR, TAR & PKG files even when storage is almost full.",
+            howItWorks = "Normal apps need double the space. Cronos shrinks the archive piece by piece while unpacking, so big games and movies fit easily!",
         ),
         OnboardingPerk(
-            icon = Icons.Rounded.Layers,
+            category = PerkCategory.MagicSpace,
+            icon = Icons.Rounded.DriveFileMove,
             accent = Color(0xFFA78BFA),
-            title = "Floating Quick-Unzip Popup",
-            summary = "Open zips from Chrome, 1DM, or chat apps right on top.",
-            tip = "Unzip without even leaving your download app — or tap Fullscreen anytime to jump into Cronos.",
+            title = "Low-Space Folder Move",
+            summary = "Move giant folders between Phone, SD Card, USB, and App folders safely.",
+            howItWorks = "Instead of copying the whole folder first, Cronos moves one file at a time and deletes the old one right away — saving tons of space!",
         ),
         OnboardingPerk(
+            category = PerkCategory.MagicSpace,
             icon = Icons.Rounded.Shield,
             accent = Success,
-            title = "Smart Space Plan & 1 GB Safety Shield",
-            summary = "Checks free space before every big move or unpack.",
-            tip = "Always keeps 1 GB free automatically so your phone never slows down or runs out of room mid-transfer.",
+            title = "Space Plan & 1 GB Safety Shield",
+            summary = "Checks if everything fits BEFORE a big move or unpack starts.",
+            howItWorks = "Shows a clear green/red Space Plan bar and always keeps 1 GB free so your phone never freezes or runs out of storage.",
         ),
         OnboardingPerk(
+            category = PerkCategory.MagicSpace,
+            icon = Icons.Rounded.PauseCircle,
+            accent = Warning,
+            title = "Pause, Resume & Batch Unpack",
+            summary = "Unpack multiple archives in a row, or pause and continue anytime.",
+            howItWorks = "Got a huge file? Pause it whenever you want and pick up right where you left off without losing progress.",
+        ),
+
+        // 2. Files & Share
+        OnboardingPerk(
+            category = PerkCategory.FilesShare,
+            icon = Icons.Rounded.SwapHoriz,
+            accent = CronosCyan,
+            title = "Super Smooth Dual-Pane Browser",
+            summary = "Open two folders side by side and move files between them in one tap.",
+            howItWorks = "Swipe left on any file to copy, move, rename, or delete fast — and pull down anytime to refresh the list.",
+        ),
+        OnboardingPerk(
+            category = PerkCategory.FilesShare,
+            icon = Icons.Rounded.Layers,
+            accent = Color(0xFF60A5FA),
+            title = "Floating Quick-Unzip Popup",
+            summary = "Tap a zip in Chrome, 1DM, or WhatsApp and unzip right on top.",
+            howItWorks = "No need to leave your download app! It opens as a clean floating popup — tap Fullscreen anytime to jump into Cronos.",
+        ),
+        OnboardingPerk(
+            category = PerkCategory.FilesShare,
             icon = Icons.Rounded.Wifi,
             accent = Color(0xFF2DD4BF),
-            title = "Instant File Transfer (Based on FTP)",
-            summary = "Send files over Wi-Fi between phone, tablet, or PC.",
-            tip = "Scan a QR code or type a short link — full Wi-Fi speed, zero cables, and zero mobile data used.",
+            title = "Instant Wi-Fi Transfer (Based on FTP)",
+            summary = "Send big files between phone, tablet, or PC with zero cables.",
+            howItWorks = "Scan a QR code or type a short link on the same Wi-Fi. Runs at full local speed and uses zero mobile data.",
         ),
         OnboardingPerk(
+            category = PerkCategory.FilesShare,
+            icon = Icons.Rounded.PhonelinkLock,
+            accent = Warning,
+            title = "Open Protected Folders",
+            summary = "Browse Android/data and app folders using Shizuku or Root.",
+            howItWorks = "Great for managing game saves, mods, and emulator folders right from your phone.",
+        ),
+
+        // 3. Clean & Apps
+        OnboardingPerk(
+            category = PerkCategory.CleanApps,
             icon = Icons.Rounded.CleaningServices,
             accent = Success,
-            title = "Storage Map & One-Tap Cache Cleaner",
-            summary = "See what's filling up your phone in a colorful visual map.",
-            tip = "Find giant or duplicate files fast and clear leftover app caches safely with one tap.",
+            title = "Storage Map & Cache Cleaner",
+            summary = "See what's eating your space in a colorful map and clear junk caches.",
+            howItWorks = "Spot huge or duplicate files in seconds and clean leftover app caches safely with one tap.",
         ),
         OnboardingPerk(
+            category = PerkCategory.CleanApps,
             icon = Icons.Rounded.Android,
             accent = Color(0xFF4ADE80),
-            title = "App Backup & APK Tools",
-            summary = "Back up your installed apps or install XAPK & APKS bundles.",
-            tip = "You can even inspect or edit APK files right inside Cronos without needing a PC.",
+            title = "App Backup & XAPK Installer",
+            summary = "Back up your installed apps in one tap or install XAPK/APKS bundles.",
+            howItWorks = "You can even inspect and edit APK files right inside Cronos without needing a computer.",
         ),
         OnboardingPerk(
+            category = PerkCategory.CleanApps,
+            icon = Icons.Rounded.CompareArrows,
+            accent = CronosCyan,
+            title = "Compare Two Files Side by Side",
+            summary = "Spot every difference between two text files, configs, or APKs.",
+            howItWorks = "Super helpful when checking what changed in a note, script, or game config file.",
+        ),
+
+        // 4. View & Style
+        OnboardingPerk(
+            category = PerkCategory.ViewStyle,
             icon = Icons.Rounded.PlayCircle,
             accent = Color(0xFF60A5FA),
-            title = "Built-in Video, Music, PDF & Text Viewer",
-            summary = "Watch videos, play music, read PDFs, and edit notes or configs.",
-            tip = "Everything opens right inside Cronos — super handy for tweaking game settings or reading docs.",
+            title = "Built-in Video, Music, PDF & Text",
+            summary = "Watch videos, play music, read PDFs, and edit text or config files.",
+            howItWorks = "Everything opens smoothly right inside Cronos — no extra apps needed.",
         ),
         OnboardingPerk(
-            icon = Icons.Rounded.CompareArrows,
-            accent = Warning,
-            title = "Compare Files & Protected Folders",
-            summary = "Spot changes between two files side by side.",
-            tip = "Connect Shizuku or Root to browse protected Android/data folders smoothly.",
-        ),
-        OnboardingPerk(
+            category = PerkCategory.ViewStyle,
             icon = Icons.Rounded.Palette,
             accent = Color(0xFFFF4D8D),
-            title = "Custom Color Wheel & Awake Mode",
-            summary = "Dark Glass, Pure Black, White Mode, or any color you pick.",
-            tip = "Your screen automatically stays awake during big copies, moves, and unzips so nothing gets cut off.",
+            title = "Light Mode, Pure Black & Color Wheel",
+            summary = "Pick Dark Glass, Pure Black, White Mode, or any color on the wheel.",
+            howItWorks = "Make Cronos match your vibe — even Light Mode adapts cleanly to your custom color!",
+        ),
+        OnboardingPerk(
+            category = PerkCategory.ViewStyle,
+            icon = Icons.Rounded.WbSunny,
+            accent = Warning,
+            title = "Smart Keep-Screen-Awake",
+            summary = "Your screen stays awake automatically during big copies, moves & unzips.",
+            howItWorks = "No more failed transfers because your phone went to sleep halfway through!",
         ),
     )
 
 @Composable
 private fun HowItWorksStep() {
-    val perks = onboardingPerks
-    var expandedIndex by remember { mutableIntStateOf(0) }
+    var selectedCategory by remember { mutableStateOf(PerkCategory.MagicSpace) }
+    var expandedTitle by remember { mutableStateOf<String?>(null) }
     val haptic = LocalHapticFeedback.current
+    val visiblePerks = remember(selectedCategory) {
+        onboardingPerks.filter { it.category == selectedCategory }
+    }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
-            text = "Everything you can do",
+            text = "What makes Cronos special",
             style = MaterialTheme.typography.headlineSmall,
             color = TextPrimary,
             fontWeight = FontWeight.Bold,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
-            text = "Tap any perk below to see how it helps you.",
+            text = "Pick a category and tap any card to see how it works.",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
-        perks.forEachIndexed { index, perk ->
-            if (index > 0) Spacer(Modifier.height(9.dp))
-            InteractivePerkCard(
-                perk = perk,
-                expanded = expandedIndex == index,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    expandedIndex = if (expandedIndex == index) -1 else index
-                },
-                modifier = Modifier.staggeredEntrance(index.coerceAtMost(6)),
-            )
+        // Interactive category filter pills
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            items(PerkCategory.entries, key = { it.name }) { cat ->
+                val active = cat == selectedCategory
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) CronosCyan.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.06f))
+                        .border(
+                            width = if (active) 1.2.dp else 0.8.dp,
+                            color = if (active) CronosCyan else GlassWhite.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .bounceClick(pressedScale = 0.94f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedCategory = cat
+                            expandedTitle = null
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = cat.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (active) TextPrimary else TextSecondary,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(14.dp))
+
+        Spacer(Modifier.height(12.dp))
+
+        // Animated category transition — only 3–4 clean cards on screen at once!
+        AnimatedContent(
+            targetState = selectedCategory,
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                val dir = if (forward) 1 else -1
+                (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { dir * it / 5 }) togetherWith
+                    (fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -dir * it / 5 })
+            },
+            label = "perkCategorySwitch",
+            modifier = Modifier.weight(1f),
+        ) { cat ->
+            val perks = onboardingPerks.filter { it.category == cat }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                perks.forEachIndexed { index, perk ->
+                    if (index > 0) Spacer(Modifier.height(9.dp))
+                    val isExpanded = expandedTitle == perk.title || (expandedTitle == null && index == 0)
+                    InteractivePerkCard(
+                        perk = perk,
+                        expanded = isExpanded,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            expandedTitle = if (isExpanded) "" else perk.title
+                        },
+                        modifier = Modifier.staggeredEntrance(index),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
     }
 }
 
@@ -640,10 +801,10 @@ private fun InteractivePerkCard(
                     .padding(horizontal = 11.dp, vertical = 8.dp),
             ) {
                 Text(
-                    text = "Tip: ${perk.tip}",
+                    text = perk.howItWorks,
                     style = MaterialTheme.typography.labelSmall,
                     color = TextPrimary,
-                    lineHeight = 16.sp,
+                    lineHeight = 17.sp,
                 )
             }
         }
