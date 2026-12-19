@@ -37,7 +37,7 @@ fn ensure_state_dir() {
 static STOP: AtomicBool = AtomicBool::new(false);
 
 const MAX_LIST_ENTRIES: usize = 5000;
-const DEFAULT_KEEP_FREE: u64 = 2 * 1024 * 1024 * 1024;
+const DEFAULT_KEEP_FREE: u64 = 1 * 1024 * 1024 * 1024;
 const THROTTLE_MS: u64 = 100;
 
 #[derive(Deserialize)]
