@@ -695,4 +695,27 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
     companion object {
         fun passwordRequest(wrong: Boolean) = PasswordRequest(wrong)
     }
+
+    fun salvageZip(
+        path: String,
+        onDone: (SalvageResult) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            try {
+                val res = withContext(Dispatchers.IO) {
+                    repo.salvage(
+                        SalvageConfig(
+                            archive = path,
+                            output = defaultOutputForArchive(path),
+                            keepFree = settings.keepFreeBytes,
+                        ),
+                    )
+                }
+                onDone(res)
+            } catch (error: Exception) {
+                onError(error.message ?: "Could not salvage this ZIP archive.")
+            }
+        }
+    }
 }
