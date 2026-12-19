@@ -2,6 +2,7 @@ package com.cronosmanager.app.data.dmg
 
 import org.tukaani.xz.BasicArrayCache
 import org.tukaani.xz.MemoryLimitException
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.tukaani.xz.SingleXZInputStream
 import java.io.ByteArrayInputStream
 import java.io.Closeable
@@ -92,6 +93,12 @@ class ChunkReader(private val source: ImageSource, chunks: List<DmgImage.Chunk>)
             cachedData = out
             return out
         }
+        if (c.type == DmgImage.CHUNK_BZIP2) {
+            unpackBzip2(comp, out)
+            cachedChunk = c
+            cachedData = out
+            return out
+        }
         if (c.type == DmgImage.CHUNK_LZFSE) {
             val n = try {
                 Lzfse.decode(comp, 0, comp.size, out)
@@ -130,6 +137,22 @@ class ChunkReader(private val source: ImageSource, chunks: List<DmgImage.Chunk>)
      * An LZMA chunk is an .xz stream (hdiutil's format ULMO; 7-Zip's reader of these images takes it as that too). It is
      * read to its end, where its own checksums are compared.
      */
+private fun unpackBzip2(comp: ByteArray, out: ByteArray) {
+        var n = 0
+        try {
+            BZip2CompressorInputStream(ByteArrayInputStream(comp)).use { bz ->
+                while (n < out.size) {
+                    val k = bz.read(out, n, out.size - n)
+                    if (k < 0) break
+                    n += k
+                }
+            }
+        } catch (e: IOException) {
+            throw DmgFormatException("a bzip2 chunk is damaged: ${e.message ?: e.javaClass.simpleName}")
+        }
+        if (n != out.size) throw DmgFormatException("a bzip2 chunk unpacked to $n bytes instead of ${out.size}: the image is damaged")
+    }
+
     private fun unpackXz(comp: ByteArray, out: ByteArray) {
         val src = ByteArrayInputStream(comp)
         var n = 0
@@ -195,7 +218,7 @@ class ChunkReader(private val source: ImageSource, chunks: List<DmgImage.Chunk>)
                     inAnyWay { w -> readSteadily(w, at, buf, to, n) }
                 }
                 DmgImage.CHUNK_ZERO, DmgImage.CHUNK_IGNORE -> java.util.Arrays.fill(buf, o, o + n, 0)
-                DmgImage.CHUNK_ZLIB, DmgImage.CHUNK_LZFSE, DmgImage.CHUNK_LZMA -> System.arraycopy(chunkBytes(c), inChunk.toInt(), buf, o, n)
+                DmgImage.CHUNK_ZLIB, DmgImage.CHUNK_BZIP2, DmgImage.CHUNK_LZFSE, DmgImage.CHUNK_LZMA -> System.arraycopy(chunkBytes(c), inChunk.toInt(), buf, o, n)
                 else -> throw DmgImage.unsupportedPacking(c.type)
             }
             p += n; o += n; left -= n
@@ -398,15 +421,16 @@ class DmgImage(val file: File, private val source: ImageSource = FileSource(file
         const val CHUNK_RAW = 1
         const val CHUNK_IGNORE = 2
         const val CHUNK_ZLIB = 0x80000005.toInt()
+        const val CHUNK_BZIP2 = 0x80000006.toInt()
         const val CHUNK_LZFSE = 0x80000007.toInt()
         const val CHUNK_LZMA = 0x80000008.toInt()
 
         /** Chunk types whose bytes are in the image file (the others are zeros and take no room there). */
-        fun isStored(type: Int): Boolean = type == CHUNK_RAW || type == CHUNK_ZLIB || type == CHUNK_LZFSE || type == CHUNK_LZMA
+        fun isStored(type: Int): Boolean = type == CHUNK_RAW || type == CHUNK_ZLIB || type == CHUNK_BZIP2 || type == CHUNK_LZFSE || type == CHUNK_LZMA
         /** Every chunk type this reader knows what to do with. */
         fun isSupported(type: Int): Boolean = isStored(type) || type == CHUNK_ZERO || type == CHUNK_IGNORE
         fun unsupportedPacking(type: Int) = DmgFormatException("the image is packed with ${chunkTypeName(type)}: not supported yet " +
-            "(zlib, LZFSE, LZMA and unpacked images are)")
+            "(zlib, bzip2, LZFSE, LZMA and unpacked images are)")
         const val CHUNK_COMMENT = 0x7FFFFFFE
         const val CHUNK_END = 0xFFFFFFFF.toInt()
 
@@ -416,7 +440,7 @@ class DmgImage(val file: File, private val source: ImageSource = FileSource(file
             CHUNK_IGNORE -> "ignore"
             0x80000004.toInt() -> "ADC"
             CHUNK_ZLIB -> "zlib"
-            0x80000006.toInt() -> "bzip2"
+            CHUNK_BZIP2 -> "bzip2"
             CHUNK_LZFSE -> "LZFSE"
             CHUNK_LZMA -> "LZMA"
             else -> "chunk type 0x" + Integer.toHexString(type)
