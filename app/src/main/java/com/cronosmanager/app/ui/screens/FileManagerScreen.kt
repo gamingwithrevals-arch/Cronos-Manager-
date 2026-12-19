@@ -1572,23 +1572,59 @@ fun FileManagerScreen(
 
 
     val header: @Composable ColumnScope.() -> Unit = {
-        TopBar(
-            title = activePane.category?.label ?: "Files",
-            itemCount = if (granted) activeData.entries.size else null,
-            split = split,
-            modifier = Modifier.cronosReveal(delayMillis = 0),
-        )
-        AnimatedVisibility(
-            visible = unifiedLocationChips.size > 1,
-            enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
-            exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
-        ) {
-            Column(modifier = Modifier.cronosReveal(delayMillis = 35)) {
-                Spacer(Modifier.height(6.dp))
-                FilesChipStrip(unifiedLocationChips)
+        if (landscape) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = activePane.category?.label ?: "Files",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                if (unifiedLocationChips.size > 1) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        FilesChipStrip(unifiedLocationChips)
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                val badge = if (split) "Dual pane" else if (granted) pluralItems(activeData.entries.size) else null
+                if (badge != null) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(CronosBlue.copy(alpha = 0.16f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
             }
+        } else {
+            TopBar(
+                title = activePane.category?.label ?: "Files",
+                itemCount = if (granted) activeData.entries.size else null,
+                split = split,
+                modifier = Modifier.cronosReveal(delayMillis = 0),
+            )
+            AnimatedVisibility(
+                visible = unifiedLocationChips.size > 1,
+                enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
+                exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+            ) {
+                Column(modifier = Modifier.cronosReveal(delayMillis = 35)) {
+                    Spacer(Modifier.height(6.dp))
+                    FilesChipStrip(unifiedLocationChips)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
         }
-        Spacer(Modifier.height(6.dp))
         AnimatedVisibility(
             visible = searchOpen,
             enter = expandVertically(tween(200)) + fadeIn(tween(160)),
@@ -1874,59 +1910,109 @@ fun FileManagerScreen(
             }
         }
 
-        AnimatedVisibility(
-            visible = granted && !searchOpen && activeTransfer == null,
-            enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
-        ) {
-            Column(modifier = Modifier.cronosReveal(delayMillis = 85)) {
-                Spacer(Modifier.height(6.dp))
-                BreadcrumbBar(
-                    path = activePane.path,
-                    root = root,
-                    categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
-                    fallbackTitle = pathTitle(context, activePane.path),
-                    canGoUp = upTarget != null,
-                    onUp = { up(activePane) },
-                    onNavigate = { target -> navigate(activePane, target) },
-                )
-            }
-        }
-
+        val showBreadcrumb = granted && !searchOpen && activeTransfer == null
         val showCommandDock = granted && activeTransfer == null && sel.clipboard == null && !sel.selecting
-        AnimatedVisibility(
-            visible = showCommandDock,
-            enter = cronosDockEnter(),
-            exit = cronosDockExit(),
-        ) {
-            Column {
-                Spacer(Modifier.height(6.dp))
-                BrowserCommandDock(
-                    split = split,
-                    searchOpen = searchOpen,
-                    canCreate = activePane.category == null,
-                    onToggleSearch = {
-                        if (searchOpen) {
-                            query = ""
-                            searchOpen = false
-                        } else {
-                            searchOpen = true
-                        }
-                    },
-                    onToggleSplit = {
-                        split = !split
-                        activeIndex = 0
-                    },
-                    onCreate = { showQuickCreateSheet = true },
-                    onSort = { showSortSheet = true },
-                    onMore = { showBrowserMenu = true },
-                )
+
+        if (landscape && showBreadcrumb && showCommandDock) {
+            Spacer(Modifier.height(5.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(modifier = Modifier.weight(0.38f)) {
+                    BreadcrumbBar(
+                        path = activePane.path,
+                        root = root,
+                        categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                        fallbackTitle = pathTitle(context, activePane.path),
+                        canGoUp = upTarget != null,
+                        onUp = { up(activePane) },
+                        onNavigate = { target -> navigate(activePane, target) },
+                    )
+                }
+                Box(modifier = Modifier.weight(0.62f)) {
+                    BrowserCommandDock(
+                        split = split,
+                        searchOpen = searchOpen,
+                        canCreate = activePane.category == null,
+                        onToggleSearch = {
+                            if (searchOpen) {
+                                query = ""
+                                searchOpen = false
+                            } else {
+                                searchOpen = true
+                            }
+                        },
+                        onToggleSplit = {
+                            split = !split
+                            activeIndex = 0
+                        },
+                        onCreate = { showQuickCreateSheet = true },
+                        onSort = { showSortSheet = true },
+                        onMore = { showBrowserMenu = true },
+                    )
+                }
+            }
+        } else {
+            AnimatedVisibility(
+                visible = showBreadcrumb,
+                enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+            ) {
+                Column(modifier = Modifier.cronosReveal(delayMillis = 85)) {
+                    Spacer(Modifier.height(6.dp))
+                    BreadcrumbBar(
+                        path = activePane.path,
+                        root = root,
+                        categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                        fallbackTitle = pathTitle(context, activePane.path),
+                        canGoUp = upTarget != null,
+                        onUp = { up(activePane) },
+                        onNavigate = { target -> navigate(activePane, target) },
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showCommandDock,
+                enter = cronosDockEnter(),
+                exit = cronosDockExit(),
+            ) {
+                Column {
+                    Spacer(Modifier.height(6.dp))
+                    BrowserCommandDock(
+                        split = split,
+                        searchOpen = searchOpen,
+                        canCreate = activePane.category == null,
+                        onToggleSearch = {
+                            if (searchOpen) {
+                                query = ""
+                                searchOpen = false
+                            } else {
+                                searchOpen = true
+                            }
+                        },
+                        onToggleSplit = {
+                            split = !split
+                            activeIndex = 0
+                        },
+                        onCreate = { showQuickCreateSheet = true },
+                        onSort = { showSortSheet = true },
+                        onMore = { showBrowserMenu = true },
+                    )
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
+    val rootPadMod = if (configuration.screenWidthDp >= 600) {
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 6.dp, end = 12.dp)
+    } else {
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)
+    }
+    Column(rootPadMod) {
         header()
         panes()
     }
@@ -3865,32 +3951,34 @@ private fun BrowserActionsDialog(
     CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
             Text("Browser actions", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
             Text("Display, selection & external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(GlassWhite.copy(alpha = 0.05f))
-                    .bounceClick(pressedScale = 0.97f) { onToggleHidden(!showHidden) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Visibility, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Show hidden files", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                    Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(GlassWhite.copy(alpha = 0.05f))
+                        .bounceClick(pressedScale = 0.97f) { onToggleHidden(!showHidden) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Visibility, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Show hidden files", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                    Switch(checked = showHidden, onCheckedChange = onToggleHidden)
                 }
-                Switch(checked = showHidden, onCheckedChange = onToggleHidden)
+
+                BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
+                BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
+                if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
             }
 
-            BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
-            BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
-            if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
-
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
     }
 }
