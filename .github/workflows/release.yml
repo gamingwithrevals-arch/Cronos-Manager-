@@ -118,21 +118,20 @@ jobs:
           rm -rf dist
           gh run download "$RUN_ID" --name cronoszip-release-apk --dir dist
 
-          APK=$(find dist -type f -name '*.apk' -print -quit)
-          if [ -z "$APK" ]; then
-            echo "::error::The build run did not contain an .apk file."
+          APK_COUNT=$(find dist -type f -name '*.apk' | wc -l)
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::The build run did not contain any .apk files."
             find dist -maxdepth 4 -type f -print
             exit 1
           fi
 
-          echo "Downloaded: $APK"
-          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          echo "Downloaded $APK_COUNT APK(s):"
+          find dist -type f -name '*.apk' -print
 
       - name: Prepare release assets
         id: assets
         env:
           TAG: ${{ inputs.tag }}
-          APK: ${{ steps.apk.outputs.apk }}
         run: |
           set -euo pipefail
 
@@ -142,10 +141,26 @@ jobs:
           fi
 
           SAFE_TAG=$(printf '%s' "$TAG" | sed 's/[^A-Za-z0-9._-]/-/g')
-          ASSET="CronosManager-${SAFE_TAG}.apk"
+          rm -rf release-assets
+          mkdir -p release-assets
 
-          cp "$APK" "$ASSET"
-          sha256sum "$ASSET" > "${ASSET}.sha256"
+          PRIMARY_ASSET=""
+          while IFS= read -r APK; do
+            BASE=$(basename "$APK")
+            if printf '%s' "$BASE" | grep -q 'arm64-v8a'; then
+              NAME="CronosManager-${SAFE_TAG}-arm64-v8a.apk"
+              PRIMARY_ASSET="$NAME"
+            elif printf '%s' "$BASE" | grep -q 'armeabi-v7a'; then
+              NAME="CronosManager-${SAFE_TAG}-armeabi-v7a.apk"
+            else
+              NAME="CronosManager-${SAFE_TAG}.apk"
+            fi
+            cp "$APK" "release-assets/$NAME"
+            (cd release-assets && sha256sum "$NAME" > "${NAME}.sha256")
+            if [ -z "$PRIMARY_ASSET" ]; then
+              PRIMARY_ASSET="$NAME"
+            fi
+          done < <(find dist -type f -name '*.apk' | sort)
 
           META=$(find dist -type f -name 'output-metadata.json' -print -quit)
           if [ -z "$META" ]; then
@@ -164,15 +179,15 @@ jobs:
           print(data["elements"][0].get("versionName", ""))
           PY
           )
-          printf '%s\n' "$VERSION_CODE" > version.txt
+          printf '%s\n' "$VERSION_CODE" > release-assets/version.txt
 
-          SIZE_BYTES=$(stat -c '%s' "$ASSET")
+          SIZE_BYTES=$(stat -c '%s' "release-assets/$PRIMARY_ASSET")
           SIZE_HUMAN=$(numfmt --to=iec-i --suffix=B "$SIZE_BYTES")
-          SHA256=$(sha256sum "$ASSET" | awk '{print $1}')
+          SHA256=$(sha256sum "release-assets/$PRIMARY_ASSET" | awk '{print $1}')
 
           {
             echo "safe_tag=$SAFE_TAG"
-            echo "asset=$ASSET"
+            echo "asset=$PRIMARY_ASSET"
             echo "version_code=$VERSION_CODE"
             echo "version_name=$VERSION_NAME"
             echo "size_bytes=$SIZE_BYTES"
@@ -180,7 +195,8 @@ jobs:
             echo "sha256=$SHA256"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Prepared $ASSET (versionName $VERSION_NAME, versionCode $VERSION_CODE, $SIZE_HUMAN, sha256 $SHA256)"
+          echo "Prepared release assets (primary $PRIMARY_ASSET, versionName $VERSION_NAME, versionCode $VERSION_CODE, $SIZE_HUMAN)"
+          ls -lh release-assets
 
       - name: Detect first release
         id: first
@@ -291,9 +307,7 @@ jobs:
 
           ARGS=(
             release create "$TAG"
-            "$ASSET"
-            "${ASSET}.sha256"
-            version.txt
+            release-assets/*
             --title "$TITLE"
             --target "$SHA"
           )
