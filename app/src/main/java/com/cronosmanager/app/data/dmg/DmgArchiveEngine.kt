@@ -27,6 +27,7 @@ object DmgArchiveEngine {
     private val stopFlag = AtomicBoolean(false)
     private const val TRUNCATE_STEP_BYTES = 16L * 1024L * 1024L
     private const val MAX_OPEN_OUTPUTS = 32
+    private const val MAX_BATCH_RAM_BYTES = 64L * 1024L * 1024L
 
     private data class ChunkWrite(
         val target: File,
@@ -510,7 +511,15 @@ object DmgArchiveEngine {
                             )
                         }
 
-                        val end = minOf(pos + batchSize, storedIndices.size)
+                        var end = pos
+                        var batchRam = 0L
+                        while (end < storedIndices.size && (end - pos) < batchSize) {
+                            val idx = storedIndices[end]
+                            val chunkBytes = if (chunkWrites[idx].isNullOrEmpty()) 0L else partChunks[idx].sectors * DmgImage.SECTOR
+                            if (end > pos && batchRam + chunkBytes > MAX_BATCH_RAM_BYTES) break
+                            batchRam += chunkBytes
+                            end++
+                        }
                         val batch = storedIndices.subList(pos, end)
 
                         // Decode all chunks in this batch in parallel across CPU cores

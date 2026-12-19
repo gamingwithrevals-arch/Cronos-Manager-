@@ -124,7 +124,22 @@ object XarPkgEngine {
             val tocComp = ByteArray(tocCompLen.toInt())
             raf.seek(headerSize.toLong())
             raf.readFully(tocComp)
-            val tocXml = InflaterInputStream(ByteArrayInputStream(tocComp)).use { it.readBytes() }
+            val tocXml = InflaterInputStream(ByteArrayInputStream(tocComp)).use { ins ->
+                val maxTocBytes = 32 * 1024 * 1024
+                val out = java.io.ByteArrayOutputStream()
+                val tmp = ByteArray(64 * 1024)
+                var total = 0
+                while (true) {
+                    val k = ins.read(tmp)
+                    if (k < 0) break
+                    total += k
+                    if (total > maxTocBytes) {
+                        throw EngineException("XAR_ERROR", "XAR table of contents exceeds 32 MiB safety limit.")
+                    }
+                    out.write(tmp, 0, k)
+                }
+                out.toByteArray()
+            }
             val entries = parseTocXml(tocXml)
             return ParsedXar(heapOffset = headerSize.toLong() + tocCompLen, entries = entries)
         }
@@ -477,6 +492,7 @@ object XarPkgEngine {
                     else -> targetRaw
                 }
                 target.parentFile?.mkdirs()
+                var entryWritten = 0L
                 BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { out ->
                     if (e.length > 0L) {
                         openEntryStream(raf, parsed.heapOffset, e).use { ins ->
@@ -485,11 +501,18 @@ object XarPkgEngine {
                                 val k = ins.read(buf)
                                 if (k < 0) break
                                 out.write(buf, 0, k)
+                                entryWritten += k
                                 doneBytes += k
                                 emitProgress(e.path)
                             }
                         }
                     }
+                }
+                if (e.size > 0L && entryWritten != e.size) {
+                    throw EngineException(
+                        "DAMAGED",
+                        "Incomplete entry '${e.path}' ($entryWritten of ${e.size} bytes) — source PKG was not truncated.",
+                    )
                 }
                 extractedCount++
                 if (!config.keepArchive && e.length > 0L) {
