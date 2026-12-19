@@ -254,3 +254,18 @@ data class PasswordRequest(
 )
 
 const val DEFAULT_KEEP_FREE = 1L * 1024L * 1024L * 1024L
+
+@Serializable
+data class SalvageConfig(
+    val archive: String,
+    val output: String? = null,
+    val keepFree: Long = 1024L * 1024L * 1024L,
+)
+
+@Serializable
+data class SalvageResult(
+    val output: String = "",
+    val files: Long = 0L,
+    val bytes: Long = 0L,
+    val lost: Int = 0,
+)

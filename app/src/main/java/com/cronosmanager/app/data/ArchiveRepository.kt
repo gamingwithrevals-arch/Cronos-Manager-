@@ -42,6 +42,9 @@ class ArchiveRepository {
     fun restore(config: RestoreConfig): RestoreResult =
         decode(native { NativeBridge.nativeRestore(json.encodeToString(config)) })
 
+    fun salvage(config: SalvageConfig): SalvageResult =
+        decode(native { NativeBridge.nativeSalvage(json.encodeToString(config)) })
+
     fun cancel() {
         if (NativeBridge.loaded) NativeBridge.nativeCancel()
     }
