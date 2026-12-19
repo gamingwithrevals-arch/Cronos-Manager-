@@ -102,6 +102,16 @@ import kotlin.math.absoluteValue
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.Check
+import com.cronosmanager.app.data.ThemeMode
+import com.cronosmanager.app.ui.theme.IsLightTheme
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Palette
 
 @Composable
 fun OnboardingScreen(
@@ -255,7 +265,17 @@ fun OnboardingScreen(
                         usageGranted = usageGranted,
                         shizukuGranted = shizukuGranted,
                         amoled = AppPrefs.amoled,
-                        onToggleAmoled = { AppPrefs.setAmoled(context, it) },
+                        lightMode = AppPrefs.lightMode,
+                        themeMode = AppPrefs.themeMode,
+                        customColor = AppPrefs.customThemeColor,
+                        onSelectDarkGlass = {
+                            AppPrefs.setLightMode(context, false)
+                            AppPrefs.setAmoled(context, false)
+                        },
+                        onSelectAmoled = { AppPrefs.setAmoled(context, true) },
+                        onSelectLight = { AppPrefs.setLightMode(context, true) },
+                        onSelectThemeMode = { AppPrefs.setTheme(context, it) },
+                        onSelectCustomColor = { AppPrefs.setCustomThemeColor(context, it) },
                     )
                 }
             }
@@ -318,7 +338,7 @@ fun OnboardingScreen(
                     0 -> "Get started"
                     1 -> "Set up permissions"
                     2 -> if (storageGranted) "Continue" else "Continue anyway"
-                    else -> "Launch Cronos Manager"
+                    else -> "Launch Cronos"
                 },
                 modifier = Modifier.weight(if (pagerState.currentPage > 0) 0.62f else 1f),
             ) {
@@ -385,7 +405,7 @@ private fun WelcomeStep() {
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Fast Rust-powered archive engine, dual-pane file manager, and local LAN transfer — all in one.",
+            text = "Your super smooth and fast file manager, space-saving zip extractor, and instant Wi-Fi file sharing — all in one.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
@@ -396,32 +416,118 @@ private fun WelcomeStep() {
         OnboardingFeatureCard(
             icon = Icons.Rounded.Archive,
             accent = CronosCyan,
-            title = "In-Place Archive Engine",
-            subtitle = "Unpack massive ZIP, 7Z, RAR, TAR & PKG files while shrinking them on the fly to save space.",
+            title = "Space-Saving Zip Extractor",
+            subtitle = "Unpack huge ZIP, 7Z, RAR, TAR & PKG files even when storage is low — archives shrink as they unpack.",
             modifier = Modifier.staggeredEntrance(0),
         )
         Spacer(Modifier.height(10.dp))
         OnboardingFeatureCard(
             icon = Icons.Rounded.Bolt,
             accent = CronosBlue,
-            title = "120Hz Dual-Pane Browser",
-            subtitle = "Swipe actions, persistent paste queue, APK editor, and Shizuku access for Android/data.",
+            title = "Super Smooth & Fast Browser",
+            subtitle = "Open two folders side by side, swipe to copy or delete fast, edit APKs, and browse Android/data with Shizuku.",
             modifier = Modifier.staggeredEntrance(1),
         )
         Spacer(Modifier.height(10.dp))
         OnboardingFeatureCard(
             icon = Icons.Rounded.Wifi,
             accent = Success,
-            title = "Instant LAN & FTP Transfer",
-            subtitle = "Beam files between phone, tablet, or PC over Wi-Fi at full local speed with zero cables.",
+            title = "Instant File Transfer (FTP)",
+            subtitle = "Send big files between your phone, tablet, or PC over Wi-Fi at full speed — no cables, no internet data used.",
             modifier = Modifier.staggeredEntrance(2),
         )
         Spacer(Modifier.height(12.dp))
     }
 }
 
+private data class OnboardingPerk(
+    val icon: ImageVector,
+    val accent: Color,
+    val title: String,
+    val summary: String,
+    val tip: String,
+)
+
+private val onboardingPerks: List<OnboardingPerk>
+    get() = listOf(
+        OnboardingPerk(
+            icon = Icons.Rounded.SwapHoriz,
+            accent = CronosCyan,
+            title = "Super Smooth File Manager",
+            summary = "Browse your phone, USB drives, or two folders side by side.",
+            tip = "Swipe left on any file to copy, move, rename, or delete in one tap — and pull down anytime to refresh.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.Archive,
+            accent = CronosBlue,
+            title = "Space-Saving Zip Extractor",
+            summary = "Unpack huge ZIP, 7Z, RAR, TAR & PKG files even when storage is low.",
+            tip = "Archives can shrink as they unpack, so you don't need double the space for big games or movies.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.Layers,
+            accent = Color(0xFFA78BFA),
+            title = "Floating Quick-Unzip Popup",
+            summary = "Open zips from Chrome, 1DM, or chat apps right on top.",
+            tip = "Unzip without even leaving your download app — or tap Fullscreen anytime to jump into Cronos.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.Shield,
+            accent = Success,
+            title = "Smart Space Plan & 1 GB Safety Shield",
+            summary = "Checks free space before every big move or unpack.",
+            tip = "Always keeps 1 GB free automatically so your phone never slows down or runs out of room mid-transfer.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.Wifi,
+            accent = Color(0xFF2DD4BF),
+            title = "Instant File Transfer (Based on FTP)",
+            summary = "Send files over Wi-Fi between phone, tablet, or PC.",
+            tip = "Scan a QR code or type a short link — full Wi-Fi speed, zero cables, and zero mobile data used.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.CleaningServices,
+            accent = Success,
+            title = "Storage Map & One-Tap Cache Cleaner",
+            summary = "See what's filling up your phone in a colorful visual map.",
+            tip = "Find giant or duplicate files fast and clear leftover app caches safely with one tap.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.Android,
+            accent = Color(0xFF4ADE80),
+            title = "App Backup & APK Tools",
+            summary = "Back up your installed apps or install XAPK & APKS bundles.",
+            tip = "You can even inspect or edit APK files right inside Cronos without needing a PC.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.PlayCircle,
+            accent = Color(0xFF60A5FA),
+            title = "Built-in Video, Music, PDF & Text Viewer",
+            summary = "Watch videos, play music, read PDFs, and edit notes or configs.",
+            tip = "Everything opens right inside Cronos — super handy for tweaking game settings or reading docs.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.CompareArrows,
+            accent = Warning,
+            title = "Compare Files & Protected Folders",
+            summary = "Spot changes between two files side by side.",
+            tip = "Connect Shizuku or Root to browse protected Android/data folders smoothly.",
+        ),
+        OnboardingPerk(
+            icon = Icons.Rounded.Palette,
+            accent = Color(0xFFFF4D8D),
+            title = "Custom Color Wheel & Awake Mode",
+            summary = "Dark Glass, Pure Black, White Mode, or any color you pick.",
+            tip = "Your screen automatically stays awake during big copies, moves, and unzips so nothing gets cut off.",
+        ),
+    )
+
 @Composable
 private fun HowItWorksStep() {
+    val perks = onboardingPerks
+    var expandedIndex by remember { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -436,68 +542,111 @@ private fun HowItWorksStep() {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Here is a simple guide to every tool built into Cronos Manager.",
+            text = "Tap any perk below to see how it helps you.",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
         )
         Spacer(Modifier.height(14.dp))
 
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.SwapHoriz,
-            accent = CronosCyan,
-            title = "Smart File Manager & Dual Pane",
-            subtitle = "Browse internal storage, USB drives, or two folders side by side. Swipe left on any file to copy, rename, or delete fast.",
-            modifier = Modifier.staggeredEntrance(0),
-        )
-        Spacer(Modifier.height(9.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.Archive,
-            accent = CronosBlue,
-            title = "Fast Archive & Space-Saving Unpack",
-            subtitle = "Open, create, or batch-extract ZIP, 7Z, RAR, TAR & PKG files. Huge archives can shrink as they unpack so you don't run out of space.",
-            modifier = Modifier.staggeredEntrance(1),
-        )
-        Spacer(Modifier.height(9.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.CleaningServices,
-            accent = Success,
-            title = "Storage Heat-Map & Cache Cleaner",
-            subtitle = "See what is eating your storage with a visual map, find big or duplicate files, and clear app caches safely.",
-            modifier = Modifier.staggeredEntrance(2),
-        )
-        Spacer(Modifier.height(9.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.Wifi,
-            accent = CronosCyan,
-            title = "Wireless LAN & FTP Transfer",
-            subtitle = "Send or receive files over Wi-Fi between your phone, tablet, or PC using a QR code or local link — no cables needed.",
-            modifier = Modifier.staggeredEntrance(3),
-        )
-        Spacer(Modifier.height(9.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.Android,
-            accent = Success,
-            title = "APK Editor, Bundles & App Backup",
-            subtitle = "Inspect or edit APK files, install XAPK/APKS app bundles, and back up your installed apps in one tap.",
-            modifier = Modifier.staggeredEntrance(4),
-        )
-        Spacer(Modifier.height(9.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.PlayCircle,
-            accent = CronosBlue,
-            title = "Built-in Media, PDF & Text Editor",
-            subtitle = "Watch videos, listen to music, read PDFs, view photos, and edit text or config files right inside the app.",
-            modifier = Modifier.staggeredEntrance(5),
-        )
-        Spacer(Modifier.height(9.dp))
-        OnboardingFeatureCard(
-            icon = Icons.Rounded.CompareArrows,
-            accent = Warning,
-            title = "File Compare (Diff) & Shizuku Access",
-            subtitle = "Compare two text or APK files side by side to spot changes, and use Shizuku or Root to browse Android/data folders.",
-            modifier = Modifier.staggeredEntrance(6),
-        )
+        perks.forEachIndexed { index, perk ->
+            if (index > 0) Spacer(Modifier.height(9.dp))
+            InteractivePerkCard(
+                perk = perk,
+                expanded = expandedIndex == index,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    expandedIndex = if (expandedIndex == index) -1 else index
+                },
+                modifier = Modifier.staggeredEntrance(index.coerceAtMost(6)),
+            )
+        }
         Spacer(Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun InteractivePerkCard(
+    perk: OnboardingPerk,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f),
+        label = "perkArrow",
+    )
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .onboardingGlass(18.dp)
+            .border(
+                width = if (expanded) 1.1.dp else 0.8.dp,
+                color = if (expanded) perk.accent.copy(alpha = 0.50f) else perk.accent.copy(alpha = 0.20f),
+                shape = RoundedCornerShape(18.dp),
+            )
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f))
+            .bounceClick(pressedScale = 0.98f, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(perk.accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = perk.icon,
+                    contentDescription = null,
+                    tint = perk.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = perk.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = perk.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    lineHeight = 17.sp,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                tint = if (expanded) perk.accent else TextSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = arrowRotation },
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(perk.accent.copy(alpha = 0.11f))
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "Tip: ${perk.tip}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
     }
 }
 
@@ -586,6 +735,17 @@ private fun PermissionsStep(
     }
 }
 
+private val onboardingSwatches = listOf(
+    0xFF2F7CFF.toInt(),
+    0xFF00C2FF.toInt(),
+    0xFF7C4DFF.toInt(),
+    0xFFFF4D8D.toInt(),
+    0xFFFF6B6B.toInt(),
+    0xFFFF9F43.toInt(),
+    0xFF4ADE80.toInt(),
+    0xFF14B8A6.toInt(),
+)
+
 @Composable
 private fun ReadyStep(
     storageGranted: Boolean,
@@ -593,7 +753,14 @@ private fun ReadyStep(
     usageGranted: Boolean,
     shizukuGranted: Boolean,
     amoled: Boolean,
-    onToggleAmoled: (Boolean) -> Unit,
+    lightMode: Boolean,
+    themeMode: ThemeMode,
+    customColor: Int,
+    onSelectDarkGlass: () -> Unit,
+    onSelectAmoled: () -> Unit,
+    onSelectLight: () -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
+    onSelectCustomColor: (Int) -> Unit,
 ) {
     val grantedCount = listOf(storageGranted, notifGranted, usageGranted, shizukuGranted).count { it }
     Column(
@@ -602,70 +769,206 @@ private fun ReadyStep(
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(14.dp))
         Box(
             modifier = Modifier
-                .size(82.dp)
-                .clip(RoundedCornerShape(26.dp))
+                .size(74.dp)
+                .clip(RoundedCornerShape(24.dp))
                 .background(Success.copy(alpha = 0.16f))
-                .border(1.2.dp, Success.copy(alpha = 0.48f), RoundedCornerShape(26.dp)),
+                .border(1.2.dp, Success.copy(alpha = 0.48f), RoundedCornerShape(24.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = Icons.Rounded.RocketLaunch,
                 contentDescription = null,
                 tint = Success,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.size(36.dp),
             )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
             text = "You're all set!",
             style = MaterialTheme.typography.headlineMedium,
             color = TextPrimary,
             fontWeight = FontWeight.Bold,
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             text = if (storageGranted) {
-                "$grantedCount permissions active. Cronos Manager is ready to roll."
+                "$grantedCount permissions active. Pick your favorite look below!"
             } else {
-                "Storage access isn't granted yet — you can still grant it anytime inside Files."
+                "Storage access isn't granted yet — you can grant it anytime inside Files."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 12.dp),
         )
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(16.dp))
 
-        // Quick look preference right on final step
-        Row(
+        // Canvas Style: Dark Glass / Pure Black / Light Mode
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .onboardingGlass(18.dp)
-                .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-                .bounceClick(pressedScale = 0.98f) { onToggleAmoled(!amoled) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .border(0.8.dp, GlassWhite.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                .padding(14.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Pure AMOLED Black",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
+            Text(
+                text = "Choose your background",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Switch anytime in Settings → Appearance.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OnboardingChoiceChip(
+                    label = "Dark Glass",
+                    selected = !amoled && !lightMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSelectDarkGlass,
                 )
+                OnboardingChoiceChip(
+                    label = "Pure Black",
+                    selected = amoled && !lightMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSelectAmoled,
+                )
+                OnboardingChoiceChip(
+                    label = "Light Mode",
+                    selected = lightMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = onSelectLight,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Color Style: Cronos / Material You / Pure Material / Custom Color + Swatches
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onboardingGlass(18.dp)
+                .border(0.8.dp, GlassWhite.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                .padding(14.dp),
+        ) {
+            Text(
+                text = "Choose your color theme",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OnboardingChoiceChip(
+                    label = "Cronos",
+                    selected = themeMode == ThemeMode.Cronos,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectThemeMode(ThemeMode.Cronos) },
+                )
+                OnboardingChoiceChip(
+                    label = "Material You",
+                    selected = themeMode == ThemeMode.Material,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectThemeMode(ThemeMode.Material) },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OnboardingChoiceChip(
+                    label = "Pure Material",
+                    selected = themeMode == ThemeMode.PureMaterial,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectThemeMode(ThemeMode.PureMaterial) },
+                )
+                OnboardingChoiceChip(
+                    label = "Custom Color",
+                    selected = themeMode == ThemeMode.Custom,
+                    modifier = Modifier.weight(1f),
+                    onClick = { onSelectThemeMode(ThemeMode.Custom) },
+                )
+            }
+
+            if (themeMode == ThemeMode.Custom) {
+                Spacer(Modifier.height(12.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    items(onboardingSwatches, key = { it }) { argb ->
+                        val picked = argb == customColor
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(
+                                    width = if (picked) 2.5.dp else 1.dp,
+                                    color = if (picked) TextPrimary else GlassWhite.copy(alpha = 0.25f),
+                                    shape = CircleShape,
+                                )
+                                .bounceClick(pressedScale = 0.9f) { onSelectCustomColor(argb) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (picked) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Switch between liquid glass backdrop and true black background.",
+                    text = "Tip: Open Settings → Appearance for the full color wheel!",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Switch(checked = amoled, onCheckedChange = onToggleAmoled)
         }
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun OnboardingChoiceChip(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) CronosCyan.copy(alpha = 0.20f) else GlassWhite.copy(alpha = 0.05f))
+            .border(
+                width = if (selected) 1.2.dp else 0.8.dp,
+                color = if (selected) CronosCyan else GlassWhite.copy(alpha = 0.14f),
+                shape = shape,
+            )
+            .bounceClick(pressedScale = 0.96f, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) TextPrimary else TextSecondary,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
