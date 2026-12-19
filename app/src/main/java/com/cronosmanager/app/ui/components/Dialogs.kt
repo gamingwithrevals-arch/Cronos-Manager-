@@ -17,6 +17,7 @@ import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.SolidSurface
 import com.cronosmanager.app.ui.theme.SolidSurfaceRim
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 @Composable
 fun SolidDialogCard(
@@ -27,6 +28,7 @@ fun SolidDialogCard(
     val shape = RoundedCornerShape(26.dp)
     val bg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        IsLightTheme -> Color.White
         AppPrefs.amoled -> Color(0xFF111319)
         else -> Color(0xFF151B28)
     }
