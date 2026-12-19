@@ -17,8 +17,14 @@ android {
         versionName = System.getenv("CRONOSZIP_VERSION_NAME") ?: "0.5.0"
         resourceConfigurations += listOf("en")
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -80,6 +86,7 @@ android {
 
 dependencies {
     implementation("org.tukaani:xz:1.10")
+    implementation("org.apache.commons:commons-compress:1.27.1")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
