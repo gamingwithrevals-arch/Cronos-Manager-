@@ -64,6 +64,7 @@ import java.io.File
 import kotlin.math.roundToInt
 import androidx.compose.runtime.key
 import androidx.compose.ui.unit.Dp
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 private data class TreemapNode(
     val name: String,
@@ -201,7 +202,7 @@ internal fun StorageHeatMapView(
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF0A0D14))
+                    .background(if (IsLightTheme) Color(0xFFE9EEF6) else Color(0xFF0A0D14))
                     .border(0.8.dp, GlassWhite.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
                     .padding(4.dp)
                     .graphicsLayer {

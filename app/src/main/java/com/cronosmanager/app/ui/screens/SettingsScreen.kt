@@ -244,7 +244,7 @@ fun SettingsScreen(
                     Column(Modifier.weight(1f)) {
                         Text("Theme & colors", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "${AppPrefs.themeMode.label}${if (AppPrefs.amoled) " · AMOLED black" else ""}",
+                            "${AppPrefs.themeMode.label}${when { AppPrefs.lightMode -> " · Light mode"; AppPrefs.amoled -> " · AMOLED black"; else -> "" }}",
                             style = MaterialTheme.typography.bodySmall,
                             color = CronosCyan,
                         )

@@ -102,6 +102,8 @@ import java.nio.charset.Charset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.cronosmanager.app.ui.theme.Ink
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 private const val EDITOR_MAX_BYTES = 512L * 1024L
 private const val LARGE_CHUNK_BYTES = 256 * 1024
@@ -672,7 +674,7 @@ fun FileTextEditor(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF070B12))
+            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
             .pointerInput(Unit) { detectTapGestures(onTap = { }) }
             .safeDrawingPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp),

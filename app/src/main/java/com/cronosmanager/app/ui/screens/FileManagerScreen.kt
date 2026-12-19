@@ -1341,11 +1341,12 @@ fun FileManagerScreen(
 
     fun pasteClipboard() {
         val clip = sel.clipboard ?: return
-        if (activePane.category != null) {
+        val targetPane = resolveSplitDestPane(clip.paths, activePane)
+        if (targetPane.category != null) {
             message = "Open a folder to paste into."
             return
         }
-        startTransfer(clip.paths, clip.cut, activePane.path)
+        startTransfer(clip.paths, clip.cut, targetPane.path)
     }
 
     fun resolveSplitDestPane(paths: List<String>, fallback: PaneState): PaneState {

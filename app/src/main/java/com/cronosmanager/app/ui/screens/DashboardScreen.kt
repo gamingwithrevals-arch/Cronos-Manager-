@@ -124,6 +124,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.cronosmanager.app.ui.theme.Ink
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 private data class ExternalDrive(
     val label: String,
@@ -199,13 +201,13 @@ fun DashboardScreen(
 
     val quickAccessCards = listOf(
         BentoSpec("Quick Extract", "All archives", Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
-        BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, CronosCyan) { onOpenBrowse("Downloads", null) },
-        BentoSpec("Quick Share", "Wi-Fi & FTP", Icons.Rounded.Wifi, CronosBlue, onOpenLan),
+        BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, Color(0xFF38BDF8)) { onOpenBrowse("Downloads", null) },
+        BentoSpec("Quick Share", "Wi-Fi & FTP", Icons.Rounded.Wifi, Color(0xFF2DD4BF), onOpenLan),
         BentoSpec("Backup Apps", "Export APK", Icons.Rounded.Apps, Success, onOpenBackupApps),
     )
 
     val quickMediaRow = listOf(
-        MiniTileSpec("Images", Icons.Rounded.Image, CronosBlue) { onOpenBrowse("Images", null) },
+        MiniTileSpec("Images", Icons.Rounded.Image, Color(0xFF60A5FA)) { onOpenBrowse("Images", null) },
         MiniTileSpec("Videos", Icons.Rounded.PlayArrow, Color(0xFFFF4D8D)) { onOpenBrowse("Movies", null) },
         MiniTileSpec("Audio", Icons.Rounded.MusicNote, Color(0xFFFF9F43)) { onOpenBrowse("Music", null) },
         MiniTileSpec("Docs", Icons.Rounded.Description, Warning) { onOpenBrowse("Documents", null) },
@@ -602,7 +604,7 @@ private fun DashboardSearchOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF06090F))
+            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF06090F) })
             .safeDrawingPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {

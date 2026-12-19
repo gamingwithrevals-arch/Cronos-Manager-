@@ -81,6 +81,8 @@ import java.nio.charset.Charset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.cronosmanager.app.ui.theme.Ink
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 private const val DIFF_MAX_BYTES = 1024 * 1024
 private const val DIFF_MAX_DP_LINES = 2500
@@ -316,7 +318,7 @@ fun FileDiffScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (AppPrefs.amoled) Color.Black else Color(0xFF070B12))
+            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
             .safeDrawingPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
