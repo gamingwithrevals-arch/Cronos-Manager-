@@ -758,7 +758,9 @@ fn restore_inner(cfg: RestoreConfig) -> Result<Value> {
 }
 
 fn compress_inner(cfg: compress::CompressConfig) -> Result<Value> {
-    let (entries, bytes) = compress::compress(cfg)?;
+    ensure_state_dir();
+    STOP.store(false, Ordering::SeqCst);
+    let (entries, bytes) = compress::compress(cfg, &STOP)?;
     Ok(json!({ "entries": entries, "bytes": bytes }))
 }
 

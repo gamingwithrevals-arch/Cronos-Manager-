@@ -4,6 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, Context, Result};
 use flate2::write::GzEncoder;
@@ -28,6 +29,18 @@ pub struct CompressConfig {
     pub password: Option<String>,
     #[serde(default)]
     pub split_bytes: u64,
+    #[serde(default = "default_keep_sources")]
+    pub keep_sources: bool,
+    #[serde(default = "default_keep_free")]
+    pub keep_free: u64,
+}
+
+fn default_keep_sources() -> bool {
+    true
+}
+
+fn default_keep_free() -> u64 {
+    1 * 1024 * 1024 * 1024
 }
 
 fn default_format() -> String {
@@ -39,11 +52,26 @@ fn default_level() -> i64 {
 }
 
 /// Returns (entries written, uncompressed bytes).
-pub fn compress(cfg: CompressConfig) -> Result<(usize, u64)> {
+pub fn compress(cfg: CompressConfig, stop: &AtomicBool) -> Result<(usize, u64)> {
     if cfg.inputs.is_empty() {
         bail!("Nothing to compress.");
     }
     let output = PathBuf::from(&cfg.output);
+    let fmt = cfg.format.trim().to_ascii_lowercase();
+    let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 9) };
+    let has_password = cfg.password.as_deref().is_some_and(|p| !p.is_empty());
+
+    // True HatchZip 0.2.0 shrink-in-place ZIP packing for a single folder (journaled, resumable)
+    if !cfg.keep_sources
+        && (fmt.is_empty() || fmt == "zip")
+        && !has_password
+        && cfg.split_bytes == 0
+        && cfg.inputs.len() == 1
+        && Path::new(&cfg.inputs[0]).is_dir()
+    {
+        return pack_in_place(Path::new(&cfg.inputs[0]), &output, effective_level, cfg.keep_free, stop);
+    }
+
     if output.exists() {
         bail!("A file named {} already exists. Choose another name.", output.display());
     }
@@ -55,8 +83,6 @@ pub fn compress(cfg: CompressConfig) -> Result<(usize, u64)> {
     }
 
     let part = PathBuf::from(format!("{}.part", cfg.output));
-    let fmt = cfg.format.trim().to_ascii_lowercase();
-    let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 9) };
 
     let res = match fmt.as_str() {
         "7z" => write_7z(&part, &cfg.inputs),
@@ -83,7 +109,63 @@ pub fn compress(cfg: CompressConfig) -> Result<(usize, u64)> {
         fs::rename(&part, &output).with_context(|| format!("saving {}", output.display()))?;
     }
 
+    if !cfg.keep_sources {
+        for input in &cfg.inputs {
+            let p = Path::new(input);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(p);
+            } else if p.exists() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
     Ok((count, bytes))
+}
+
+fn pack_in_place(
+    source: &Path,
+    archive: &Path,
+    level: i64,
+    keep_free: u64,
+    stop: &AtomicBool,
+) -> Result<(usize, u64)> {
+    let method = if level <= 0 {
+        hatchzip_core::pack::Method::Store
+    } else {
+        hatchzip_core::pack::Method::Deflate(level.clamp(1, 9) as u32)
+    };
+    let opts = hatchzip_core::pack::remove::Options {
+        method,
+        keep_free,
+        keep_hard_links: true,
+        drop_metadata: true,
+        allow_sparse: true,
+    };
+    let plan = hatchzip_core::pack::remove::plan(source, archive, &opts)?;
+    if !plan.fits() {
+        bail!(
+            "Not enough free space for shrink-in-place packing (needs {} plus {} safety reserve, {} available).",
+            plan.needed,
+            plan.keep_free,
+            plan.available
+        );
+    }
+    let mut on_read = |_n: u64| {};
+    let mut on_committed = |_len: u64| {};
+    let mut progress = hatchzip_core::pack::remove::Progress {
+        read: &mut on_read,
+        committed: &mut on_committed,
+    };
+    match hatchzip_core::pack::remove::run(plan, stop, &mut progress)? {
+        hatchzip_core::pack::remove::Outcome::Finished(report) => {
+            let entries = (report.files + report.folders + report.links) as usize;
+            Ok((entries, report.size))
+        }
+        hatchzip_core::pack::remove::Outcome::Paused => {
+            bail!("Shrink-in-place packing was paused. Run the same compression again to resume safely.")
+        }
+    }
 }
 
 fn write_7z(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
