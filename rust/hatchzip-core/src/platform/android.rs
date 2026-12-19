@@ -1,88 +1,189 @@
-use std::fs::{self, File};
+//! Android. The kernel is Linux, so everything not here comes from
+//! `linux.rs`; what is here is what bionic or Android's storage does
+//! differently.
+
+use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub use super::unix::{
-    allocated_bytes, create_new_no_follow, create_symlink, device, is_locked,
-    link_count, local_parts, local_time, name_problem, open_existing_no_follow,
-    open_folder_no_follow, open_read_no_follow, path_len, same_filesystem, set_len_now, sync_dir,
-    zip_link_target, zip_mode,
-};
+pub use super::linux::*;
 
-pub const MAX_PATH_LEN: usize = 4095 - ".hatchzip-part".len();
-/// Flush once per committed batch via directory `fsync` instead of fsyncing
-/// every small file across Android FUSE. Uncommitted batches replay cleanly on
-/// resume.
-pub const SYNC_EACH_FILE: bool = false;
-pub const NORMALIZES_NAMES: bool = false;
-
-/// Android external/shared storage (`/storage/emulated/0`) uses FUSE/sdcardfs
-/// which ignores POSIX permission bits; skipping `fchmod` removes a full FUSE
-/// round-trip per extracted file.
-pub fn apply_mode(_file: &File, _mode: Option<u32>) -> io::Result<()> {
-    Ok(())
+/// Opens the archive for writing and makes sure no other HatchZip run has it.
+/// The lock is advisory, so it never gets in the way of our own readers.
+/// The standard library's `File::try_lock` is unsupported on Android, so
+/// this asks for the same `flock` itself. Shared storage (`/sdcard`) has
+/// no locks and answers `ENOSYS`, so there the lock is taken on a file in
+/// the state folder named after the archive's device and inode. That stops
+/// two runs on the archive that share a state folder; the app and the command
+/// line keep theirs in different folders, so it doesn't stop one of each.
+pub fn open_exclusive(path: &Path) -> io::Result<super::Exclusive> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    hold_exclusive(file)
 }
 
-/// Skip `stat` + `chmod` folder unlock passes on Android FUSE where POSIX mode
-/// bits are ignored anyway.
-pub fn unlock_folder(_path: &Path) -> io::Result<()> {
-    Ok(())
-}
-
-pub fn open_exclusive(path: &Path) -> io::Result<File> {
-    let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
-        Err(fs::TryLockError::Error(e))
-            if matches!(
-                e.raw_os_error(),
-                Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL)
-            ) || e.kind() == io::ErrorKind::Unsupported =>
-        {
-            Ok(file)
-        }
-        Err(fs::TryLockError::Error(e)) => Err(e),
-    }
-}
-
-pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    super::unix::rename_no_replace_fallback(from, to)
-}
-
-pub fn special_file(_path: &Path, _meta: &fs::Metadata) -> Option<&'static str> {
-    None
-}
-
-/// Flushes the output directory once per committed batch.
-/// Android's MediaProvider FUSE rejects `syncfs` (returning ENOENT/ENOSYS on
-/// newer kernels), whereas `fsync` on the directory FD is supported and fast.
-pub fn sync_batch(output: &Path) -> io::Result<()> {
-    let f = File::open(output)?;
-    match f.sync_all() {
-        Ok(()) => Ok(()),
-        Err(e)
-            if matches!(
-                e.raw_os_error(),
-                Some(
-                    libc::EINVAL
-                        | libc::ENOSYS
-                        | libc::EOPNOTSUPP
-                        | libc::EROFS
-                        | libc::EBADF
-                        | libc::EPERM
-                        | libc::EACCES
-                        | libc::ENOENT
-                )
-            ) =>
-        {
-            Ok(())
+/// [`open_exclusive`] on an archive the caller already opened, such as a
+/// document picked through the system picker: `flock` where the storage has
+/// it, the stand-in lock in the state folder where it answers `ENOSYS`.
+pub fn hold_exclusive(file: File) -> io::Result<super::Exclusive> {
+    super::unix::refuse_append(&file)?;
+    match lock(&file) {
+        // A caller's copy of the descriptor shares this lock and may
+        // outlive the run.
+        Ok(()) => Ok(super::Exclusive::from(file).released_by(super::unix::unlock)),
+        // The stand-in is a file of its own, closed with the run.
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) => {
+            let stand_in = lock_in_state_dir(&file)?;
+            Ok(super::Exclusive::new(file, Some(stand_in)))
         }
         Err(e) => Err(e),
     }
 }
 
+/// `flock` without waiting; `WouldBlock` when another run holds it.
+fn lock(file: &File) -> io::Result<()> {
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => Err(io::ErrorKind::WouldBlock.into()),
+            _ => Err(e),
+        };
+    }
+}
+
+pub use super::unix::android_name_problem as name_problem;
+
+/// Shared storage refuses names other systems take, so an entry with one is
+/// extracted under a name it takes ([`crate::renames::Renames`]).
+pub fn safe_name(name: &str, n: u32) -> Option<String> {
+    Some(super::unix::android_safe_name(name, n))
+}
+
+/// Never known to keep apart names that differ only in case. Samsung's
+/// `Download` folder treats `a.txt` and `A.TXT` as one file, and the FUSE
+/// layer in front of shared storage hides the casefold flag `linux.rs` reads.
+/// Deciding by path (`/storage/emulated`, a FUSE mount) was left out: SD cards
+/// and USB drives mount elsewhere and may fold case too, and only the app's
+/// private folder is known to keep it, which costs nothing to give up, since
+/// all it loses is an archive whose names differ only in case, refused before
+/// anything is touched instead of extracted.
+///
+/// `ignores_case` stays as `linux.rs` has it (unknown, so no): it decides
+/// whether two archive paths are one record, and on a phone whose `Download`
+/// keeps case, `a.zip` and `A.zip` are two archives.
+pub fn case_sensitive(_dir: &Path) -> bool {
+    false
+}
+
+/// Whether `file` is on the file system `path` is on. A document picked
+/// through the system picker comes opened on the file system under shared
+/// storage (`/data/media`), while the output path goes through the FUSE
+/// mount over it (`/storage/emulated`), so their device numbers differ on
+/// one and the same disk, and nothing cut from the archive would count as
+/// freed for the output. Where they differ, the file is looked up again on
+/// that mount by the path its descriptor names
+/// ([`super::unix::android_fuse_path`]): when that is a file with the
+/// descriptor's inode number (the FUSE daemon passes them through) and is on
+/// the device of `path`, both are on that one mount and so on the one volume
+/// behind it. An SD card or USB drive is a mount of its own, with its own
+/// device number. The length is not compared: the daemon keeps a file's
+/// attributes for as long as it likes, and a cut made through the descriptor
+/// leaves the old length showing on the mount. FUSE gives no `f_fsid` to
+/// compare instead: it is 0 on every mount.
+pub fn file_on_filesystem_of(file: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if super::unix::file_on_filesystem_of(file, path) {
+        return true;
+    }
+    let (Ok(held), Ok(out)) = (file.metadata(), std::fs::metadata(path)) else {
+        return false;
+    };
+    let named = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    let Some(on_mount) = named.ok().and_then(|p| super::unix::android_fuse_path(&p)) else {
+        return false;
+    };
+    std::fs::metadata(on_mount).is_ok_and(|m| {
+        m.is_file() && held.is_file() && m.ino() == held.ino() && m.dev() == out.dev()
+    })
+}
+
+/// Shared storage is a FUSE file system that refuses symbolic links, and
+/// they are made last, after the archive is gone, so an archive holding one
+/// is refused up front instead.
+pub const SYMLINKS: bool = false;
+
+/// Locks `locks/<device>-<inode>` in the state folder for `archive`. The
+/// file stays behind when the run ends; only the lock on it goes.
+fn lock_in_state_dir(archive: &File) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = crate::chosen::state_dir()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "this storage can't lock the archive and there is no state folder to lock it in",
+            )
+        })?
+        .join("locks");
+    std::fs::create_dir_all(&dir)?;
+    let meta = archive.metadata()?;
+    let stand_in = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!("{:x}-{:x}", meta.dev(), meta.ino())))?;
+    lock(&stand_in)?;
+    Ok(stand_in)
+}
+
+/// An app has no home folder to keep state in, and nothing should be
+/// written before the app has said where with `session::set_state_dir`,
+/// so there is none yet.
+pub fn state_dir() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Shared storage is a FUSE file system, where `syncfs` does not reach the
+/// disk, so each file is flushed on its own.
+pub const SYNC_EACH_FILE: bool = true;
+
+/// A phone shares its memory with every other app, and the system ends a
+/// background app that takes too much, so blocks decoded ahead get half
+/// of what a desktop gives them: three xz `-6` blocks (24 MiB of output and
+/// an 8 MiB dictionary each), the one being handed out included.
+pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
+
+pub fn sync_batch(_output: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Four on the primary shared storage (`/storage/emulated`), a FUSE file
+/// system where every create and flush is a round trip: four threads each
+/// writing their own 1 MiB files were about twice as fast as one there on a
+/// OnePlus 15 and a Samsung S25. Four is the only number of threads
+/// measured. SD cards and USB drives are FUSE too, but were not measured,
+/// so none there. In app-private storage, plain f2fs, four were slower on
+/// the OnePlus and faster on the S25, so none there either.
+pub fn parallel_writers(out: &Path) -> Option<usize> {
+    let primary = std::fs::canonicalize(out).is_ok_and(|p| p.starts_with("/storage/emulated"));
+    (primary && unreliable_filesystem(out) == Some(super::FUSE)).then_some(4)
+}
+
+/// Frees `len` bytes at `offset` without changing the file's length. Returns
+/// `Ok(false)` when the filesystem can't, as Android 11's shared storage
+/// can't. The kernel zeroes partial blocks at either end and frees the
+/// whole ones in between, so the range needs no alignment.
+///
+/// `fallocate64` rather than `fallocate`, whose `off_t` is 32 bits on 32-bit
+/// Android and would stop at 2 GiB.
 pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     if len == 0 {
         return Ok(true);
@@ -92,87 +193,57 @@ pub fn punch_hole(file: &File, offset: u64, len: u64) -> io::Result<bool> {
     };
     loop {
         let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+        // SAFETY: the descriptor is open for as long as `file` is.
         if unsafe { libc::fallocate64(file.as_raw_fd(), mode, off, len) } == 0 {
             return Ok(true);
         }
         let e = io::Error::last_os_error();
         match e.raw_os_error() {
             Some(libc::EINTR) => continue,
-            Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL) => return Ok(false),
+            Some(libc::EOPNOTSUPP | libc::ENOSYS) => return Ok(false),
             _ => return Err(e),
         }
     }
 }
 
-const BTRFS_MAGIC: i64 = 0x9123_683E;
-const ZFS_MAGIC: i64 = 0x2FC1_2FC1;
-const MSDOS_MAGIC: u32 = 0x4D44;
-const EXFAT_MAGIC: u32 = 0x2011_BAB0;
-
-fn filesystem(dir: &Path) -> Option<(i64, u64)> {
-    let f = File::open(dir).ok()?;
-    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstatfs(f.as_raw_fd(), &mut st) } != 0 {
-        return None;
+/// As on Linux (see `linux.rs`), with `posix_fadvise64` for the same reason
+/// as `fallocate64` above: 32-bit Android's `off_t` would leave any range
+/// past 2 GiB in the cache.
+pub fn drop_cached(file: &File, offset: u64, len: u64) -> io::Result<()> {
+    super::linux::droppable(file)?;
+    let (start, end) = super::linux::folio_bounds(offset, len);
+    let (Ok(at), Ok(span)) = (i64::try_from(start), i64::try_from(end - start)) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    if len == 0 {
+        return Ok(());
     }
-    Some((st.f_type as i64, st.f_bsize as u64))
-}
-
-pub fn punch_margin(dir: &Path) -> u64 {
-    match filesystem(dir) {
-        Some((BTRFS_MAGIC, _)) => 128 << 20,
-        Some((ZFS_MAGIC, _)) => 16 << 20,
-        Some((_, block)) => block.max(256 << 10),
-        None => 128 << 20,
+    // SAFETY: plain call on an open descriptor.
+    match unsafe { libc::posix_fadvise64(file.as_raw_fd(), at, span, libc::POSIX_FADV_DONTNEED) } {
+        0 => Ok(()),
+        e => Err(io::Error::from_raw_os_error(e)),
     }
 }
 
-pub fn punch_overlap(dir: &Path) -> u64 {
-    match filesystem(dir) {
-        Some((ZFS_MAGIC, _)) => punch_margin(dir),
-        Some((_, block)) => block.max(4096),
-        None => 64 << 10,
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn case_sensitive(_dir: &Path) -> bool {
-    false
-}
-
-pub fn ignores_case(dir: &Path) -> bool {
-    let s = dir.to_string_lossy();
-    if s.starts_with("/storage/") || s.starts_with("/sdcard") {
-        return true;
-    }
-    matches!(
-        filesystem(dir).map(|(fs, _)| fs as u32),
-        Some(MSDOS_MAGIC | EXFAT_MAGIC)
-    )
-}
-
-pub fn system_folders() -> Vec<PathBuf> {
-    [
-        "/", "/apex", "/bin", "/dev", "/etc", "/odm", "/oem", "/proc", "/product", "/sbin",
-        "/sys", "/system", "/system_ext", "/vendor",
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .collect()
-}
-
-#[cfg(feature = "rar")]
-pub struct RarName(std::ffi::CString);
-
-#[cfg(feature = "rar")]
-impl RarName {
-    pub fn new(path: &Path) -> io::Result<Self> {
-        use std::os::unix::ffi::OsStrExt;
-        std::ffi::CString::new(path.as_os_str().as_bytes())
-            .map(Self)
-            .map_err(|_| io::ErrorKind::InvalidInput.into())
-    }
-
-    pub fn open_data(&self, mode: std::ffi::c_uint) -> unrar_ng_sys::OpenArchiveDataEx {
-        unrar_ng_sys::OpenArchiveDataEx::new(self.0.as_ptr(), mode)
+    #[test]
+    fn the_state_folder_lock_keeps_a_second_run_off_until_the_first_ends() {
+        let named = std::env::temp_dir().join("hatchzip-test-named-state");
+        crate::chosen::name_state_dir(named);
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("game.7z");
+        std::fs::write(&archive, b"7z").unwrap();
+        let first = File::open(&archive).unwrap();
+        let held = lock_in_state_dir(&first).unwrap();
+        let second = File::open(&archive).unwrap();
+        assert_eq!(
+            lock_in_state_dir(&second).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        assert!(lock_in_state_dir(&second).is_ok());
     }
 }
