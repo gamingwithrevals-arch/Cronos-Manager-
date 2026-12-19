@@ -12,6 +12,7 @@ use hatchzip_core::archive::{self, Item, Kind};
 use hatchzip_core::engine::{self, Outcome, Progress, Run};
 use hatchzip_core::replace;
 use hatchzip_core::restore;
+use hatchzip_core::salvage;
 use hatchzip_core::session::{self, Output, State};
 use jni::objects::{GlobalRef, JObject, JString, JValue};
 use jni::sys::jstring;
@@ -689,7 +690,8 @@ fn extract_inner(
         .map_err(|error| EngineError::from_anyhow(error, true))?;
 
     match outcome {
-        Outcome::Finished(warning) => {
+        Outcome::Finished(finished) => {
+            let warning = finished.warning;
             if let Some(msg) = warning {
                 emitter.log(&msg);
             }
@@ -887,4 +889,42 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeCanc
     _this: JObject<'local>,
 ) {
     STOP.store(true, Ordering::SeqCst);
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SalvageConfig {
+    archive: String,
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    keep_free: u64,
+}
+
+fn do_salvage(cfg: SalvageConfig) -> Result<Value> {
+    let archive = PathBuf::from(&cfg.archive);
+    let output = cfg.output.filter(|s| !s.is_empty()).map(PathBuf::from);
+    let salvaged = salvage::salvage_zip(&archive, output.as_deref(), cfg.keep_free)?;
+    Ok(json!({
+        "output": salvaged.output.to_string_lossy(),
+        "files": salvaged.files,
+        "bytes": salvaged.bytes,
+        "lost": salvaged.lost.len(),
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeSalvage<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    config: JString<'local>,
+) -> jstring {
+    let reply = match read_string(&mut env, &config) {
+        Ok(text) => match serde_json::from_str::<SalvageConfig>(&text) {
+            Ok(cfg) => ok_or_error(do_salvage(cfg)),
+            Err(error) => error_json("BAD_REQUEST", &error.to_string(), None),
+        },
+        Err(error) => error_json("BAD_REQUEST", &error.to_string(), None),
+    };
+    return_string(&mut env, &reply)
 }
