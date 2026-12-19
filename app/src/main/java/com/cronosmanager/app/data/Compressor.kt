@@ -46,6 +46,8 @@ object Compressor {
         level: CompressionLevel = CompressionLevel.Normal,
         password: String? = null,
         splitBytes: Long = 0L,
+        keepSources: Boolean = true,
+        keepFree: Long = DEFAULT_KEEP_FREE,
     ): Result<CompressSummary> = runCatching {
         if (!NativeBridge.loaded) {
             throw IllegalStateException("The compression engine is not available in this build.")
@@ -64,6 +66,8 @@ object Compressor {
             if (splitBytes > 0L) {
                 put("splitBytes", splitBytes)
             }
+            put("keepSources", keepSources)
+            put("keepFree", keepFree)
         }.toString()
         val envelope = Json { ignoreUnknownKeys = true }
             .decodeFromString<ApiEnvelope>(NativeBridge.nativeCompress(config))
