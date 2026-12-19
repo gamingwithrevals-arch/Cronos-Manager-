@@ -142,7 +142,7 @@ object SafStorage {
             name,
         ) ?: throw IllegalStateException("The item could not be copied.")
         resolver.openInputStream(sourceDocument)?.use { input ->
-            resolver.openOutputStream(target)?.use { output -> input.copyTo(output) }
+            resolver.openOutputStream(target)?.use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
                 ?: throw IllegalStateException("The destination could not be opened.")
         } ?: throw IllegalStateException("The source could not be opened.")
         target
@@ -166,7 +166,7 @@ object SafStorage {
             name,
         ) ?: throw IllegalStateException("The item could not be copied.")
         source.inputStream().use { input ->
-            resolver.openOutputStream(target)?.use { output -> input.copyTo(output) }
+            resolver.openOutputStream(target)?.use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
                 ?: throw IllegalStateException("The destination could not be opened.")
         }
         target
@@ -175,7 +175,7 @@ object SafStorage {
     fun copyToFile(context: Context, sourceDocument: Uri, destDir: File, name: String): Result<File> = runCatching {
         val target = uniqueFile(destDir, name)
         context.contentResolver.openInputStream(sourceDocument)?.use { input ->
-            FileOutputStream(target).use { output -> input.copyTo(output) }
+            FileOutputStream(target).use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
         } ?: throw IllegalStateException("The source could not be opened.")
         target
     }
