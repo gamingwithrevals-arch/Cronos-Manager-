@@ -1926,19 +1926,9 @@ fun FileManagerScreen(
         Spacer(Modifier.height(4.dp))
     }
 
-    if (landscape) {
-        Row(
-            modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(Modifier.weight(0.40f).fillMaxHeight().verticalScroll(rememberScrollState())) { header() }
-            Column(Modifier.weight(0.60f).fillMaxHeight()) { panes() }
-        }
-    } else {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
-            header()
-            panes()
-        }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)) {
+        header()
+        panes()
     }
 
     editingTextItem?.let { target ->

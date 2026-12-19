@@ -126,6 +126,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.cronosmanager.app.ui.theme.Ink
 import com.cronosmanager.app.ui.theme.IsLightTheme
+import androidx.compose.foundation.layout.fillMaxHeight
 
 private data class ExternalDrive(
     val label: String,
@@ -162,6 +163,7 @@ fun DashboardScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val compact = configuration.screenWidthDp < 360
+    val isWide = configuration.screenWidthDp >= 600
     val rootPath = remember { dashStorageRoot().absolutePath }
     var granted by remember { mutableStateOf(dashHasAllFilesAccess()) }
     var space by remember { mutableStateOf<DeviceStorageSpace?>(null) }
@@ -215,6 +217,92 @@ fun DashboardScreen(
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
+        if (isWide) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.42f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.staggeredEntrance(0, offsetDp = 10f)) { DashHeader() }
+                    if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .staggeredEntrance(1)
+                            .bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    ) {
+                        DashStorageSummary(space = space, compact = false)
+                    }
+                    pausedArchives.firstOrNull()?.let { paused ->
+                        ResumeBannerCard(
+                            archive = paused,
+                            extraCount = (pausedArchives.size - 1).coerceAtLeast(0),
+                            onClick = { onOpenArchive(paused.archivePath) },
+                        )
+                    }
+                    if (externalDrives.isNotEmpty()) {
+                        SectionLabel("External Storage", trailing = externalDrives.size.toString())
+                        externalDrives.forEach { drive ->
+                            ExternalDriveCard(drive = drive) {
+                                drive.path?.let { onOpenBrowse(null, it) }
+                            }
+                        }
+                    }
+                    DashSearchPill(
+                        onClick = { showSearch = true },
+                        modifier = Modifier.staggeredEntrance(7, offsetDp = 12f),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    SectionLabel("Quick Access", modifier = Modifier.staggeredEntrance(2, offsetDp = 8f))
+                    quickAccessCards.chunked(2).forEachIndexed { rowIdx, pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().staggeredEntrance(3 + rowIdx),
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            pair.forEach { item ->
+                                BentoPrimaryCard(spec = item, modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().staggeredEntrance(5),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        quickMediaRow.take(3).forEach { item ->
+                            MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().staggeredEntrance(6),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        quickMediaRow.drop(3).forEach { item ->
+                            MiniCategoryTile(spec = item, modifier = Modifier.weight(1f))
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -296,6 +384,7 @@ fun DashboardScreen(
                 onClick = { showSearch = true },
                 modifier = Modifier.staggeredEntrance(7, offsetDp = 12f).padding(top = 4.dp, bottom = 6.dp),
             )
+        }
         }
 
         AnimatedVisibility(
