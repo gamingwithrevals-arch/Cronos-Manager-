@@ -224,9 +224,37 @@ fun ArchiveViewerScreen(
                 )
             }
 
-            loadError?.let {
+            loadError?.let { errText ->
+                var salvaging by remember(path) { mutableStateOf(false) }
+                var salvageNote by remember(path) { mutableStateOf<String?>(null) }
                 Spacer(Modifier.height(10.dp))
-                Text(text = it, style = MaterialTheme.typography.bodySmall, color = Warning)
+                Text(text = errText, style = MaterialTheme.typography.bodySmall, color = Warning)
+                if (path.lowercase().endsWith(".zip")) {
+                    Spacer(Modifier.height(10.dp))
+                    SecondaryButton(
+                        text = if (salvaging) "Salvaging intact files…" else "Salvage intact files",
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !salvaging,
+                    ) {
+                        salvaging = true
+                        salvageNote = null
+                        viewModel.salvageZip(
+                            path = path,
+                            onDone = { res ->
+                                salvaging = false
+                                salvageNote = "Recovered ${res.files} file(s) to ${res.output}."
+                            },
+                            onError = { msg ->
+                                salvaging = false
+                                salvageNote = msg
+                            },
+                        )
+                    }
+                    salvageNote?.let { note ->
+                        Spacer(Modifier.height(8.dp))
+                        Text(note, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    }
+                }
             }
 
             if (started) {
