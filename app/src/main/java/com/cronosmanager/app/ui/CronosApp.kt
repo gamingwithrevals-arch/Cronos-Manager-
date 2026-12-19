@@ -125,6 +125,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.platform.LocalConfiguration
+import com.cronosmanager.app.ui.components.CronosNavRail
 
 private object Routes {
     const val Onboarding = "onboarding"
@@ -311,11 +314,16 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             else -> LiquidBackground(animate = animateNav)
         }
 
-        Column(Modifier.fillMaxSize()) {
+        val configuration = LocalConfiguration.current
+        val useNavRail = configuration.screenWidthDp >= 600
+        var lastTab by remember { mutableStateOf(MainTab.Home) }
+        if (currentTab != null) lastTab = currentTab
+
+        val navHostContent: @Composable (Modifier) -> Unit = { hostMod ->
             NavHost(
                 navController = nav,
                 startDestination = remember { if (AppPrefs.onboardingCompleted) Routes.Home else Routes.Onboarding },
-                modifier = Modifier.weight(1f),
+                modifier = hostMod,
                 enterTransition = {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
@@ -421,19 +429,37 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
                 composable(Routes.Apps) { InstalledAppsScreen { nav.popBackStack() } }
             }
-            var lastTab by remember { mutableStateOf(MainTab.Home) }
-            if (currentTab != null) lastTab = currentTab
-            AnimatedVisibility(
-                visible = currentTab != null,
-                enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } + expandVertically(tween(200)) else EnterTransition.None,
-                exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } + shrinkVertically(tween(180)) else ExitTransition.None,
-            ) {
-                BottomNav(
-                    selected = currentTab ?: lastTab,
-                    onSelect = { navigateTab(nav, it) },
-                    hasActiveTasks = hasActiveTasks,
-                )
+        }
+
+        if (useNavRail) {
+            Row(Modifier.fillMaxSize()) {
+                AnimatedVisibility(visible = currentTab != null) {
+                    CronosNavRail(
+                        selected = currentTab ?: lastTab,
+                        onSelect = { navigateTab(nav, it) },
+                        hasActiveTasks = hasActiveTasks,
+                    )
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    navHostContent(Modifier.fillMaxSize())
+                }
             }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                navHostContent(Modifier.weight(1f))
+                AnimatedVisibility(
+                    visible = currentTab != null,
+                    enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } + expandVertically(tween(200)) else EnterTransition.None,
+                    exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } + shrinkVertically(tween(180)) else ExitTransition.None,
+                ) {
+                    BottomNav(
+                        selected = currentTab ?: lastTab,
+                        onSelect = { navigateTab(nav, it) },
+                        hasActiveTasks = hasActiveTasks,
+                    )
+                }
+            }
+        }
             val activeSheetArchive = archiveSheetPath
             if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
                 CronosBottomSheet(
@@ -473,7 +499,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     )
                 }
             }
-        }
 
         val snackbarBottom = if (currentTab != null) 104.dp else 16.dp
         SnackbarHost(
