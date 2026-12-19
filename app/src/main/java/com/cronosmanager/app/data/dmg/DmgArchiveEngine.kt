@@ -22,6 +22,14 @@ object DmgArchiveEngine {
 
     fun isDmg(path: String): Boolean = path.lowercase().endsWith(".dmg")
 
+    private inline fun <T> runDmg(block: () -> T): T = try {
+        block()
+    } catch (e: EngineException) {
+        throw e
+    } catch (e: Throwable) {
+        throw EngineException("DMG_ERROR", e.message ?: "Could not read this macOS DMG image.")
+    }
+
     fun cancel() {
         stopFlag.set(true)
     }
@@ -101,11 +109,11 @@ object DmgArchiveEngine {
             .getOrDefault(0L)
     }
 
-    fun check(config: CheckConfig): CheckData {
+    fun check(config: CheckConfig): CheckData = runDmg {
         val file = File(config.archive)
         if (!file.isFile) throw EngineException("NOT_FOUND", "DMG file not found: ${file.name}")
         val outDir = config.output?.takeIf { it.isNotBlank() }?.let(::File) ?: defaultOutput(file)
-        return DmgImage(file).use { dmg ->
+        return@runDmg DmgImage(file).use { dmg ->
             val part = dmg.mainPartition()
             val fs = ImageFs.open { pos, buf, off, len -> dmg.read(part, pos, buf, off, len) }
             val items = collectAllItems(fs)
@@ -162,10 +170,10 @@ object DmgArchiveEngine {
         }
     }
 
-    fun list(config: ArchiveConfig): ListData {
+    fun list(config: ArchiveConfig): ListData = runDmg {
         val file = File(config.archive)
         if (!file.isFile) throw EngineException("NOT_FOUND", "DMG file not found: ${file.name}")
-        return DmgImage(file).use { dmg ->
+        return@runDmg DmgImage(file).use { dmg ->
             val part = dmg.mainPartition()
             val fs = ImageFs.open { pos, buf, off, len -> dmg.read(part, pos, buf, off, len) }
             val items = collectAllItems(fs)
@@ -204,11 +212,11 @@ object DmgArchiveEngine {
         }
     }
 
-    fun test(config: ArchiveConfig, onEvent: (NativeEvent) -> Unit): TestSummary {
+    fun test(config: ArchiveConfig, onEvent: (NativeEvent) -> Unit): TestSummary = runDmg {
         stopFlag.set(false)
         val file = File(config.archive)
         if (!file.isFile) throw EngineException("NOT_FOUND", "DMG file not found: ${file.name}")
-        return DmgImage(file).use { dmg ->
+        return@runDmg DmgImage(file).use { dmg ->
             val part = dmg.mainPartition()
             val fs = ImageFs.open { pos, buf, off, len -> dmg.read(part, pos, buf, off, len) }
             val items = collectAllItems(fs)
@@ -231,7 +239,7 @@ object DmgArchiveEngine {
         }
     }
 
-    fun extract(config: ExtractConfig, onEvent: (NativeEvent) -> Unit): ExtractSummary {
+    fun extract(config: ExtractConfig, onEvent: (NativeEvent) -> Unit): ExtractSummary = runDmg {
         stopFlag.set(false)
         val file = File(config.archive)
         if (!file.isFile) throw EngineException("NOT_FOUND", "DMG file not found: ${file.name}")
@@ -287,7 +295,7 @@ object DmgArchiveEngine {
 
             for (item in items) {
                 if (stopFlag.get()) {
-                    return ExtractSummary(
+                    return@runDmg ExtractSummary(
                         paused = true,
                         kept = true,
                         itemCount = extractedCount,
@@ -394,7 +402,7 @@ object DmgArchiveEngine {
             ),
         )
 
-        return ExtractSummary(
+        return@runDmg ExtractSummary(
             paused = false,
             kept = config.keepArchive,
             itemCount = extractedCount,
