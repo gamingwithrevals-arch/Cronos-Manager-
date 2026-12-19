@@ -1130,7 +1130,7 @@ impl<'a> PkgEntryReader<'a> {
             (
                 Aes128::new_from_slice(&key).expect("16-byte CBC key"),
                 iv,
-                vec![0u8; 64 * 1024],
+                vec![0u8; 512 * 1024],
                 0usize,
                 0usize,
             )
