@@ -544,6 +544,14 @@ private val onboardingPerks: List<OnboardingPerk>
             summary = "Salvage intact files from half-downloaded or corrupted ZIP archives.",
             howItWorks = "If a download cuts off or fails to open, tap Salvage to recover every readable file inside without touching your original ZIP.",
         ),
+        OnboardingPerk(
+            category = PerkCategory.MagicSpace,
+            icon = Icons.Rounded.Archive,
+            accent = Color(0xFF34D399),
+            title = "Shrink-in-Place Compression",
+            summary = "Pack folders into ZIPs while removing source files as they are safely committed.",
+            howItWorks = "Toggle Keep source files off in the Create Archive sheet to pack with HatchZip shrink-in-place (journaled & resumable with your 1 GB safety shield), or keep it on for standard archives.",
+        ),
 
         // 2. Files & Share
         OnboardingPerk(
