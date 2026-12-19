@@ -20,6 +20,20 @@ use jni::{JNIEnv, JavaVM};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+static STATE_DIR_INIT: std::sync::Once = std::sync::Once::new();
+
+fn ensure_state_dir() {
+    STATE_DIR_INIT.call_once(|| {
+        if let Some(dir) = std::env::var_os("HATCHZIP_STATE_DIR") {
+            let path = PathBuf::from(dir);
+            if !path.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(&path);
+                session::set_state_dir(path);
+            }
+        }
+    });
+}
+
 static STOP: AtomicBool = AtomicBool::new(false);
 
 const MAX_LIST_ENTRIES: usize = 5000;
@@ -367,6 +381,7 @@ fn require_password(job: &engine::Job, password: Option<&str>) -> anyhow::Result
 }
 
 fn check_inner(cfg: CheckConfig) -> Result<Value> {
+    ensure_state_dir();
     let archive = PathBuf::from(&cfg.archive);
     let (primary, paths) = session::locate(&archive)?;
     let reads = Arc::new(Reads::default());
@@ -466,6 +481,7 @@ fn open_readonly(archive: &str, password: Option<&str>) -> Result<(engine::Job, 
 }
 
 fn list_inner(cfg: ArchiveConfig) -> Result<Value> {
+    ensure_state_dir();
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
     let (job, resuming) = open_readonly(&cfg.archive, password)?;
     let mut entries = Vec::new();
@@ -492,6 +508,7 @@ fn list_inner(cfg: ArchiveConfig) -> Result<Value> {
 }
 
 fn test_inner(cfg: ArchiveConfig, emitter: Arc<Emitter>) -> Result<Value> {
+    ensure_state_dir();
     STOP.store(false, Ordering::SeqCst);
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
     let (job, resuming) = open_readonly(&cfg.archive, password)?;
@@ -520,6 +537,7 @@ fn extract_inner(
     cfg: ExtractConfig,
     emitter: Arc<Emitter>,
 ) -> std::result::Result<Value, EngineError> {
+    ensure_state_dir();
     STOP.store(false, Ordering::SeqCst);
     let archive = PathBuf::from(&cfg.archive);
     let (primary, paths) = session::locate(&archive).map_err(EngineError::from)?;
@@ -721,6 +739,7 @@ fn extract_inner(
 }
 
 fn restore_inner(cfg: RestoreConfig) -> Result<Value> {
+    ensure_state_dir();
     let archive = PathBuf::from(&cfg.archive);
     let output = cfg
         .output
@@ -902,6 +921,7 @@ struct SalvageConfig {
 }
 
 fn do_salvage(cfg: SalvageConfig) -> Result<Value> {
+    ensure_state_dir();
     let archive = PathBuf::from(&cfg.archive);
     let output = cfg.output.filter(|s| !s.is_empty()).map(PathBuf::from);
     let salvaged = salvage::salvage_zip(&archive, output.as_deref(), cfg.keep_free)?;
