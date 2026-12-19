@@ -1339,16 +1339,6 @@ fun FileManagerScreen(
         }
     }
 
-    fun pasteClipboard() {
-        val clip = sel.clipboard ?: return
-        val targetPane = resolveSplitDestPane(clip.paths, activePane)
-        if (targetPane.category != null) {
-            message = "Open a folder to paste into."
-            return
-        }
-        startTransfer(clip.paths, clip.cut, targetPane.path)
-    }
-
     fun resolveSplitDestPane(paths: List<String>, fallback: PaneState): PaneState {
         if (!split || paths.isEmpty()) return fallback
         val inA = paths.any { p ->
@@ -1368,6 +1358,16 @@ fun FileManagerScreen(
             sel.sourcePaneIndex == 1 -> paneA
             else -> fallback
         }
+    }
+
+    fun pasteClipboard() {
+        val clip = sel.clipboard ?: return
+        val targetPane = resolveSplitDestPane(clip.paths, activePane)
+        if (targetPane.category != null) {
+            message = "Open a folder to paste into."
+            return
+        }
+        startTransfer(clip.paths, clip.cut, targetPane.path)
     }
 
     fun transferSelected(cut: Boolean, dest: PaneState) {
