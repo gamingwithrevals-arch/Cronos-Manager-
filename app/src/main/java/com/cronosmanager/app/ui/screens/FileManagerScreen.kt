@@ -2192,6 +2192,8 @@ fun FileManagerScreen(
                                     level = req.level,
                                     password = req.password,
                                     splitBytes = req.splitBytes,
+                                    keepSources = req.keepSources,
+                                    keepFree = viewModel.defaultKeepFree(),
                                 )
                             }
                             compressing = false
