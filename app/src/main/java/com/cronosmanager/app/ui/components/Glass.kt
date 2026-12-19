@@ -225,7 +225,7 @@ fun CronosBottomSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(start = 12.dp, end = 12.dp, bottom = 18.dp),
+                .padding(start = 12.dp, end = 12.dp, bottom = if (isLandscape) 8.dp else 18.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Column(
