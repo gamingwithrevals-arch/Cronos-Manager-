@@ -1,11 +1,10 @@
 [package]
 name = "hatchzip-core"
-description = "The Cronos Manager engine, a port of HatchZip 0.1.14: extract ZIP, 7z, tar, RAR, tar.xz/zst/bz2 and PS4 PKG archives in place."
-version = "0.1.14"
+description = "The Cronos Manager engine, powered by HatchZip 0.2.0: extract ZIP, 7z, tar, RAR, raw xz/zst, and PS4 PKG archives in place."
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/jacojayy/cronoszip"
 keywords = ["zip", "7z", "extract", "archive", "disk-space"]
 categories = ["compression", "filesystem"]
 
@@ -14,14 +13,15 @@ aes = "0.9.3"
 anyhow = "1.0.104"
 bzip2 = "0.6.1"
 crc32fast = "1.5.3"
+encoding_rs = "0.8.42"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 fs4 = "1.1.0"
 libz-rs-sys = "0.6.8"
-lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "optimization"] }
+lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization", "xz"] }
 rayon = "1.12.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-sevenz-rust2 = { version = "0.25.0", default-features = false, features = ["compress"] }
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["compress"] }
 sha2 = "0.11.1"
 tar = "0.4.46"
 unicode-normalization = "0.1.24"
@@ -30,6 +30,7 @@ zstd = "0.14.3"
 unrar-ng-sys = { version = "=0.7.7", optional = true }
 cbc = { version = "0.2.1", optional = true }
 pbkdf2 = { version = "0.13.0", optional = true }
+getrandom = { version = "0.4.3", optional = true }
 
 [features]
 default = [
@@ -48,13 +49,13 @@ sevenz-deflate = ["sevenz-rust2/deflate"]
 sevenz-lz4 = ["sevenz-rust2/lz4"]
 sevenz-ppmd = ["sevenz-rust2/ppmd"]
 sevenz-zstd = ["sevenz-rust2/zstd"]
-rar = ["dep:unrar-ng-sys", "dep:cbc", "dep:pbkdf2"]
+rar = ["dep:unrar-ng-sys", "dep:cbc", "dep:pbkdf2", "dep:getrandom"]
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Time"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Time"] }
 
 [dev-dependencies]
 tempfile = "3"
