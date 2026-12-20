@@ -1,122 +1,237 @@
 <div align="center">
 
-# Cronos Manager
+<!-- Animated Liquid-Glass Header Wave -->
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0B0E13,45:2D7CFD,100:36D4FF&height=140&section=header&animation=fadeIn" width="100%" />
 
-**One app. All your files. No compromises.**
+<!-- Animated Vector App Logo (Extracted Directly From App Code) -->
+<a href="../../releases">
+  <img src="assets/logo.svg" width="136" alt="Cronos Manager Logo" />
+</a>
 
-[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](../../releases)
-[![Engine](https://img.shields.io/badge/Engine-HatchZip%200.2.0%20(Rust)-F74C00?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/xevrion/hatchzip)
-[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-A78BFA?style=for-the-badge)](#license)
+<h1>Cronos Manager</h1>
 
-A high-performance Android file manager and low-storage archive suite by **[AizenEMU](https://youtube.com/@aizenemu)**, powered by the **HatchZip 0.2.0** Rust engine.
+<!-- Animated Hero Typing Tagline -->
+<a href="../../releases">
+  <img src="https://readme-typing-svg.demolab.com?font=Inter&weight=700&size=20&duration=2600&pause=900&color=36D4FF&center=true&vCenter=true&width=720&lines=One+App.+All+Your+Files.+No+Compromises.;Shrink-in-Place+Extraction+%26+Compression+for+Low+Storage;ZIP+%C2%B7+7Z+%C2%B7+RAR+%C2%B7+PS4+PKG+%C2%B7+macOS+DMG+%C2%B7+ISO;Powered+by+the+HatchZip+Rust+Engine" alt="Cronos Manager Tagline" />
+</a>
+
+<br/>
+
+<!-- Clean Badges (No Version Clutter) -->
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](../../releases)
+[![Engine](https://img.shields.io/badge/Engine-HatchZip%20(Rust)-F74C00?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/xevrion/hatchzip)
+[![UI](https://img.shields.io/badge/UI-Liquid--Glass-2D7CFD?style=for-the-badge&logo=materialdesign&logoColor=white)](#-liquid-glass-ui--in-app-updater)
+[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-A78BFA?style=for-the-badge)](#-license)
+
+<br/>
+
+<!-- Primary Action Bar -->
+[![Download](https://img.shields.io/badge/%E2%AC%87%20Download%20Latest%20APK-2D7CFD?style=for-the-badge&logo=github&logoColor=white)](../../releases)
+[![Discord](https://img.shields.io/badge/Bug%20Reports%20%26%20Feature%20Requests-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/pNcCY4sMqj)
+[![YouTube](https://img.shields.io/badge/AizenEMU-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtube.com/@aizenemu)
+
+<br/>
+
+<sub>Crafted & maintained by [**AizenEMU**](https://youtube.com/@aizenemu) · Join [**Discord**](https://discord.gg/pNcCY4sMqj) for bug reports, feature requests & community updates</sub>
 
 </div>
 
----
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:36D4FF,100:0B0E13&height=2" width="100%" />
 
-## Why Cronos Manager?
+## ⚡ Low-Storage Shrink-in-Place Magic
 
-Standard Android extractors require **double the free storage** to unpack massive files—meaning a 60 GB PC game archive demands 120 GB+ of total space.
+Normal Android extractors force you to keep **double the free space** — unpacking a 61 GB PC game archive requires 122 GB+ of total storage.
 
-**Cronos Manager** solves this with **shrink-in-place extraction and compression**. It safely trims archives piece by piece as files are extracted (or removes source files as they are committed during ZIP packing), backed by a **1 GB Safety Shield**, crash-safe journaling, and pause/resume support—all wrapped in a smooth, lightweight **Liquid-Glass** interface.
+**Cronos Manager** flips the script. Powered by the **HatchZip** Rust engine, it extracts from the end of the archive and **trims processed chunks off in real time** as files hit disk — backed by a **1 GB Safety Shield**, crash-safe journaling, and pause/resume.
 
----
+<div align="center">
+  <img src="assets/anim-shrink-in-place.svg" width="100%" alt="Animated Shrink-in-Place Extraction Demo" />
+</div>
 
-## Supported Archive & Image Formats
+<details>
+<summary><b>📊 See Real-World Storage Savings &amp; How It Works</b></summary>
 
-| Format | Extract | Shrink-in-Place | Create / Pack | Notes |
-| :--- | :---: | :---: | :---: | :--- |
-| **ZIP** | Yes | Yes (Extract & Pack) | Yes | Store → Max Deflate, **Extreme Zstd-19**, AES-256, Split volumes, ZIP Salvage |
-| **7Z** | Yes | Yes | Yes | Store → **Extreme LZMA2 Ultra (Level 9)**, solid mid-block pause/resume |
-| **RAR / RAR5** | Yes | Yes | — | Powered by UnRAR (`unrar-ng-sys`) |
-| **TAR / GZ / XZ / ZST / BZ2** | Yes | Yes | TAR & TAR.GZ | Includes raw `.xz` / `.zst` and multi-volume archives |
-| **PS4 `.pkg`** | Yes | Yes | — | Native Rust streaming extraction |
-| **macOS `.dmg`** | Yes | Yes | — | **HFS+ & APFS**, multi-core chunk decoding with RAM cap |
-| **macOS `.pkg` (XAR)** | Yes | Yes | — | Size-verified extraction before in-place truncation |
-| **`.iso` (ISO9660 / Joliet)** | Yes | Yes | — | Zero-copy `FileChannel.transferTo`, >4 GiB multi-extent support |
+<br/>
 
----
+1. **Pre-Flight Space Plan** — Scans the archive and free storage *before* writing a single byte, enforcing a 1 GB safety buffer.
+2. **Reverse Extraction** — Unpacks sections from the end forward so the archive can be safely truncated.
+3. **Progressive Space Recovery** — Every finished section is trimmed off the original archive immediately.
+4. **Pause, Resume & Restore** — Stop anytime, resume later (including solid 7Z mid-block), or restore a half-extracted archive.
 
-## How Low-Storage (Shrink-in-Place) Works
-
-1. **Pre-Flight Space Plan:** Analyses the archive and free space *before* writing a single byte, always enforcing a **1 GB Safety Shield** so your device never locks up.
-2. **Reverse Extraction:** Extracts sections starting from the end of the archive.
-3. **In-Place Trimming:** Once a section is safely written to disk, it is truncated off the source archive—freeing space immediately for the next section.
-4. **Pause, Resume & Restore:** Stop at any time without losing progress, resume later (including mid-block solid 7Z), or restore partially extracted archives back to their original state.
-
-### Real-World Storage Examples
-
-| Archive Size | Free Space Required (In-Place) |
+| Archive Size | Approx. Free Space Needed (In-Place) |
 | :--- | :--- |
 | **33 GB** | ~6 GB |
 | **61 GB** | ~21 GB |
 | **109 GB** | ~73 GB |
 
-*(Exact requirements depend on archive structure, largest single file, and compression ratio. Cronos Manager always calculates and displays the exact requirement before starting.)*
+<sub>Exact requirements depend on archive layout, compression ratio, and largest single file. Cronos always displays the exact plan before starting.</sub>
+
+</details>
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:2D7CFD,100:0B0E13&height=2" width="100%" />
+
+## 📦 Multi-Engine Format Support
+
+From everyday ZIPs to massive PC games, PS4 packages, macOS disk images, and zero-copy ISOs — handled natively without jumping between five different apps.
+
+<div align="center">
+  <img src="assets/anim-formats.svg" width="100%" alt="Animated Supported Archive and Disk Image Formats" />
+</div>
+
+<br/>
+
+| Format | Extract | Shrink-in-Place | Create / Pack | Specialty |
+| :--- | :---: | :---: | :---: | :--- |
+| **ZIP** | ✅ | ✅ *(Extract & Pack)* | ✅ | Store → **Extreme Zstd-19**, AES-256, Split volumes, **ZIP Salvage** |
+| **7Z** | ✅ | ✅ | ✅ | Store → **Extreme LZMA2 Ultra (Level 9)**, solid mid-block resume |
+| **RAR / RAR5** | ✅ | ✅ | — | Powered by the native UnRAR source engine |
+| **TAR / GZ / XZ / ZST / BZ2** | ✅ | ✅ | TAR & TAR.GZ | Streaming pack/unpack + multi-volume support |
+| **PS4 `.pkg`** | ✅ | ✅ | — | Native Rust streaming extraction |
+| **macOS `.dmg`** | ✅ | ✅ | — | **HFS+ & APFS**, multi-core chunk decoding with safe RAM cap |
+| **macOS `.pkg` (XAR)** | ✅ | ✅ | — | Size-verified extraction before truncation |
+| **`.iso` (ISO9660 / Joliet)** | ✅ | ✅ | — | Kernel zero-copy `FileChannel.transferTo`, >4 GB multi-extent support |
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:36D4FF,100:0B0E13&height=2" width="100%" />
+
+## 🗂️ Dual-Pane File Manager & Smart Navigation
+
+Fast, fluid, and built for massive folders — with zero clutter.
+
+<div align="center">
+  <img src="assets/anim-file-manager.svg" width="100%" alt="Animated Dual-Pane File Manager and Return-to-Folder Pulse" />
+</div>
+
+* **Dual-Pane Split View:** Browse two folders side by side and transfer files directly between them.
+* **Full Storage Access:** Internal storage, SD cards & USB OTG (SAF), plus **Shizuku & Root** for protected `Android/data` and `Android/obb` folders.
+* **Return-to-Folder White Pulse:** Automatically pulses and scrolls back to the exact folder you just exited so you never lose your spot.
+* **Top File Path Bar:** Toggleable right inside the 3-dot *Browser actions* menu to move breadcrumbs directly under your storage tabs.
+* **Low-Space Folder Move & Swipe Actions:** Moves huge folders file-by-file to save space; swipe left on any item to queue, rename, share, or delete.
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:2D7CFD,100:0B0E13&height=2" width="100%" />
+
+## 🧰 Live Compression Engine & Archive Superpowers
+
+<div align="center">
+  <img src="assets/anim-compression.svg" width="100%" alt="Animated Live Compression and Tasks Sync" />
+</div>
+
+* **Real Byte-Sampled Size Estimation:** Samples actual file data to give you a realistic size preview and space check before packing.
+* **Shrink-in-Place ZIP Packing:** Toggle *Keep source files* off to progressively free source files as they are safely committed into your ZIP.
+* **Live Tasks Tab & Cooperative Stop:** Track `MB/s` speed, percentage, and current file right in the **Tasks** tab and stop cleanly anytime.
+* **ZIP Rescue (Salvage):** Recover readable files from half-downloaded or broken ZIP archives without modifying the original.
+* **Floating Quick-Unzip Popup:** Tap any archive in your browser or download manager to inspect and extract right on top without switching apps.
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:36D4FF,100:0B0E13&height=2" width="100%" />
+
+## 🔥 Built-In Power Tools
+
+One lightweight app that replaces half your utilities folder.
+
+<div align="center">
+  <img src="assets/anim-power-tools.svg" width="100%" alt="Animated Power Tools Hub" />
+</div>
+
+* **Wi-Fi LAN Transfer (FTP):** Share files over local Wi-Fi at full speed with instant QR-code pairing — no cables, no mobile data.
+* **Interactive Storage Map & Cache Cleaner:** Spot massive folders and duplicate files visually with a treemap, plus clear junk cache safely.
+* **APK Inspector & XAPK/APKS Installer:** Inspect, back up installed apps, and install split APK bundles cleanly.
+* **Side-by-Side File Diff & Built-In Viewers:** Compare text files, configs, scripts, or APKs, and open videos, audio, PDFs, or code right inside the app.
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:2D7CFD,100:0B0E13&height=2" width="100%" />
+
+## 🎨 Liquid-Glass UI & In-App Updater
+
+<div align="center">
+  <img src="assets/anim-updater-ui.svg" width="100%" alt="Animated Liquid-Glass Themes and In-App GitHub Updater" />
+</div>
+
+* **Themes That Fit Your Style:** Cronos Blue Glass · Material You · Pure Material You · AMOLED Pitch Black · Light Mode · Full HSV Custom Color Wheel.
+* **Smart Keep-Screen-Awake:** Prevents Android from sleeping or throttling I/O during long extractions, compressions, and transfers.
+* **In-App GitHub Updater:** Automatically checks public GitHub Releases with a strict forward-only version guard, picks the right ABI APK, downloads inside the app, **auto-deletes the APK after install**, and includes a manual **Check for updates** button in Settings + a direct GitHub fallback.
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:36D4FF,100:0B0E13&height=2" width="100%" />
+
+## 📥 Installation & Requirements
+
+1. Open the **[Releases](../../releases)** page.
+2. Download the APK for your device:
+   * **`arm64-v8a`** — Modern 64-bit Android devices *(recommended)*.
+   * **`armeabi-v7a`** — Older 32-bit Android devices.
+3. Open the `.apk` and allow installation from unknown sources if prompted.
+4. *(Optional)* Verify integrity using the matching `.sha256` checksum file.
+
+| Requirement | Details |
+| :--- | :--- |
+| **Minimum OS** | Android 8.0 Oreo (API 26)+ |
+| **Recommended ABI** | `arm64-v8a` |
+| **Protected Directories** | Shizuku or Root *(Android 11+ `Android/data` & `Android/obb`)* |
+| **Native Engine** | HatchZip (Rust + JNI) |
+
+> [!WARNING]
+> **Shrink-in-place mode** modifies and removes the original archive or source files as data is safely committed. Leave **Keep archive / Keep source files** enabled if you want originals untouched.
+
+> [!TIP]
+> Found a bug or want a new feature? Hop into our [**Discord Server**](https://discord.gg/pNcCY4sMqj) — that's the fastest place to report issues and suggest ideas!
+
+<br/>
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0B0E13,50:2D7CFD,100:0B0E13&height=2" width="100%" />
+
+## 🛠️ Building from Source
+
+Hybrid **Kotlin (Jetpack Compose)** + **Rust (`cargo-ndk`)** project with automated GitHub Actions builds (JDK 17, R8 minification, ABI splits).
+
+```text
+CronosManager/
+├── assets/                   # Animated vector logo & README feature visuals
+├── app/                      # Kotlin + Jetpack Compose Android app
+│   └── src/main/java/
+├── rust/
+│   ├── cronoszip-jni/        # JNI bridge & compression engine
+│   ├── hatchzip-core/        # HatchZip core engine
+│   └── build-android.sh      # Android NDK cross-compile script
+└── .github/workflows/        # Automated Build & Release CI
+```
 
 ---
 
-### File Management
-* **Dual-Pane Split View:** Browse two folders side by side and copy/move directly between them.
-* **Full Storage Access:** Internal storage, SD cards & USB OTG via SAF, plus **Shizuku** and **Root** support for `Android/data` and `Android/obb`.
-* **Low-Space Folder Move:** Moves huge folders file-by-file, freeing space as it goes.
-* **Quick Navigation:** Optional **Top File Path Bar** (toggleable in Settings) and automatic **return-to-folder white pulse highlight** so you never lose your place when backing out of a folder.
-* **Swipe Actions & Batch Tools:** Swipe left to queue, rename, share, or delete; multi-select for batch copy, move, compress, extract, or compare.
+## 🙏 Credits & Open-Source Attributions
 
-### Archive Superpowers
-* **Live Compression Engine:** Create ZIP, 7Z, TAR, and TAR.GZ archives with **real byte-sampled size estimation**, **Extreme** compression (Zstd-19 / LZMA2-9), live MB/s progress, cooperative **Stop**, and full **Tasks** tab tracking.
-* **Shrink-in-Place Compression:** Toggle *Keep source files* off when packing a folder to ZIP to use HatchZip 0.2.0's journaled, resumable in-place packer.
-* **Rescue Broken ZIPs:** Salvage readable files from half-downloaded or corrupted ZIP archives without touching the original file.
-* **Floating Quick-Unzip Popup:** Tap an archive in your browser or download manager to inspect and extract it right on top without switching apps.
+Cronos Manager builds upon outstanding open-source work. All upstream copyrights and licenses remain with their respective authors:
 
-### Built-In Power Tools
-* **Wi-Fi LAN Transfer (FTP):** Share files at full local Wi-Fi speed with QR code pairing—no cables or mobile data.
-* **Storage Map & Cache Cleaner:** Interactive storage treemap to spot huge/duplicate files plus safe cache cleanup.
-* **APK Inspector & XAPK/APKS Installer:** Inspect, back up installed apps, and install split APK bundles.
-* **Side-by-Side File Diff:** Compare text files, game configs, scripts, or APKs.
-* **Built-In Viewers:** Integrated video player, audio player, PDF viewer, and text/code editor.
+| Project | Role | Author |
+| :--- | :--- | :--- |
+| [**cronoszip**](https://github.com/jacojayy/cronoszip) | Original Android app foundation | `jacojayy` |
+| [**HatchZip**](https://github.com/xevrion/hatchzip) | Rust low-storage archive engine (`hatchzip-core`) | `xevrion` |
+| [**Hatch**](https://github.com/Xnick417x/Hatch) | Half-extraction & 7Z compression reference | `Xnick417x` |
+| [**pkg-extractor-android**](https://github.com/not-so-vishal/pkg-extractor-android) | PS4 PKG extraction reference | `not-so-vishal` |
+| [**Machlator**](https://github.com/K1rAQu/Machlator) | macOS DMG, APFS, HFS+ & XAR extraction reference | `K1rAQu` |
 
-### Liquid-Glass UI & Personalization
-* **Themes:** Cronos Blue Glass, **Material You**, **Pure Material You**, **Light Mode**, **AMOLED Pitch Black**, and a full **HSV Custom Color Wheel**.
-* **Smart Keep-Screen-Awake:** Prevents your device from sleeping during long extractions, compressions, and transfers.
+**Core Libraries:** Jetpack Compose · AndroidX Media3 · ZXing · `apksig` · `zip` · `sevenz-rust2` · `flate2` · `zstd` · `lzma-rust2` · `tar` · UnRAR (`unrar-ng-sys` by Alexander Roshal / RARLAB).
+
+<sub>All third-party trademarks, copyrights, and licenses belong to their respective owners. If you are an upstream author and spot an attribution or licensing issue, please reach out on [**Discord**](https://discord.gg/pNcCY4sMqj) or open a GitHub Issue and it will be addressed promptly.</sub>
 
 ---
 
-## Important Notes & Requirements
+## 📜 License
 
-* **Minimum OS:** Android 8.0 Oreo (API 26) or newer.
-* **Backups:** Shrink-in-place mode intentionally modifies and removes the original archive/source files as it progresses. Keep **Keep the archive / Keep source files** enabled if you want originals untouched.
-* **Protected Folders:** Android 11+ restricts `Android/data` and `Android/obb`; authorize **Shizuku** or **Root** in Settings if you need access to those directories.
+* **[LICENSE-MIT](LICENSE-MIT)** & **[LICENSE-APACHE](LICENSE-APACHE)** — Project code and dual-licensed Rust components.
+* **[LICENSE-UNRAR](LICENSE-UNRAR)** — Bundled UnRAR source code for RAR decompression only (may not be used to recreate a RAR compression algorithm).
 
----
+<div align="center">
 
-## Building from Source
+<br/>
 
-Cronos Manager uses a hybrid **Kotlin (Jetpack Compose)** + **Rust (JNI via `cargo-ndk`)** architecture and builds automatically via **GitHub Actions** (`.github/workflows/build.yml`).
+[![Download](https://img.shields.io/badge/%E2%AC%87%20GitHub%20Releases-2D7CFD?style=for-the-badge&logo=github&logoColor=white)](../../releases)
+[![Discord](https://img.shields.io/badge/Join%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/pNcCY4sMqj)
+[![Star](https://img.shields.io/badge/%E2%AD%90%20Star%20Repo-F59E0B?style=for-the-badge)](../../stargazers)
 
-* **Android App:** Kotlin, Jetpack Compose, Gradle (JDK 17, Android SDK, R8 minification & ABI splits).
-* **Native Engine:** Rust (`rust/cronoszip-jni` & `rust/hatchzip-core`), compiled for `arm64-v8a` and `armeabi-v7a` using Android NDK (`rust/build-android.sh`).
+<!-- Animated Liquid-Glass Footer Wave -->
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:36D4FF,55:2D7CFD,100:0B0E13&height=115&section=footer" width="100%" />
 
----
-
-## Credits & Upstream Attributions
-
-Cronos Manager stands on the shoulders of awesome open-source projects. Full credit and copyright for all upstream code remain with their respective authors:
-
-* **Project Maintainer & Android Redesign:** [AizenEMU](https://youtube.com/@aizenemu)
-* **App Foundation:** Built upon **[cronoszip](https://github.com/jacojayy/cronoszip)** by `jacojayy`
-* **HatchZip Rust Engine Upstream:** **[hatchzip](https://github.com/xevrion/hatchzip)** by `xevrion` (`hatchzip-core` 0.2.0)
-* **Half-Extraction & 7z Compression Reference:** **[Hatch](https://github.com/Xnick417x/Hatch)** by `Xnick417x`
-* **PS4 PKG Extraction Reference:** **[pkg-extractor-android](https://github.com/not-so-vishal/pkg-extractor-android)** by `not-so-vishal`
-* **macOS DMG / APFS / HFS+ / XAR PKG Extraction Reference:** **[Machlator](https://github.com/K1rAQu/Machlator)** by `K1rAQu`
-* **RAR Extraction:** Powered by the **UnRAR** source library (`unrar-ng-sys`) by Alexander Roshal / RARLAB
-* **Open-Source Libraries:** Jetpack Compose, AndroidX Media3, ZXing, `apksig`, `zip`, `sevenz-rust2`, `flate2`, `zstd`, `lzma-rust2`, and `tar`.
-
-> **Attribution & License Notice:** All third-party trademarks, copyrights, and upstream source licenses belong to their respective owners. If you are an upstream author and believe any attribution, copyright notice, or license file needs adjustment, please open an Issue and it will be addressed promptly.
-
----
-
-## License
-
-* **[LICENSE-APACHE](LICENSE-APACHE)** and **[LICENSE-MIT](LICENSE-MIT)** cover the project's own code and dual-licensed Rust components.
-* **[LICENSE-UNRAR](LICENSE-UNRAR)** covers the bundled UnRAR source code used for RAR extraction. Per the UnRAR license, this code may only be used for RAR decompression and must not be used to recreate a RAR compression algorithm.
+</div>
