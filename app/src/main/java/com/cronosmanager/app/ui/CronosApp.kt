@@ -157,6 +157,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val extraction by viewModel.extraction.collectAsState()
     val batchState by BatchExtractor.state.collectAsState()
     val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val activeCompression by LiveTaskStore.compression.collectAsState()
     val cacheProgress by CacheCleaner.progress.collectAsState()
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
@@ -186,8 +187,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         Routes.Settings -> MainTab.Settings
         else -> null
     }
-    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || cacheProgress?.running == true
-    KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null)
+    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || activeCompression != null || cacheProgress?.running == true
+    KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null || activeCompression != null)
 
     LaunchedEffect(homeExitArmed) {
         if (homeExitArmed) {
