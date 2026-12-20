@@ -38,10 +38,6 @@ object FileTransfer {
     fun isCancelled(token: AtomicBoolean? = null): Boolean =
         (token?.get() == true) || activeToken.get().get()
 
-    fun resetCancel() {
-        activeToken.set(AtomicBoolean(false))
-    }
-
     private class Tally {
         var bytes = 0L
         var items = 0

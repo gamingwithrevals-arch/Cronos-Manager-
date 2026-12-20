@@ -67,30 +67,12 @@ object SafStorage {
             null
         }
     }
-    fun childTreeUri(parentTree: Uri, childDocumentId: String): Uri? {
-        val authority = parentTree.authority ?: return null
-        return DocumentsContract.buildTreeDocumentUri(authority, childDocumentId)
-    }
-
-    fun parentTreeUri(treeUri: Uri): Uri? {
-        val documentId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
-        val parentId = when {
-            documentId.contains('/') -> documentId.substringBeforeLast('/')
-            documentId.contains(':') -> documentId.substringBefore(':') + ":"
-            else -> return null
-        }
-        if (parentId.isBlank() || parentId == documentId) return null
-        val authority = treeUri.authority ?: return null
-        return DocumentsContract.buildTreeDocumentUri(authority, parentId)
-    }
 
     fun displayName(context: Context, treeUri: Uri): String? {
         val documentId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
         val documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId)
         return queryName(context, documentUri)
     }
-
-    fun documentName(context: Context, documentUri: Uri): String? = queryName(context, documentUri)
 
     fun locationLabel(context: Context, location: String): String =
         if (!isSaf(location)) location
@@ -150,34 +132,8 @@ object SafStorage {
 
     fun move(context: Context, sourceDocument: Uri, destTree: Uri, name: String): Result<Uri> {
         val copy = copy(context, sourceDocument, destTree, name)
-        return copy.onSuccess { delete(context, sourceDocument) }
-    }
-
-    fun copyFromFile(context: Context, source: File, destTree: Uri, name: String): Result<Uri> = runCatching {
-        val resolver = context.contentResolver
-        val mime = if (source.isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else "application/octet-stream"
-        if (source.isDirectory) {
-            throw IllegalStateException("Copying folders into a document provider is not supported yet.")
-        }
-        val target = DocumentsContract.createDocument(
-            resolver,
-            parentDocumentUri(destTree),
-            mime,
-            name,
-        ) ?: throw IllegalStateException("The item could not be copied.")
-        source.inputStream().use { input ->
-            resolver.openOutputStream(target)?.use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
-                ?: throw IllegalStateException("The destination could not be opened.")
-        }
-        target
-    }
-
-    fun copyToFile(context: Context, sourceDocument: Uri, destDir: File, name: String): Result<File> = runCatching {
-        val target = uniqueFile(destDir, name)
-        context.contentResolver.openInputStream(sourceDocument)?.use { input ->
-            FileOutputStream(target).use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
-        } ?: throw IllegalStateException("The source could not be opened.")
-        target
+        val target = copy.getOrElse { return copy }
+        return delete(context, sourceDocument).map { target }
     }
 
     /** Copies a SAF document into the app cache so the archive engine can read a real path. */

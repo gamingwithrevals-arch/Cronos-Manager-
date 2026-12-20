@@ -783,30 +783,3 @@ suspend fun findDuplicateFiles(
     StorageAnalyzerCache.saveDuplicates(rootPath, duplicateGroups)
     duplicateGroups
 }
-
-suspend fun analyzeStorage(
-    root: File,
-    largeThresholdBytes: Long = 100L * 1024L * 1024L,
-    context: Context? = null,
-    onProgress: suspend (String) -> Unit = {},
-): StorageBreakdown {
-    if (context != null) {
-        onProgress("Scanning storage...")
-        val (report, _) = deepAnalyzeStorage(context, root, largeThresholdBytes)
-        return report
-    }
-    return withContext(Dispatchers.IO) {
-        val topFolders = root.listFiles()
-            .orEmpty()
-            .filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
-            .map { it.name to FileTools.folderSize(it) }
-            .sortedByDescending { it.second }
-        StorageBreakdown(
-            totalScannedBytes = topFolders.sumOf { it.second },
-            folderSizes = topFolders,
-            largeFiles = emptyList(),
-            duplicateGroups = emptyList(),
-            deepScanned = true,
-        )
-    }
-}

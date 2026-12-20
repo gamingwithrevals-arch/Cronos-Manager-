@@ -45,16 +45,6 @@ object Compressor {
         }
     }
 
-    fun compress(output: String, inputs: List<String>, store: Boolean): Result<CompressSummary> =
-        compressAdvanced(
-            output = output,
-            inputs = inputs,
-            format = ArchiveFormat.Zip,
-            level = if (store) CompressionLevel.Store else CompressionLevel.Normal,
-            password = null,
-            splitBytes = 0L,
-        )
-
     fun compressAdvanced(
         output: String,
         inputs: List<String>,

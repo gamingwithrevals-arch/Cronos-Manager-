@@ -28,9 +28,6 @@ object SafTree {
             .isSuccess
     }
 
-    fun isGranted(context: Context, treeUri: Uri): Boolean =
-        context.contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isReadPermission }
-
     fun canWrite(context: Context, treeUri: Uri): Boolean =
         context.contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
 
