@@ -66,6 +66,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.cronosmanager.app.ExternalArchiveBridge
 import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.AppUpdateInfo
+import com.cronosmanager.app.data.AppUpdater
 import com.cronosmanager.app.data.BatchExtractor
 import com.cronosmanager.app.data.BrowserMode
 import com.cronosmanager.app.data.CheckData
@@ -91,6 +93,7 @@ import com.cronosmanager.app.ui.components.cronosPushExit
 import com.cronosmanager.app.ui.components.PlanBar
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
+import com.cronosmanager.app.ui.screens.AppUpdateDialog
 import com.cronosmanager.app.ui.screens.ArchiveDetailsScreen
 import com.cronosmanager.app.ui.screens.ArchiveViewerScreen
 import com.cronosmanager.app.ui.screens.BatchExtractScreen
@@ -177,6 +180,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     var password by remember { mutableStateOf("") }
     var noSpaceCheck by remember { mutableStateOf<CheckData?>(null) }
     var homeExitArmed by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        AppUpdater.cleanupInstalledApks(appContext)
+        AppUpdater.checkForUpdate().onSuccess { update ->
+            if (update != null) availableUpdate = update
+        }
+    }
 
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
@@ -629,6 +640,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     }
                 }
         }
+    }
+
+    availableUpdate?.let { updateInfo ->
+        AppUpdateDialog(
+            info = updateInfo,
+            onDismiss = { availableUpdate = null },
+        )
     }
 }
 
