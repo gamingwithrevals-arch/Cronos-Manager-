@@ -80,6 +80,7 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
@@ -4078,6 +4079,30 @@ private fun BrowserActionsDialog(
                         Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                     Switch(checked = showHidden, onCheckedChange = onToggleHidden)
+                }
+
+                val sheetContext = LocalContext.current
+                val pathBarTop = AppPrefs.pathBarAtTop
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(GlassWhite.copy(alpha = 0.05f))
+                        .bounceClick(pressedScale = 0.97f) { AppPrefs.setPathBarAtTop(sheetContext, !pathBarTop) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.SwapVert, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("File path bar at top", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                        Text("Place the folder path bar under storage tabs", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    }
+                    Switch(
+                        checked = pathBarTop,
+                        onCheckedChange = { AppPrefs.setPathBarAtTop(sheetContext, it) },
+                    )
                 }
 
                 BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
