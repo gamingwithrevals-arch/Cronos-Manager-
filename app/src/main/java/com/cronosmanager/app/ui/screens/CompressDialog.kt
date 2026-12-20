@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,6 +58,8 @@ import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
+import com.cronosmanager.app.ui.theme.Danger
+import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.formatBytes
@@ -90,6 +93,8 @@ private val splitPresets = listOf(
 
 private data class SampleScanResult(
     val totalBytes: Long,
+    val largestFileBytes: Long,
+    val freeBytes: Long,
     val fileCount: Int,
     val deflateFastRatio: Double,
     val deflateNormalRatio: Double,
@@ -101,22 +106,30 @@ private data class SampleScanResult(
  * and runs real Deflate compression on those bytes so estimates reflect real content
  * (including APKs with uncompressed native .so libraries, game assets, etc.).
  */
-private fun sampleRealCompressibility(inputs: List<String>, fallbackCount: Int): SampleScanResult {
+private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fallbackCount: Int): SampleScanResult {
     val allFiles = ArrayList<File>()
     var totalBytes = 0L
+    var largestFileBytes = 0L
     fun walk(f: File) {
         if (f.isDirectory) {
             f.listFiles()?.forEach { walk(it) }
         } else if (f.isFile) {
             val len = f.length().coerceAtLeast(0L)
             totalBytes += len
+            if (len > largestFileBytes) largestFileBytes = len
             if (len > 0L) allFiles.add(f)
         }
     }
     inputs.forEach { walk(File(it)) }
 
+    val freeBytes = runCatching {
+        var cur: File? = File(destDir)
+        while (cur != null && !cur.exists()) cur = cur.parentFile
+        StatFs((cur ?: File("/storage/emulated/0")).absolutePath).availableBytes
+    }.getOrDefault(0L)
+
     if (totalBytes <= 0L || allFiles.isEmpty()) {
-        return SampleScanResult(totalBytes, fallbackCount, 1.0, 1.0, 1.0)
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, fallbackCount, 1.0, 1.0, 1.0)
     }
 
     // Collect up to 512 KiB of representative slices across the largest files
@@ -154,7 +167,7 @@ private fun sampleRealCompressibility(inputs: List<String>, fallbackCount: Int):
 
     val sample = sampleOut.toByteArray()
     if (sample.isEmpty()) {
-        return SampleScanResult(totalBytes, allFiles.size.coerceAtLeast(fallbackCount), 1.0, 1.0, 1.0)
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), 1.0, 1.0, 1.0)
     }
 
     fun measureDeflate(level: Int): Double {
@@ -180,6 +193,8 @@ private fun sampleRealCompressibility(inputs: List<String>, fallbackCount: Int):
     val max = measureDeflate(9)
     return SampleScanResult(
         totalBytes = totalBytes,
+        largestFileBytes = largestFileBytes,
+        freeBytes = freeBytes,
         fileCount = allFiles.size.coerceAtLeast(fallbackCount),
         deflateFastRatio = fast,
         deflateNormalRatio = normal,
@@ -247,6 +262,8 @@ fun CompressDialog(
 
     var scanning by remember { mutableStateOf(inputs.isNotEmpty()) }
     var totalSourceBytes by remember { mutableLongStateOf(0L) }
+    var largestFileBytes by remember { mutableLongStateOf(0L) }
+    var freeBytes by remember { mutableLongStateOf(0L) }
     var totalEntries by remember { mutableIntStateOf(count) }
     var fastRatio by remember { mutableDoubleStateOf(1.0) }
     var normalRatio by remember { mutableDoubleStateOf(1.0) }
@@ -255,9 +272,11 @@ fun CompressDialog(
     LaunchedEffect(inputs, destDir, keepFree) {
         scanning = true
         val scan = withContext(Dispatchers.IO) {
-            sampleRealCompressibility(inputs, count)
+            sampleRealCompressibility(inputs, destDir, count)
         }
         totalSourceBytes = scan.totalBytes
+        largestFileBytes = scan.largestFileBytes
+        freeBytes = scan.freeBytes
         totalEntries = scan.fileCount
         fastRatio = scan.deflateFastRatio
         normalRatio = scan.deflateNormalRatio
@@ -299,6 +318,12 @@ fun CompressDialog(
     } else {
         0
     }
+    val peakNeeded = if (isTrueShrinkInPlace) {
+        (largestFileBytes + 8L * 1024L * 1024L).coerceAtMost(estOutputBytes.coerceAtLeast(largestFileBytes))
+    } else {
+        estOutputBytes
+    }
+    val fits = freeBytes >= peakNeeded + keepFree
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
         Column(
@@ -386,6 +411,31 @@ fun CompressDialog(
                     ArchiveStatBox(
                         label = "SAVED",
                         value = if (scanning) "…" else if (savedPercent > 0) "-$savedPercent%" else "0%",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                val spaceColor = if (scanning) CronosCyan else if (fits) Success else Danger
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(spaceColor.copy(alpha = 0.10f))
+                        .border(0.8.dp, spaceColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = when {
+                            scanning -> "Checking free space…"
+                            fits -> "Fits safely · Peak ${formatBytes(peakNeeded)} / Free ${formatBytes(freeBytes)}"
+                            else -> "Low space · Needs ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} reserve)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (scanning) TextSecondary else spaceColor,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                 }
