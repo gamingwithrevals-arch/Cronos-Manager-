@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.cronosmanager.app.data.AppIconManager
 import com.cronosmanager.app.ui.CronosApp
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
 
@@ -20,6 +21,13 @@ class MainActivity : ComponentActivity() {
             CronosManagerTheme {
                 CronosApp()
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            AppIconManager.applyPendingIfNeeded(this)
         }
     }
 }
