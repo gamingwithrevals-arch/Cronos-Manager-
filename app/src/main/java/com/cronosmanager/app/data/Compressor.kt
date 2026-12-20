@@ -1,6 +1,7 @@
 package com.cronosmanager.app.data
 
 import com.cronosmanager.app.engine.NativeBridge
+import com.cronosmanager.app.engine.NativeEventCallback
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -28,8 +29,22 @@ enum class CompressionLevel(val level: Int, val label: String) {
 
 data class CompressSummary(val entries: Int, val bytes: Long)
 
-/** Builds ZIP, 7Z, TAR, or TAR.GZ archives with compression levels, AES-256 passwords, and volume splitting. */
+data class CompressProgress(
+    val done: Long = 0L,
+    val total: Long = 0L,
+    val current: String? = null,
+)
+
+/** Builds ZIP, 7Z, TAR, or TAR.GZ archives with compression levels, AES-256 passwords, volume splitting, and live progress. */
 object Compressor {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun cancel() {
+        if (NativeBridge.loaded) {
+            NativeBridge.nativeCancel()
+        }
+    }
+
     fun compress(output: String, inputs: List<String>, store: Boolean): Result<CompressSummary> =
         compressAdvanced(
             output = output,
@@ -49,6 +64,7 @@ object Compressor {
         splitBytes: Long = 0L,
         keepSources: Boolean = true,
         keepFree: Long = DEFAULT_KEEP_FREE,
+        onProgress: (CompressProgress) -> Unit = {},
     ): Result<CompressSummary> = runCatching {
         if (!NativeBridge.loaded) {
             throw IllegalStateException("The compression engine is not available in this build.")
@@ -70,8 +86,19 @@ object Compressor {
             put("keepSources", keepSources)
             put("keepFree", keepFree)
         }.toString()
-        val envelope = Json { ignoreUnknownKeys = true }
-            .decodeFromString<ApiEnvelope>(NativeBridge.nativeCompress(config))
+        val callback = NativeEventCallback { raw ->
+            val ev = runCatching { json.decodeFromString<NativeEvent>(raw) }.getOrNull() ?: return@NativeEventCallback
+            if (ev.type == "progress") {
+                onProgress(
+                    CompressProgress(
+                        done = ev.done,
+                        total = ev.total,
+                        current = ev.current,
+                    ),
+                )
+            }
+        }
+        val envelope = json.decodeFromString<ApiEnvelope>(NativeBridge.nativeCompress(config, callback))
         if (!envelope.ok) {
             throw IllegalStateException(envelope.message.ifBlank { "Compression failed." })
         }

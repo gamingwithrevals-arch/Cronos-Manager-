@@ -1,6 +1,7 @@
 package com.cronosmanager.app.data
 
 import com.cronosmanager.app.data.dmg.DmgArchiveEngine
+import com.cronosmanager.app.data.dmg.IsoArchiveEngine
 import com.cronosmanager.app.data.dmg.XarPkgEngine
 import com.cronosmanager.app.engine.NativeBridge
 import com.cronosmanager.app.engine.NativeEventCallback
@@ -18,18 +19,21 @@ class ArchiveRepository {
     fun check(config: CheckConfig): CheckData = when {
         DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.check(config)
         XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.check(config)
+        IsoArchiveEngine.isIso(config.archive) -> IsoArchiveEngine.check(config)
         else -> decode(native { NativeBridge.nativeCheck(json.encodeToString(config)) })
     }
 
     fun list(config: ArchiveConfig): ListData = when {
         DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.list(config)
         XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.list(config)
+        IsoArchiveEngine.isIso(config.archive) -> IsoArchiveEngine.list(config)
         else -> decode(native { NativeBridge.nativeList(json.encodeToString(config)) })
     }
 
     fun test(config: ArchiveConfig, onEvent: (NativeEvent) -> Unit): TestSummary = when {
         DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.test(config, onEvent)
         XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.test(config, onEvent)
+        IsoArchiveEngine.isIso(config.archive) -> IsoArchiveEngine.test(config, onEvent)
         else -> decode(
             native {
                 NativeBridge.nativeTest(
@@ -43,6 +47,7 @@ class ArchiveRepository {
     fun extract(config: ExtractConfig, onEvent: (NativeEvent) -> Unit): ExtractSummary = when {
         DmgArchiveEngine.isDmg(config.archive) -> DmgArchiveEngine.extract(config, onEvent)
         XarPkgEngine.isMacXarPkg(config.archive) -> XarPkgEngine.extract(config, onEvent)
+        IsoArchiveEngine.isIso(config.archive) -> IsoArchiveEngine.extract(config, onEvent)
         else -> decode(
             native {
                 NativeBridge.nativeExtract(
@@ -62,6 +67,7 @@ class ArchiveRepository {
     fun cancel() {
         DmgArchiveEngine.cancel()
         XarPkgEngine.cancel()
+        IsoArchiveEngine.cancel()
         if (NativeBridge.loaded) NativeBridge.nativeCancel()
     }
 
