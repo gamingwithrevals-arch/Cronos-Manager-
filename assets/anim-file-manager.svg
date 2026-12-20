@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 200" width="820" height="200">
+  <defs>
+    <linearGradient id="fmBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </linearGradient>
+    <style>
+      .t-h { font: 700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #F8FAFC; }
+      .t-m { font: 600 12px 'JetBrains Mono', ui-monospace, monospace; fill: #CBD5E1; }
+      .t-c { font: 700 11px 'JetBrains Mono', ui-monospace, monospace; fill: #36D4FF; }
+      .t-s { font: 500 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #94A3B8; }
+      .pulse-folder {
+        animation: whitePulse 3.2s ease-in-out infinite;
+      }
+      .fly-packet {
+        animation: flyRight 2.8s ease-in-out infinite;
+      }
+      @keyframes whitePulse {
+        0%, 100% { fill: #FFFFFF; fill-opacity: 0.04; stroke: #FFFFFF; stroke-opacity: 0.08; }
+        35% { fill: #FFFFFF; fill-opacity: 0.24; stroke: #FFFFFF; stroke-opacity: 0.65; }
+        55% { fill: #FFFFFF; fill-opacity: 0.08; stroke: #FFFFFF; stroke-opacity: 0.25; }
+        75% { fill: #FFFFFF; fill-opacity: 0.20; stroke: #FFFFFF; stroke-opacity: 0.55; }
+      }
+      @keyframes flyRight {
+        0% { transform: translateX(0px); opacity: 0; }
+        20% { opacity: 1; }
+        80% { opacity: 1; }
+        100% { transform: translateX(52px); opacity: 0; }
+      }
+    </style>
+  </defs>
+
+  <rect x="2" y="2" width="816" height="196" rx="18" fill="url(#fmBg)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Top Breadcrumb Path Bar -->
+  <rect x="24" y="16" width="772" height="28" rx="10" fill="#1E293B" fill-opacity="0.65" stroke="#36D4FF" stroke-opacity="0.35"/>
+  <text x="40" y="34" class="t-c">Internal  &gt;  Download  &gt;  PC_Games</text>
+  <text x="580" y="34" class="t-s">Top Path Bar (Toggleable in 3-dot Menu)</text>
+
+  <!-- Left Pane -->
+  <rect x="24" y="56" width="356" height="126" rx="14" fill="#111827" stroke="#36D4FF" stroke-opacity="0.45"/>
+  <text x="40" y="77" class="t-h">Pane A · Internal Storage</text>
+  <!-- Return-to-folder white pulse row -->
+  <rect class="pulse-folder" x="36" y="88" width="332" height="34" rx="9" stroke-width="1.2"/>
+  <text x="50" y="109" class="t-m">Download  (Return-to-Folder Pulse)</text>
+  <rect x="36" y="130" width="332" height="34" rx="9" fill="#FFFFFF" fill-opacity="0.03"/>
+  <text x="50" y="151" class="t-s">Drivers_8S_Gen4 · Swipe Left for Actions</text>
+
+  <!-- Transfer Arrow Between Panes -->
+  <line x1="388" y1="119" x2="432" y2="119" stroke="#2D7CFD" stroke-width="2" stroke-dasharray="4 4"/>
+  <circle class="fly-packet" cx="386" cy="119" r="5" fill="#36D4FF"/>
+
+  <!-- Right Pane -->
+  <rect x="440" y="56" width="356" height="126" rx="14" fill="#111827" stroke="#1E293B"/>
+  <text x="456" y="77" class="t-h">Pane B · SD Card / Shizuku / Root</text>
+  <rect x="452" y="88" width="332" height="34" rx="9" fill="#2D7CFD" fill-opacity="0.14" stroke="#2D7CFD" stroke-opacity="0.4"/>
+  <text x="466" y="109" class="t-m">Android/data  ·  Shizuku / Root</text>
+  <rect x="452" y="130" width="332" height="34" rx="9" fill="#FFFFFF" fill-opacity="0.03"/>
+  <text x="466" y="151" class="t-s">Low-Space Folder Move (File-by-File)</text>
+</svg>

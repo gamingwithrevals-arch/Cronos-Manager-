@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#0B0E13"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#36D4FF"/>
+      <stop offset="50%" stop-color="#2D7CFD"/>
+      <stop offset="100%" stop-color="#36D4FF"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <style>
+      .float-logo {
+        animation: floatY 3.6s ease-in-out infinite;
+        transform-origin: 120px 120px;
+      }
+      .pulse-ring {
+        animation: ringPulse 3.6s ease-in-out infinite;
+        transform-origin: 120px 120px;
+      }
+      .fold-glow {
+        animation: foldPulse 2.8s ease-in-out infinite;
+      }
+      @keyframes floatY {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-6px); }
+      }
+      @keyframes ringPulse {
+        0%, 100% { opacity: 0.45; transform: scale(0.98); }
+        50% { opacity: 0.95; transform: scale(1.02); }
+      }
+      @keyframes foldPulse {
+        0%, 100% { opacity: 0.88; }
+        50% { opacity: 1; }
+      }
+    </style>
+  </defs>
+
+  <!-- Outer Ambient Aura -->
+  <rect class="pulse-ring" x="18" y="18" width="204" height="204" rx="52" fill="none" stroke="url(#ringGrad)" stroke-width="3" filter="url(#glow)"/>
+
+  <!-- Floating Squircle & Exact Vector Logo -->
+  <g class="float-logo">
+    <rect x="24" y="24" width="192" height="192" rx="46" fill="url(#bgGrad)" stroke="#1E293B" stroke-width="2"/>
+    <rect x="26" y="26" width="188" height="188" rx="44" fill="none" stroke="#36D4FF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+    <!-- Exact paths from ic_launcher_foreground.xml scaled from 512x512 into 184x184 centered -->
+    <g transform="translate(28, 28) scale(0.359375)">
+      <path fill="#F4F5FA" d="M128,120.5 A18,18 0 0,1 146,102.5 H193 A8,8 0 0,1 200.5,107 L217,127.75 L128,216.75 Z"/>
+      <path fill="#F4F5FA" d="M128,230 H210 A20,20 0 0,0 230,210 V128 H352 A32,32 0 0,1 384,160 V233 H317 C302,206 282,192 256,192 A64,55 0 0,0 192,247 V290.5 A64,55 0 0,0 256,345.5 C282,345.5 302,331.5 317,304.25 H384 V377.5 A32,32 0 0,1 352,409.5 H160 A32,32 0 0,1 128,377.5 Z"/>
+      <g class="fold-glow">
+        <path fill="#36D4FF" d="M230,128 V210 A20,20 0 0,1 210,230 H128 Z"/>
+        <path fill="#2D7CFD" d="M230,128 L213.5,203.5 A10,10 0 0,1 203.5,213.5 L128,230 Z"/>
+      </g>
+    </g>
+  </g>
+</svg>

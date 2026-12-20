@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 170" width="820" height="170">
+  <defs>
+    <linearGradient id="tBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </linearGradient>
+    <style>
+      .t-h { font: 700 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #F8FAFC; }
+      .t-s { font: 500 11.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #94A3B8; }
+      .t-c { font: 700 11px 'JetBrains Mono', ui-monospace, monospace; fill: #36D4FF; }
+      .wave { animation: wPulse 2.4s ease-in-out infinite; }
+      .scan { animation: scanY 3s ease-in-out infinite; }
+      @keyframes wPulse {
+        0%, 100% { opacity: 0.25; }
+        50% { opacity: 1; }
+      }
+      @keyframes scanY {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(24px); }
+      }
+    </style>
+  </defs>
+
+  <rect x="2" y="2" width="816" height="166" rx="18" fill="url(#tBg)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Tile 1: Wi-Fi LAN FTP -->
+  <rect x="20" y="20" width="184" height="130" rx="14" fill="#111827" stroke="#36D4FF" stroke-opacity="0.35"/>
+  <circle class="wave" cx="44" cy="44" r="10" fill="#36D4FF" fill-opacity="0.22" stroke="#36D4FF"/>
+  <text x="62" y="49" class="t-h">Wi-Fi FTP</text>
+  <text x="34" y="80" class="t-c">QR Code Pairing</text>
+  <text x="34" y="102" class="t-s">Full-speed LAN transfer</text>
+  <text x="34" y="120" class="t-s">Zero cables · Zero data</text>
+
+  <!-- Tile 2: Storage Map -->
+  <rect x="218" y="20" width="184" height="130" rx="14" fill="#111827" stroke="#2D7CFD" stroke-opacity="0.35"/>
+  <rect class="wave" x="234" y="34" width="18" height="18" rx="4" fill="#2D7CFD"/>
+  <text x="260" y="49" class="t-h">Storage Map</text>
+  <text x="232" y="80" class="t-c">Visual Treemap</text>
+  <text x="232" y="102" class="t-s">Spot huge folders fast</text>
+  <text x="232" y="120" class="t-s">+ Safe Cache Cleaner</text>
+
+  <!-- Tile 3: APK & XAPK -->
+  <rect x="416" y="20" width="184" height="130" rx="14" fill="#111827" stroke="#34D399" stroke-opacity="0.35"/>
+  <rect class="wave" x="432" y="34" width="18" height="18" rx="5" fill="#34D399"/>
+  <text x="458" y="49" class="t-h">APK &amp; XAPK</text>
+  <text x="430" y="80" class="t-c">Inspect &amp; Install</text>
+  <text x="430" y="102" class="t-s">Split APK bundles</text>
+  <text x="430" y="120" class="t-s">App backup &amp; signing</text>
+
+  <!-- Tile 4: Diff & Viewers -->
+  <rect x="614" y="20" width="186" height="130" rx="14" fill="#111827" stroke="#A78BFA" stroke-opacity="0.35"/>
+  <line class="scan" x1="628" y1="36" x2="648" y2="36" stroke="#A78BFA" stroke-width="2.5"/>
+  <text x="658" y="49" class="t-h">Diff &amp; View</text>
+  <text x="628" y="80" class="t-c">Built-In Suite</text>
+  <text x="628" y="102" class="t-s">Side-by-side file diff</text>
+  <text x="628" y="120" class="t-s">Video · Audio · PDF · Code</text>
+</svg>

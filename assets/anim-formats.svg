@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 175" width="820" height="175">
+  <defs>
+    <linearGradient id="fBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </linearGradient>
+    <style>
+      .t-h { font: 700 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #F8FAFC; }
+      .t-p { font: 700 12px 'JetBrains Mono', ui-monospace, monospace; fill: #E2E8F0; }
+      .t-s { font: 500 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #94A3B8; }
+      .p1 { animation: glowCard 4s ease-in-out infinite 0s; }
+      .p2 { animation: glowCard 4s ease-in-out infinite 0.5s; }
+      .p3 { animation: glowCard 4s ease-in-out infinite 1.0s; }
+      .p4 { animation: glowCard 4s ease-in-out infinite 1.5s; }
+      .p5 { animation: glowCard 4s ease-in-out infinite 2.0s; }
+      .p6 { animation: glowCard 4s ease-in-out infinite 2.5s; }
+      .p7 { animation: glowCard 4s ease-in-out infinite 3.0s; }
+      .p8 { animation: glowCard 4s ease-in-out infinite 3.5s; }
+      @keyframes glowCard {
+        0%, 100% { stroke-opacity: 0.25; fill-opacity: 0.55; }
+        50% { stroke-opacity: 0.95; fill-opacity: 0.9; }
+      }
+    </style>
+  </defs>
+
+  <rect x="2" y="2" width="816" height="171" rx="18" fill="url(#fBg)" stroke="#1E293B" stroke-width="1.5"/>
+  <text x="26" y="32" class="t-h">Multi-Engine Archive &amp; Disk-Image Suite (Powered by HatchZip Rust)</text>
+
+  <!-- Row 1 -->
+  <g>
+    <rect class="p1" x="26" y="48" width="182" height="48" rx="12" fill="#111C33" stroke="#36D4FF" stroke-width="1.4"/>
+    <text x="40" y="69" class="t-p">ZIP / Zstd-19</text>
+    <text x="40" y="86" class="t-s">In-Place · AES-256 · Salvage</text>
+  </g>
+  <g>
+    <rect class="p2" x="220" y="48" width="182" height="48" rx="12" fill="#111C33" stroke="#2D7CFD" stroke-width="1.4"/>
+    <text x="234" y="69" class="t-p">7Z / LZMA2-9</text>
+    <text x="234" y="86" class="t-s">Solid Mid-Block Resume</text>
+  </g>
+  <g>
+    <rect class="p3" x="414" y="48" width="182" height="48" rx="12" fill="#111C33" stroke="#A78BFA" stroke-width="1.4"/>
+    <text x="428" y="69" class="t-p">RAR / RAR5</text>
+    <text x="428" y="86" class="t-s">UnRAR Native Engine</text>
+  </g>
+  <g>
+    <rect class="p4" x="608" y="48" width="186" height="48" rx="12" fill="#111C33" stroke="#34D399" stroke-width="1.4"/>
+    <text x="622" y="69" class="t-p">TAR / XZ / ZST</text>
+    <text x="622" y="86" class="t-s">GZ · BZ2 · Multi-Volume</text>
+  </g>
+
+  <!-- Row 2 -->
+  <g>
+    <rect class="p5" x="26" y="108" width="182" height="48" rx="12" fill="#111C33" stroke="#F59E0B" stroke-width="1.4"/>
+    <text x="40" y="129" class="t-p">PS4 .PKG</text>
+    <text x="40" y="146" class="t-s">Native Rust Streaming</text>
+  </g>
+  <g>
+    <rect class="p6" x="220" y="108" width="182" height="48" rx="12" fill="#111C33" stroke="#38BDF8" stroke-width="1.4"/>
+    <text x="234" y="129" class="t-p">macOS .DMG</text>
+    <text x="234" y="146" class="t-s">HFS+ &amp; APFS Multi-Core</text>
+  </g>
+  <g>
+    <rect class="p7" x="414" y="108" width="182" height="48" rx="12" fill="#111C33" stroke="#EC4899" stroke-width="1.4"/>
+    <text x="428" y="129" class="t-p">macOS .PKG</text>
+    <text x="428" y="146" class="t-s">XAR Size-Verified</text>
+  </g>
+  <g>
+    <rect class="p8" x="608" y="108" width="186" height="48" rx="12" fill="#111C33" stroke="#36D4FF" stroke-width="1.4"/>
+    <text x="622" y="129" class="t-p">.ISO Zero-Copy</text>
+    <text x="622" y="146" class="t-s">FileChannel · &gt;4 GB</text>
+  </g>
+</svg>

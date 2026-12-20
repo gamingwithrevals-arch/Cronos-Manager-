@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 175" width="820" height="175">
+  <defs>
+    <linearGradient id="cBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#090C12"/>
+    </linearGradient>
+    <linearGradient id="pFill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2D7CFD"/>
+      <stop offset="100%" stop-color="#36D4FF"/>
+    </linearGradient>
+    <style>
+      .t-h { font: 700 15px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #F8FAFC; }
+      .t-c { font: 700 12px 'JetBrains Mono', ui-monospace, monospace; fill: #36D4FF; }
+      .t-g { font: 700 12px 'JetBrains Mono', ui-monospace, monospace; fill: #34D399; }
+      .t-s { font: 500 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #94A3B8; }
+      .prog-bar { animation: fillProg 4.5s ease-in-out infinite; }
+      .dot-live { animation: liveBlink 1.4s ease-in-out infinite; }
+      @keyframes fillProg {
+        0% { width: 40px; }
+        85% { width: 740px; }
+        100% { width: 40px; }
+      }
+      @keyframes liveBlink {
+        0%, 100% { opacity: 0.3; }
+        50% { opacity: 1; }
+      }
+    </style>
+  </defs>
+
+  <rect x="2" y="2" width="816" height="171" rx="18" fill="url(#cBg)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <circle class="dot-live" cx="34" cy="30" r="6" fill="#36D4FF"/>
+  <text x="48" y="35" class="t-h">Compressing GameBackup.zip  ·  Live Tasks Tab Sync</text>
+  <rect x="652" y="16" width="142" height="26" rx="13" fill="#2D7CFD" fill-opacity="0.2" stroke="#36D4FF" stroke-opacity="0.5"/>
+  <text x="670" y="33" class="t-c">ZSTD-19 EXTREME</text>
+
+  <!-- Progress Track -->
+  <rect x="26" y="56" width="768" height="16" rx="8" fill="#1E293B"/>
+  <rect class="prog-bar" x="26" y="56" width="40" height="16" rx="8" fill="url(#pFill)"/>
+
+  <!-- Telemetry Pills -->
+  <rect x="26" y="92" width="244" height="58" rx="12" fill="#111827" stroke="#1E293B"/>
+  <text x="40" y="114" class="t-c">Real Byte-Sampled Estimate</text>
+  <text x="40" y="134" class="t-s">Predicts final archive size before packing</text>
+
+  <rect x="288" y="92" width="244" height="58" rx="12" fill="#111827" stroke="#1E293B"/>
+  <text x="302" y="114" class="t-g">Shrink-in-Place ZIP Pack</text>
+  <text x="302" y="134" class="t-s">Frees source files safely as committed</text>
+
+  <rect x="550" y="92" width="244" height="58" rx="12" fill="#111827" stroke="#1E293B"/>
+  <text x="564" y="114" class="t-c">Cooperative Stop + Rescue</text>
+  <text x="564" y="134" class="t-s">Clean cancel + Floating Quick-Unzip</text>
+</svg>
