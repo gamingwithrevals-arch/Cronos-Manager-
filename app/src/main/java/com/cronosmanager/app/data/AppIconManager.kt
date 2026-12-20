@@ -16,9 +16,15 @@ enum class AppIconStyle(val aliasSuffix: String) {
 
 /**
  * Syncs the Android home-screen launcher icon with the user's selected theme / accent color
- * via manifest activity-aliases (DONT_KILL_APP).
+ * via manifest activity-aliases.
+ *
+ * Updates are deferred until the app moves to the background (MainActivity.onStop) so
+ * changing themes or dragging the color wheel never kicks the user out of the app.
  */
 object AppIconManager {
+    @Volatile
+    private var pendingSync: Boolean = false
+
     fun resolveStyle(mode: ThemeMode, lightMode: Boolean, customColor: Int): AppIconStyle {
         if (lightMode) return AppIconStyle.Light
         if (mode != ThemeMode.Custom) return AppIconStyle.Default
@@ -36,7 +42,15 @@ object AppIconManager {
         }
     }
 
-    fun syncWithPrefs(context: Context) {
+    /** Marks the launcher icon to be synced silently the next time the app goes to background. */
+    fun markPendingSync() {
+        pendingSync = true
+    }
+
+    /** Applies the pending icon change safely in onStop() when the user leaves the app. */
+    fun applyPendingIfNeeded(context: Context) {
+        if (!pendingSync) return
+        pendingSync = false
         val target = resolveStyle(AppPrefs.themeMode, AppPrefs.lightMode, AppPrefs.customThemeColor)
         apply(context, target)
     }

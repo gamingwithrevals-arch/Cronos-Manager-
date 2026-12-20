@@ -74,7 +74,7 @@ object AppPrefs {
             .putBoolean(KEY_AMOLED, value)
             .apply { if (value) putBoolean(KEY_LIGHT_MODE, false) }
             .apply()
-        AppIconManager.syncWithPrefs(context)
+        AppIconManager.markPendingSync()
     }
 
     fun setLightMode(context: Context, value: Boolean) {
@@ -85,7 +85,7 @@ object AppPrefs {
             .putBoolean(KEY_LIGHT_MODE, value)
             .apply { if (value) putBoolean(KEY_AMOLED, false) }
             .apply()
-        AppIconManager.syncWithPrefs(context)
+        AppIconManager.markPendingSync()
     }
 
     fun setShowHidden(context: Context, value: Boolean) {
@@ -116,7 +116,7 @@ object AppPrefs {
         load(context)
         themeMode = mode
         preferences(context).edit().putString(KEY_THEME_MODE, mode.name).apply()
-        AppIconManager.syncWithPrefs(context)
+        AppIconManager.markPendingSync()
     }
 
     fun setCustomThemeColor(context: Context, argb: Int) {
@@ -127,7 +127,7 @@ object AppPrefs {
             .putInt(KEY_CUSTOM_THEME_COLOR, argb)
             .putString(KEY_THEME_MODE, ThemeMode.Custom.name)
             .apply()
-        AppIconManager.syncWithPrefs(context)
+        AppIconManager.markPendingSync()
     }
 
     private fun preferences(context: Context) =
