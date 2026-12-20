@@ -15,6 +15,8 @@ android {
         targetSdk = 35
         versionCode = (System.currentTimeMillis() / 60_000L).toInt()
         versionName = System.getenv("CRONOSZIP_VERSION_NAME") ?: "0.5.1"
+        val githubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "gamingwithrevals-arch/cronos_manager-").trim()
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
         resourceConfigurations += listOf("en")
 
     }
