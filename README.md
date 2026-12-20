@@ -18,11 +18,6 @@
 <br/>
 
 <!-- Clean Badges (No Version Clutter) -->
-[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](../../releases)
-[![Engine](https://img.shields.io/badge/Engine-HatchZip%20(Rust)-F74C00?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/xevrion/hatchzip)
-[![UI](https://img.shields.io/badge/UI-Liquid--Glass-2D7CFD?style=for-the-badge&logo=materialdesign&logoColor=white)](#-liquid-glass-ui--in-app-updater)
-[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-A78BFA?style=for-the-badge)](#-license)
-
 <br/>
 
 <!-- Primary Action Bar -->
