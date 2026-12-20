@@ -119,6 +119,7 @@ fun prettyFormat(format: String): String = when (format.lowercase()) {
     "rar" -> "RAR"
     "pkg" -> "PKG"
     "dmg" -> "DMG"
+    "iso" -> "ISO"
     else -> format.uppercase(Locale.US)
 }
 
@@ -128,7 +129,7 @@ fun isArchive(name: String): Boolean {
         lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.xz") ||
         lower.endsWith(".txz") || lower.endsWith(".tar.zst") || lower.endsWith(".tzst") ||
         lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") ||
-        lower.endsWith(".rar") || lower.endsWith(".pkg") || lower.endsWith(".dmg") || lower.endsWith(".z01") ||
+        lower.endsWith(".rar") || lower.endsWith(".pkg") || lower.endsWith(".dmg") || lower.endsWith(".iso") || lower.endsWith(".z01") ||
         lower.endsWith(".exe")
     ) {
         return true
