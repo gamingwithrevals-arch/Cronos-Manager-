@@ -211,6 +211,8 @@ data class SetupOptions(
 
 data class ExtractionState(
     val running: Boolean = false,
+    val archive: String = "",
+    val extractedCount: Int = 0,
     val phase: String = "idle",
     val message: String = "",
     val done: Long = 0,
