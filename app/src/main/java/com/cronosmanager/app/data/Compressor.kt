@@ -23,6 +23,7 @@ enum class CompressionLevel(val level: Int, val label: String) {
     Fast(1, "Fast"),
     Normal(6, "Normal"),
     Maximum(9, "Max"),
+    Extreme(10, "Extreme"),
 }
 
 data class CompressSummary(val entries: Int, val bytes: Long)
