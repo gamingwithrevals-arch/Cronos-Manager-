@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.ArchiveFormat
+import com.cronosmanager.app.data.CompressProgress
 import com.cronosmanager.app.data.CompressionLevel
 import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
 import com.cronosmanager.app.ui.components.CronosBottomSheet
@@ -252,6 +254,9 @@ fun CompressDialog(
     inputs: List<String> = emptyList(),
     destDir: String = "/storage/emulated/0",
     keepFree: Long = DEFAULT_KEEP_FREE,
+    progress: CompressProgress? = null,
+    speedBps: Long = 0L,
+    onCancelCompress: () -> Unit = {},
 ) {
     var format by remember { mutableStateOf(ArchiveFormat.Zip) }
     var level by remember { mutableStateOf(CompressionLevel.Normal) }
@@ -598,9 +603,62 @@ fun CompressDialog(
             }
         }
 
+        if (busy) {
+            Spacer(Modifier.height(10.dp))
+            val done = progress?.done ?: 0L
+            val total = (progress?.total ?: totalSourceBytes).coerceAtLeast(1L)
+            val frac = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            val pct = (frac * 100f).toInt()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(18.dp, glow = CronosCyan)
+                    .padding(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (speedBps > 0L) "Packing · ${formatBytes(speedBps)}/s" else "Packing…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { frac },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                    color = CronosCyan,
+                    trackColor = Color.White.copy(alpha = 0.10f),
+                )
+                Spacer(Modifier.height(5.dp))
+                val cur = progress?.current?.takeIf { it.isNotBlank() }
+                Text(
+                    text = if (cur != null) "${formatBytes(done)} / ${formatBytes(total)} · $cur" else "${formatBytes(done)} / ${formatBytes(total)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SecondaryButton(text = "Cancel", modifier = Modifier.weight(0.38f), onClick = { if (!busy) onCancel() })
+            SecondaryButton(
+                text = if (busy) "Stop" else "Cancel",
+                modifier = Modifier.weight(0.38f),
+                onClick = { if (busy) onCancelCompress() else onCancel() },
+            )
             PrimaryButton(
                 text = if (busy) "Packing…" else "Compress archive",
                 modifier = Modifier.weight(0.62f),

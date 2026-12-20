@@ -131,6 +131,7 @@ import com.cronosmanager.app.data.BatchExtractor
 import com.cronosmanager.app.data.BatchItem
 import com.cronosmanager.app.data.BatchState
 import com.cronosmanager.app.data.BatchStatus
+import com.cronosmanager.app.data.CompressProgress
 import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.ConflictPolicy
 import com.cronosmanager.app.data.FileDetails
@@ -295,7 +296,7 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     Downloads("Downloads", emptySet(), "No recent files found in Downloads."),
     Compress(
         "Archives",
-        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "txz", "bz2", "tbz2", "tbz", "zst", "tzst", "z01", "pkg", "dmg"),
+        setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "txz", "bz2", "tbz2", "tbz", "zst", "tzst", "z01", "pkg", "dmg", "iso"),
         "No supported archives found in internal storage.",
     ),
 }
@@ -891,6 +892,8 @@ fun FileManagerScreen(
     var zipDestDir by remember { mutableStateOf(root) }
     var zipName by remember { mutableStateOf("Archive.zip") }
     var compressing by remember { mutableStateOf(false) }
+    var compressProgress by remember { mutableStateOf<CompressProgress?>(null) }
+    var compressSpeedBps by remember { mutableLongStateOf(0L) }
     var confirmDelete by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
@@ -2176,6 +2179,9 @@ fun FileManagerScreen(
             inputs = zipInputs,
             destDir = zipDestDir,
             keepFree = viewModel.defaultKeepFree(),
+            progress = compressProgress,
+            speedBps = compressSpeedBps,
+            onCancelCompress = { Compressor.cancel() },
             onCompress = { req ->
                 val typed = req.fileName.trim()
                 when {
@@ -2186,6 +2192,9 @@ fun FileManagerScreen(
                         val output = File(zipDestDir, typed).absolutePath
                         val inputs = zipInputs
                         compressing = true
+                        compressProgress = CompressProgress()
+                        compressSpeedBps = 0L
+                        val startMs = System.currentTimeMillis()
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
                                 Compressor.compressAdvanced(
@@ -2197,9 +2206,19 @@ fun FileManagerScreen(
                                     splitBytes = req.splitBytes,
                                     keepSources = req.keepSources,
                                     keepFree = viewModel.defaultKeepFree(),
+                                    onProgress = { p ->
+                                        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                                        val bps = (p.done * 1000L) / elapsedMs
+                                        scope.launch {
+                                            compressProgress = p
+                                            compressSpeedBps = bps
+                                        }
+                                    },
                                 )
                             }
                             compressing = false
+                            compressProgress = null
+                            compressSpeedBps = 0L
                             showCompress = false
                             sel.selecting = false
                             sel.selected.clear()
