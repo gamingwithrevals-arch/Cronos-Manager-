@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.components
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -147,6 +149,7 @@ private fun BottomNavItem(
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
+    val haptic = LocalHapticFeedback.current
     val tintColor by animateColorAsState(
         targetValue = if (selected) CronosCyan else TextSecondary,
         animationSpec = tween(170),
@@ -167,7 +170,10 @@ private fun BottomNavItem(
         modifier = modifier
             .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
-            .bounceClick(pressedScale = 0.92f, onClick = onClick)
+            .bounceClick(pressedScale = 0.92f) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

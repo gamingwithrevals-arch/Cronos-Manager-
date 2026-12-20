@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.components
 
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -107,7 +108,7 @@ fun FastScrollbar(
                         ),
                     ),
                 )
-                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(50))
+                .border(1.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.26f) else Color.White.copy(alpha = 0.45f), RoundedCornerShape(50))
                 .pointerInput(totalItems, trackHeightPx) {
                     detectVerticalDragGestures(
                         onDragStart = {
