@@ -95,6 +95,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -307,6 +308,8 @@ private class PaneState(initialPath: String) {
     var path by mutableStateOf(initialPath)
     var category by mutableStateOf<Category?>(null)
     val history = mutableStateListOf<String>()
+    var lastExitedPath by mutableStateOf<String?>(null)
+    var lastExitedSeq by mutableIntStateOf(0)
 }
 
 private class PaneData {
@@ -421,18 +424,36 @@ private fun upTargetOf(pane: PaneState): String? {
 }
 
 private fun PaneState.openFolder(target: String) {
-    if (path.isNotBlank() && path != target) history.add(path)
+    val prev = path
+    val normTarget = target.trimEnd('/')
+    if (!SafStorage.isSaf(prev) && !SafStorage.isSaf(target) && prev.startsWith("$normTarget/")) {
+        val childName = prev.removePrefix("$normTarget/").substringBefore('/')
+        if (childName.isNotEmpty()) {
+            lastExitedPath = "$normTarget/$childName"
+            lastExitedSeq++
+        } else {
+            lastExitedPath = null
+        }
+    } else {
+        lastExitedPath = null
+    }
+    if (prev.isNotBlank() && prev != target) history.add(prev)
     category = null
     path = target
 }
 
 private fun PaneState.goUp(): Boolean {
     val target = upTargetOf(this) ?: return false
+    val exited = path
     if (SafStorage.isSaf(path) && history.lastOrNull() == target) {
         history.removeAt(history.lastIndex)
     }
     category = null
     path = target
+    if (exited.isNotBlank() && exited != target) {
+        lastExitedPath = exited
+        lastExitedSeq++
+    }
     return true
 }
 
@@ -1639,6 +1660,25 @@ fun FileManagerScreen(
             }
             Spacer(Modifier.height(6.dp))
         }
+        val showTopBreadcrumb = AppPrefs.pathBarAtTop && granted && !searchOpen && activeTransfer == null
+        AnimatedVisibility(
+            visible = showTopBreadcrumb,
+            enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+        ) {
+            Column {
+                BreadcrumbBar(
+                    path = activePane.path,
+                    root = root,
+                    categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                    fallbackTitle = pathTitle(context, activePane.path),
+                    canGoUp = upTarget != null,
+                    onUp = { up(activePane) },
+                    onNavigate = { target -> navigate(activePane, target) },
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
         AnimatedVisibility(
             visible = searchOpen,
             enter = expandVertically(tween(200)) + fadeIn(tween(160)),
@@ -1924,7 +1964,7 @@ fun FileManagerScreen(
             }
         }
 
-        val showBreadcrumb = granted && !searchOpen && activeTransfer == null
+        val showBreadcrumb = !AppPrefs.pathBarAtTop && granted && !searchOpen && activeTransfer == null
         val showCommandDock = granted && activeTransfer == null && sel.clipboard == null && !sel.selecting
 
         if (landscape && showBreadcrumb && showCommandDock) {
@@ -2489,6 +2529,22 @@ private fun PaneView(
         listState.scrollToItem(0)
     }
 
+    LaunchedEffect(pane.path, pane.lastExitedPath, pane.lastExitedSeq, data.entries) {
+        val exited = pane.lastExitedPath ?: return@LaunchedEffect
+        val idx = data.entries.indexOfFirst { it.path == exited }
+        if (idx >= 0) {
+            val targetIdx = if (hasUp) idx + 1 else idx
+            val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+            if (!visible) {
+                listState.scrollToItem((targetIdx - 2).coerceAtLeast(0))
+            }
+            delay(1_150L)
+            if (pane.lastExitedPath == exited) {
+                pane.lastExitedPath = null
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .glassSurface(if (compact) 18.dp else 20.dp)
@@ -2636,6 +2692,7 @@ private fun PaneView(
                                 selecting = sel.selecting,
                                 checked = item.path in selectedSet,
                                 isNew = item.path in highlightSet,
+                                returnHighlightSeq = if (item.path == pane.lastExitedPath) pane.lastExitedSeq else 0,
                                 compact = compact,
                                 canRename = category == null,
                                 swipedOpen = swipedPath == item.path,
@@ -4073,6 +4130,7 @@ private fun EntryRow(
     selecting: Boolean,
     checked: Boolean,
     isNew: Boolean,
+    returnHighlightSeq: Int = 0,
     compact: Boolean,
     canRename: Boolean,
     swipedOpen: Boolean,
@@ -4099,6 +4157,19 @@ private fun EntryRow(
     val scope = rememberCoroutineScope()
     val revealPx = with(density) { 150.dp.toPx() }
     val offsetX = remember(item.path) { Animatable(0f) }
+    val pulseAlpha = remember(item.path) { Animatable(0f) }
+
+    LaunchedEffect(returnHighlightSeq) {
+        if (returnHighlightSeq <= 0) {
+            pulseAlpha.snapTo(0f)
+            return@LaunchedEffect
+        }
+        pulseAlpha.snapTo(0f)
+        pulseAlpha.animateTo(0.24f, tween(170))
+        pulseAlpha.animateTo(0.08f, tween(160))
+        pulseAlpha.animateTo(0.20f, tween(170))
+        pulseAlpha.animateTo(0f, tween(380))
+    }
 
     LaunchedEffect(swipedOpen, compact) {
         val target = if (swipedOpen && !compact) -revealPx else 0f
@@ -4191,6 +4262,19 @@ private fun EntryRow(
                     .then(swipeModifier)
                     .clip(RoundedCornerShape(12.dp))
                     .background(rowBg)
+                    .then(
+                        if (pulseAlpha.value > 0.005f) {
+                            Modifier
+                                .background(Color.White.copy(alpha = pulseAlpha.value))
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = (pulseAlpha.value * 1.8f).coerceAtMost(0.55f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .bounceCombinedClick(
                         pressedScale = 0.982f,
                         onClick = onTap,
