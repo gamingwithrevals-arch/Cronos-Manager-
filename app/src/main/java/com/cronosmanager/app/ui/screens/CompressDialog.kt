@@ -53,6 +53,7 @@ import com.cronosmanager.app.data.ArchiveFormat
 import com.cronosmanager.app.data.CompressProgress
 import com.cronosmanager.app.data.CompressionLevel
 import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
+import com.cronosmanager.app.ui.KeepScreenOn
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.GlassChip
 import com.cronosmanager.app.ui.components.PrimaryButton
@@ -258,6 +259,7 @@ fun CompressDialog(
     speedBps: Long = 0L,
     onCancelCompress: () -> Unit = {},
 ) {
+    KeepScreenOn(active = busy)
     var format by remember { mutableStateOf(ArchiveFormat.Zip) }
     var level by remember { mutableStateOf(CompressionLevel.Normal) }
     var password by remember { mutableStateOf("") }

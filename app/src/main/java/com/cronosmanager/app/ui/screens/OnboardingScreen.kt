@@ -440,7 +440,7 @@ private fun WelcomeStep() {
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "A super smooth, smart, and safe way to manage files, unpack huge ZIP, 7Z, RAR, PKG & macOS DMG archives, and share over Wi-Fi — all in one app.",
+            text = "A super smooth, smart, and safe way to manage files, unpack huge ZIP, 7Z, RAR, PKG, ISO & macOS DMG archives, and share over Wi-Fi — all in one app.",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
             textAlign = TextAlign.Center,
@@ -509,7 +509,7 @@ private val onboardingPerks: List<OnboardingPerk>
             icon = Icons.Rounded.Archive,
             accent = CronosCyan,
             title = "Shrink-as-You-Unzip",
-            summary = "Unpack huge ZIP, 7Z, RAR, TAR, XZ, ZST, PS4 PKG & macOS DMG/PKG files even when storage is almost full.",
+            summary = "Unpack huge ZIP, 7Z, RAR, TAR, XZ, ZST, ISO, PS4 PKG & macOS DMG/PKG files even when storage is almost full.",
             howItWorks = "Normal apps need double the space. Cronos shrinks archives piece by piece while unpacking — with multi-core speed for macOS DMG images (HFS+ & APFS) so massive games fit easily!",
         ),
         OnboardingPerk(
@@ -549,7 +549,7 @@ private val onboardingPerks: List<OnboardingPerk>
             icon = Icons.Rounded.Archive,
             accent = Color(0xFF34D399),
             title = "Shrink-in-Place Compression",
-            summary = "Pack folders into ZIPs while removing source files as they are safely committed.",
+            summary = "Pack with Extreme Zstd/LZMA2 ratios, live speed progress, or shrink-in-place folder ZIPs.",
             howItWorks = "Toggle Keep source files off in the Create Archive sheet to pack with HatchZip shrink-in-place (journaled & resumable with your 1 GB safety shield), or keep it on for standard archives.",
         ),
 

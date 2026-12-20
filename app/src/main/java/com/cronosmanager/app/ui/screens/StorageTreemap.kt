@@ -409,7 +409,7 @@ private fun treemapAccent(node: TreemapNode, share: Float): Color {
     val ext = node.name.substringAfterLast('.', "").lowercase()
     return when {
         share >= 0.30f -> Warning
-        ext in setOf("zip", "7z", "rar", "pkg", "dmg", "tar", "gz", "tgz", "xz", "zst", "bz2") -> CronosCyan
+        ext in setOf("zip", "7z", "rar", "pkg", "dmg", "iso", "tar", "gz", "tgz", "xz", "zst", "bz2") -> CronosCyan
         ext in setOf("apk", "xapk", "apks") -> Success
         ext in setOf("mp4", "mkv", "mov", "webm", "avi", "mp3", "flac", "wav") -> Color(0xFFA855F7)
         else -> Color(0xFF38BDF8)
