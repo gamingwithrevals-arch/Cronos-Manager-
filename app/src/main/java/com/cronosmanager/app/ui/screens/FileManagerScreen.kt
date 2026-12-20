@@ -4289,11 +4289,12 @@ private fun EntryRow(
                     .background(rowBg)
                     .then(
                         if (pulseAlpha.value > 0.005f) {
+                            val pulseBase = if (IsLightTheme) CronosCyan else Color.White
                             Modifier
-                                .background(Color.White.copy(alpha = pulseAlpha.value))
+                                .background(pulseBase.copy(alpha = pulseAlpha.value))
                                 .border(
                                     width = 1.dp,
-                                    color = Color.White.copy(alpha = (pulseAlpha.value * 1.8f).coerceAtMost(0.55f)),
+                                    color = pulseBase.copy(alpha = (pulseAlpha.value * 1.8f).coerceAtMost(0.55f)),
                                     shape = RoundedCornerShape(12.dp),
                                 )
                         } else {

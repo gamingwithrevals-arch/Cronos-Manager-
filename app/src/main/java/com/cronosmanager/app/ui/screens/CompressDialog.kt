@@ -1,10 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.theme.IsLightTheme
+import com.cronosmanager.app.ui.components.bounceClick
 import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -466,7 +467,7 @@ fun CompressDialog(
                 )
 
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
                 Spacer(Modifier.height(10.dp))
 
                 Text("FORMAT", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
@@ -479,7 +480,7 @@ fun CompressDialog(
 
                 if (format != ArchiveFormat.Tar) {
                     Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
                     Spacer(Modifier.height(10.dp))
 
                     Text("COMPRESSION LEVEL", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
@@ -508,7 +509,7 @@ fun CompressDialog(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
                 Spacer(Modifier.height(10.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -540,7 +541,7 @@ fun CompressDialog(
                 }
 
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
                 Spacer(Modifier.height(8.dp))
 
                 // Collapsible Advanced section (Password + Split Volumes)
@@ -553,7 +554,7 @@ fun CompressDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { showAdvanced = !showAdvanced }
+                        .bounceClick(pressedScale = 0.98f) { showAdvanced = !showAdvanced }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

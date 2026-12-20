@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -252,7 +253,7 @@ fun TasksScreen(
                     progress = { prog.fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = Color.White.copy(alpha = 0.08f),
+                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -302,7 +303,7 @@ fun TasksScreen(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = Color.White.copy(alpha = 0.08f),
+                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -356,7 +357,7 @@ fun TasksScreen(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosBlue,
-                    trackColor = Color.White.copy(alpha = 0.08f),
+                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                 )
                 Spacer(Modifier.height(10.dp))
                 batch.items.forEach { item ->
@@ -435,13 +436,13 @@ fun TasksScreen(
                         progress = { fraction },
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.08f),
+                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                     )
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.08f),
+                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -492,13 +493,13 @@ fun TasksScreen(
                         progress = { fraction },
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.08f),
+                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                     )
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.08f),
+                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -532,7 +533,7 @@ fun TasksScreen(
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                 history.forEachIndexed { index, entry ->
                     if (index > 0) {
-                        Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(0.6.dp).background(Color.White.copy(alpha = 0.07f)))
+                        Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.07f)))
                     }
                     TaskHistoryRow(entry = entry, onClick = { viewModel.checkArchive(entry.path) })
                 }

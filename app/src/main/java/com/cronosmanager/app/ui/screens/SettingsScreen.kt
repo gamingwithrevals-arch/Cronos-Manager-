@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -496,7 +499,7 @@ private fun SettingDivider() {
             .fillMaxWidth()
             .padding(start = 46.dp)
             .height(0.6.dp)
-            .background(Color.White.copy(alpha = 0.07f)),
+            .background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.07f)),
     )
 }
 
@@ -509,10 +512,14 @@ private fun SettingSwitch(
     last: Boolean = false,
     enabled: Boolean = true,
 ) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .bounceClick(enabled = enabled, pressedScale = 0.98f) { onCheckedChange(!checked) }
+            .bounceClick(enabled = enabled, pressedScale = 0.98f) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onCheckedChange(!checked)
+            }
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -523,7 +530,7 @@ private fun SettingSwitch(
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
-    if (!last) Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.07f)))
+    if (!last) Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.07f)))
 }
 
 private fun hasNotificationPermission(context: Context): Boolean {
