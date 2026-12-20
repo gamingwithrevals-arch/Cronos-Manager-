@@ -301,6 +301,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         lastSampleAt = SystemClock.elapsedRealtime()
         _extraction.value = ExtractionState(
             running = true,
+            archive = config.archive,
+            extractedCount = 0,
             phase = "preparing",
             message = "Opening the archive and checking the space plan",
             total = check?.totalSize ?: 0L,
@@ -402,7 +404,10 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             }
             "log" -> event.message?.let { appendLog(it) }
             "file" -> event.current?.let { file ->
-                _extraction.update { it.copy(currentFile = file) }
+                _extraction.update { state ->
+                    val nextCount = if (file != state.currentFile) state.extractedCount + 1 else state.extractedCount
+                    state.copy(currentFile = file, extractedCount = nextCount)
+                }
             }
             "commit" -> {
                 _extraction.update {
