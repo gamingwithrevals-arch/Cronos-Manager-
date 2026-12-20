@@ -23,6 +23,7 @@ object AppPrefs {
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_ROOT_ACCESS_ENABLED = "root_access_enabled"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+    private const val KEY_PATH_BAR_AT_TOP = "path_bar_at_top"
     private var loaded = false
 
     var amoled by mutableStateOf(false)
@@ -46,6 +47,9 @@ object AppPrefs {
     var onboardingCompleted by mutableStateOf(false)
         private set
 
+    var pathBarAtTop by mutableStateOf(false)
+        private set
+
     fun load(context: Context) {
         if (loaded) return
         loaded = true
@@ -59,6 +63,7 @@ object AppPrefs {
         showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false)
         rootAccessEnabled = prefs.getBoolean(KEY_ROOT_ACCESS_ENABLED, false)
         onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        pathBarAtTop = prefs.getBoolean(KEY_PATH_BAR_AT_TOP, false)
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -97,6 +102,12 @@ object AppPrefs {
         load(context)
         onboardingCompleted = value
         preferences(context).edit().putBoolean(KEY_ONBOARDING_COMPLETED, value).apply()
+    }
+
+    fun setPathBarAtTop(context: Context, value: Boolean) {
+        load(context)
+        pathBarAtTop = value
+        preferences(context).edit().putBoolean(KEY_PATH_BAR_AT_TOP, value).apply()
     }
 
     fun setTheme(context: Context, mode: ThemeMode) {
