@@ -1,6 +1,5 @@
 package com.cronosmanager.app.ui.screens
 
-import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,20 +52,20 @@ import com.cronosmanager.app.data.CompressionLevel
 import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.GlassChip
-import com.cronosmanager.app.ui.components.PlanBar
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
-import com.cronosmanager.app.ui.theme.Danger
-import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.formatBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
+import java.util.zip.Deflater
 
 data class AdvancedCompressRequest(
     val fileName: String,
@@ -89,56 +88,142 @@ private val splitPresets = listOf(
     SplitPreset("4 GB", 4L * 1024L * 1024L * 1024L),
 )
 
-private val alreadyCompressedExts = setOf(
-    "zip", "7z", "rar", "gz", "tgz", "xz", "zst", "bz2", "lz4",
-    "apk", "xapk", "apks", "aab", "jar", "ipa", "dmg", "pkg",
-    "mp4", "mkv", "webm", "mov", "avi", "m4v",
-    "mp3", "aac", "ogg", "opus", "m4a", "flac",
-    "jpg", "jpeg", "png", "webp", "heic", "avif", "gif", "pdf",
+private data class SampleScanResult(
+    val totalBytes: Long,
+    val fileCount: Int,
+    val deflateFastRatio: Double,
+    val deflateNormalRatio: Double,
+    val deflateMaxRatio: Double,
 )
 
-private fun estimateCompressedSize(
-    compressibleBytes: Long,
-    incompressibleBytes: Long,
+/**
+ * Samples evenly-spaced 64 KiB slices from the actual source files (up to 512 KiB total)
+ * and runs real Deflate compression on those bytes so estimates reflect real content
+ * (including APKs with uncompressed native .so libraries, game assets, etc.).
+ */
+private fun sampleRealCompressibility(inputs: List<String>, fallbackCount: Int): SampleScanResult {
+    val allFiles = ArrayList<File>()
+    var totalBytes = 0L
+    fun walk(f: File) {
+        if (f.isDirectory) {
+            f.listFiles()?.forEach { walk(it) }
+        } else if (f.isFile) {
+            val len = f.length().coerceAtLeast(0L)
+            totalBytes += len
+            if (len > 0L) allFiles.add(f)
+        }
+    }
+    inputs.forEach { walk(File(it)) }
+
+    if (totalBytes <= 0L || allFiles.isEmpty()) {
+        return SampleScanResult(totalBytes, fallbackCount, 1.0, 1.0, 1.0)
+    }
+
+    // Collect up to 512 KiB of representative slices across the largest files
+    val maxSampleTotal = 512 * 1024
+    val sliceSize = 64 * 1024
+    val sampleOut = ByteArrayOutputStream(minOf(totalBytes, maxSampleTotal.toLong()).toInt())
+    val topFiles = allFiles.sortedByDescending { it.length() }.take(8)
+    val perFileBudget = (maxSampleTotal / topFiles.size).coerceAtLeast(sliceSize)
+
+    for (f in topFiles) {
+        if (sampleOut.size() >= maxSampleTotal) break
+        val len = f.length()
+        val budget = minOf(len.toInt(), perFileBudget, maxSampleTotal - sampleOut.size())
+        if (budget <= 0) continue
+        runCatching {
+            RandomAccessFile(f, "r").use { raf ->
+                if (len <= budget) {
+                    val buf = ByteArray(len.toInt())
+                    raf.readFully(buf)
+                    sampleOut.write(buf)
+                } else {
+                    val slices = (budget / sliceSize).coerceAtLeast(1)
+                    val buf = ByteArray(sliceSize)
+                    val step = (len - sliceSize).coerceAtLeast(1L) / slices.coerceAtLeast(1)
+                    for (i in 0 until slices) {
+                        val pos = (i * step).coerceAtMost(len - sliceSize)
+                        raf.seek(pos)
+                        val k = raf.read(buf, 0, sliceSize)
+                        if (k > 0) sampleOut.write(buf, 0, k)
+                    }
+                }
+            }
+        }
+    }
+
+    val sample = sampleOut.toByteArray()
+    if (sample.isEmpty()) {
+        return SampleScanResult(totalBytes, allFiles.size.coerceAtLeast(fallbackCount), 1.0, 1.0, 1.0)
+    }
+
+    fun measureDeflate(level: Int): Double {
+        val deflater = Deflater(level, true)
+        try {
+            deflater.setInput(sample)
+            deflater.finish()
+            val outBuf = ByteArray(32 * 1024)
+            var compressed = 0L
+            while (!deflater.finished()) {
+                val n = deflater.deflate(outBuf)
+                if (n == 0 && deflater.needsInput()) break
+                compressed += n
+            }
+            return (compressed.toDouble() / sample.size.toDouble()).coerceIn(0.05, 1.0)
+        } finally {
+            deflater.end()
+        }
+    }
+
+    val fast = measureDeflate(1)
+    val normal = measureDeflate(6)
+    val max = measureDeflate(9)
+    return SampleScanResult(
+        totalBytes = totalBytes,
+        fileCount = allFiles.size.coerceAtLeast(fallbackCount),
+        deflateFastRatio = fast,
+        deflateNormalRatio = normal,
+        deflateMaxRatio = max,
+    )
+}
+
+private fun estimateFromMeasuredRatio(
+    totalBytes: Long,
+    fastRatio: Double,
+    normalRatio: Double,
+    maxRatio: Double,
     format: ArchiveFormat,
     level: CompressionLevel,
     isShrinkInPlaceZip: Boolean,
 ): Long {
-    val total = compressibleBytes + incompressibleBytes
-    if (total <= 0L) return 0L
+    if (totalBytes <= 0L) return 0L
     if (format == ArchiveFormat.Tar || level == CompressionLevel.Store) {
-        return total
+        return totalBytes
     }
-    val compRatio = when (format) {
-        ArchiveFormat.SevenZ -> when (level) {
-            CompressionLevel.Store -> 1.00
-            CompressionLevel.Fast -> 0.54
-            CompressionLevel.Normal -> 0.40
-            CompressionLevel.Maximum -> 0.34
-            CompressionLevel.Extreme -> 0.27
-        }
+    val ratio = when (format) {
         ArchiveFormat.Zip -> when (level) {
-            CompressionLevel.Store -> 1.00
-            CompressionLevel.Fast -> 0.64
-            CompressionLevel.Normal -> 0.52
-            CompressionLevel.Maximum -> 0.47
-            CompressionLevel.Extreme -> if (isShrinkInPlaceZip) 0.47 else 0.37
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> fastRatio
+            CompressionLevel.Normal -> normalRatio
+            CompressionLevel.Maximum -> maxRatio
+            CompressionLevel.Extreme -> if (isShrinkInPlaceZip) maxRatio else (maxRatio * 0.90).coerceIn(0.04, 0.99)
         }
         ArchiveFormat.TarGz -> when (level) {
-            CompressionLevel.Store -> 1.00
-            CompressionLevel.Fast -> 0.63
-            CompressionLevel.Normal -> 0.51
-            CompressionLevel.Maximum, CompressionLevel.Extreme -> 0.46
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> fastRatio
+            CompressionLevel.Normal -> normalRatio
+            CompressionLevel.Maximum, CompressionLevel.Extreme -> maxRatio
         }
-        ArchiveFormat.Tar -> 1.00
+        ArchiveFormat.SevenZ -> when (level) {
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> (fastRatio * 0.92).coerceIn(0.04, 0.99)
+            CompressionLevel.Normal -> (normalRatio * 0.86).coerceIn(0.04, 0.99)
+            CompressionLevel.Maximum -> (maxRatio * 0.82).coerceIn(0.04, 0.99)
+            CompressionLevel.Extreme -> (maxRatio * 0.78).coerceIn(0.04, 0.99)
+        }
+        ArchiveFormat.Tar -> 1.0
     }
-    val incompRatio = when {
-        format == ArchiveFormat.SevenZ && level == CompressionLevel.Extreme -> 0.96
-        format == ArchiveFormat.Zip && level == CompressionLevel.Extreme && !isShrinkInPlaceZip -> 0.97
-        else -> 0.99
-    }
-    val est = (compressibleBytes * compRatio + incompressibleBytes * incompRatio).toLong()
-    return est.coerceIn(1L, total)
+    return (totalBytes.toDouble() * ratio).toLong().coerceIn(1L, totalBytes)
 }
 
 @Composable
@@ -162,49 +247,21 @@ fun CompressDialog(
 
     var scanning by remember { mutableStateOf(inputs.isNotEmpty()) }
     var totalSourceBytes by remember { mutableLongStateOf(0L) }
-    var compressibleBytes by remember { mutableLongStateOf(0L) }
-    var incompressibleBytes by remember { mutableLongStateOf(0L) }
-    var largestFileBytes by remember { mutableLongStateOf(0L) }
     var totalEntries by remember { mutableIntStateOf(count) }
-    var freeBytes by remember { mutableLongStateOf(0L) }
+    var fastRatio by remember { mutableDoubleStateOf(1.0) }
+    var normalRatio by remember { mutableDoubleStateOf(1.0) }
+    var maxRatio by remember { mutableDoubleStateOf(1.0) }
 
-    LaunchedEffect(inputs, destDir) {
+    LaunchedEffect(inputs, destDir, keepFree) {
         scanning = true
-        val stats = withContext(Dispatchers.IO) {
-            var total = 0L
-            var comp = 0L
-            var incomp = 0L
-            var largest = 0L
-            var files = 0
-            fun walk(f: File) {
-                if (f.isDirectory) {
-                    f.listFiles()?.forEach { walk(it) }
-                } else if (f.isFile) {
-                    val len = f.length().coerceAtLeast(0L)
-                    total += len
-                    if (f.extension.lowercase() in alreadyCompressedExts) {
-                        incomp += len
-                    } else {
-                        comp += len
-                    }
-                    if (len > largest) largest = len
-                    files++
-                }
-            }
-            inputs.forEach { walk(File(it)) }
-            val free = runCatching {
-                var cur: File? = File(destDir)
-                while (cur != null && !cur.exists()) cur = cur.parentFile
-                StatFs((cur ?: File("/storage/emulated/0")).absolutePath).availableBytes
-            }.getOrDefault(0L)
-            longArrayOf(total, comp, incomp, largest, files.toLong(), free)
+        val scan = withContext(Dispatchers.IO) {
+            sampleRealCompressibility(inputs, count)
         }
-        totalSourceBytes = stats[0]
-        compressibleBytes = stats[1]
-        incompressibleBytes = stats[2]
-        largestFileBytes = stats[3]
-        totalEntries = stats[4].toInt().coerceAtLeast(count)
-        freeBytes = stats[5]
+        totalSourceBytes = scan.totalBytes
+        totalEntries = scan.fileCount
+        fastRatio = scan.deflateFastRatio
+        normalRatio = scan.deflateNormalRatio
+        maxRatio = scan.deflateMaxRatio
         scanning = false
     }
 
@@ -228,9 +285,11 @@ fun CompressDialog(
         File(inputs.first()).isDirectory
 
     val effectiveLevel = if (format == ArchiveFormat.Tar) CompressionLevel.Store else level
-    val estOutputBytes = estimateCompressedSize(
-        compressibleBytes = compressibleBytes,
-        incompressibleBytes = incompressibleBytes,
+    val estOutputBytes = estimateFromMeasuredRatio(
+        totalBytes = totalSourceBytes,
+        fastRatio = fastRatio,
+        normalRatio = normalRatio,
+        maxRatio = maxRatio,
         format = format,
         level = effectiveLevel,
         isShrinkInPlaceZip = isTrueShrinkInPlace,
@@ -240,12 +299,6 @@ fun CompressDialog(
     } else {
         0
     }
-    val peakNeeded = if (isTrueShrinkInPlace) {
-        (largestFileBytes + 8L * 1024L * 1024L).coerceAtMost(estOutputBytes.coerceAtLeast(largestFileBytes))
-    } else {
-        estOutputBytes
-    }
-    val fits = freeBytes >= peakNeeded + keepFree
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
         Column(
@@ -271,7 +324,7 @@ fun CompressDialog(
 
             Spacer(Modifier.height(10.dp))
 
-            // Compact Hero Card (single-line ellipsized filename, no awkward wrap)
+            // Compact Hero Card with real sample-based EST. SIZE & SAVED %
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -326,7 +379,7 @@ fun CompressDialog(
                     )
                     ArchiveStatBox(
                         label = "EST. SIZE",
-                        value = if (scanning) "…" else "~${formatBytes(estOutputBytes)}",
+                        value = if (scanning) "…" else formatBytes(estOutputBytes),
                         modifier = Modifier.weight(1f),
                         highlight = !scanning && savedPercent > 0,
                     )
@@ -335,80 +388,6 @@ fun CompressDialog(
                         value = if (scanning) "…" else if (savedPercent > 0) "-$savedPercent%" else "0%",
                         modifier = Modifier.weight(1f),
                     )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // Space Plan Card (live per-level estimate + peak + free)
-            val planGlow = when {
-                scanning -> CronosBlue
-                fits -> CronosCyan
-                else -> Danger
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .liquidGlass(22.dp, glow = planGlow)
-                    .padding(14.dp),
-            ) {
-                if (scanning) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = CronosCyan,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Analyzing storage & compression plan…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextSecondary,
-                        )
-                    }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Space Plan",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusPill(
-                            text = if (fits) "Fits" else "Low space",
-                            color = if (fits) Success else Danger,
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    PlanBar(
-                        free = freeBytes,
-                        needed = peakNeeded,
-                        keepFree = keepFree,
-                        fits = fits,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ArchiveStatBox(
-                            label = "PEAK",
-                            value = formatBytes(peakNeeded),
-                            modifier = Modifier.weight(1f),
-                            highlight = !fits,
-                        )
-                        ArchiveStatBox(
-                            label = "RESERVE",
-                            value = formatBytes(keepFree),
-                            modifier = Modifier.weight(1f),
-                        )
-                        ArchiveStatBox(
-                            label = "FREE NOW",
-                            value = formatBytes(freeBytes),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
                 }
             }
 
@@ -507,7 +486,7 @@ fun CompressDialog(
                 Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
                 Spacer(Modifier.height(8.dp))
 
-                // Collapsible Advanced section (Password + Split Volumes) to keep sheet clean
+                // Collapsible Advanced section (Password + Split Volumes)
                 val advSummary = buildList {
                     if (password.isNotEmpty() && format == ArchiveFormat.Zip) add("AES-256")
                     if (split.bytes > 0L) add("Split ${split.label}")
