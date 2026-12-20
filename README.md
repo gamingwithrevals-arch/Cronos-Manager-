@@ -4,7 +4,6 @@
 
 **One app. All your files. No compromises.**
 
-[![Version](https://img.shields.io/badge/version-v0.5.1-00E5FF?style=for-the-badge)](../../releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](../../releases)
 [![Engine](https://img.shields.io/badge/Engine-HatchZip%200.2.0%20(Rust)-F74C00?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/xevrion/hatchzip)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-A78BFA?style=for-the-badge)](#license)
@@ -56,8 +55,6 @@ Standard Android extractors require **double the free storage** to unpack massiv
 *(Exact requirements depend on archive structure, largest single file, and compression ratio. Cronos Manager always calculates and displays the exact requirement before starting.)*
 
 ---
-
-## Features
 
 ### File Management
 * **Dual-Pane Split View:** Browse two folders side by side and copy/move directly between them.
