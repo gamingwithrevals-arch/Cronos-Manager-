@@ -102,13 +102,14 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool, on_progress: &mut dyn Fn
     };
 
     if cfg.split_bytes > 0 {
-        if let Err(err) = split_into_volumes(&part, &cfg.output, cfg.split_bytes) {
+        if let Err(err) = split_into_volumes(&part, &cfg.output, cfg.split_bytes, stop) {
             let _ = fs::remove_file(&part);
             return Err(err);
         }
         let _ = fs::remove_file(&part);
-    } else {
-        fs::rename(&part, &output).with_context(|| format!("saving {}", output.display()))?;
+    } else if let Err(err) = fs::rename(&part, &output) {
+        let _ = fs::remove_file(&part);
+        return Err(err).with_context(|| format!("saving {}", output.display()));
     }
 
     if !cfg.keep_sources {
@@ -278,8 +279,8 @@ fn add_7z_path(
     Ok(())
 }
 
-const COMPRESS_WRITE_BUF: usize = 512 * 1024;
-const COMPRESS_COPY_BUF: usize = 256 * 1024;
+const COMPRESS_WRITE_BUF: usize = 1024 * 1024;
+const COMPRESS_COPY_BUF: usize = 512 * 1024;
 
 #[allow(clippy::too_many_arguments)]
 fn copy_buffered<R: Read, W: Write>(
@@ -476,7 +477,7 @@ fn add_tar_path<W: Write>(
     Ok(())
 }
 
-fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Result<()> {
+fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64, stop: &AtomicBool) -> Result<()> {
     let total_len = fs::metadata(part)
         .context("reading archive size for splitting")?
         .len();
@@ -507,6 +508,7 @@ fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64) -> Resul
             let stage_path = PathBuf::from(format!("{base_output}.{:03}.cronos-part", index));
 
             while written_in_vol < split_bytes {
+                check_stop(stop)?;
                 let to_read = ((split_bytes - written_in_vol) as usize).min(buf.len());
                 let n = reader.read(&mut buf[..to_read])?;
                 if n == 0 {
