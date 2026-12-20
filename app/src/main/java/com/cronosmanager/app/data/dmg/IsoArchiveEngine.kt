@@ -12,7 +12,6 @@ import com.cronosmanager.app.data.ListData
 import com.cronosmanager.app.data.NativeEvent
 import com.cronosmanager.app.data.PlanData
 import com.cronosmanager.app.data.TestSummary
-import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -36,7 +35,6 @@ object IsoArchiveEngine {
     ) {
         val totalSize: Long get() = extents.sumOf { it.size }
         val maxEnd: Long get() = extents.maxOfOrNull { it.offset + it.size } ?: 0L
-        val minOffset: Long get() = extents.filter { it.size > 0L }.minOfOrNull { it.offset } ?: Long.MAX_VALUE
     }
 
     private data class ParsedIso(
@@ -394,7 +392,8 @@ object IsoArchiveEngine {
             }
         }
 
-        val buf = ByteArray(1024 * 1024)
+        val fallbackBuf = ByteArray(1024 * 1024)
+        val transferChunk = 4L * 1024L * 1024L
         var doneBytes = 0L
         var committedBytes = 0L
         var extractedCount = 0
@@ -445,21 +444,32 @@ object IsoArchiveEngine {
                     else -> targetRaw
                 }
                 target.parentFile?.mkdirs()
-                BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { out ->
+                val srcChannel = raf.channel
+                FileOutputStream(target).use { fos ->
+                    val dstChannel = fos.channel
                     for (ext in e.extents) {
                         var rem = ext.size
                         var pos = ext.offset
                         while (rem > 0L) {
                             if (stopFlag.get()) throw InterruptedException("Cancelled")
-                            val step = minOf(buf.size.toLong(), rem).toInt()
-                            raf.seek(pos)
-                            val k = raf.read(buf, 0, step)
-                            if (k <= 0) throw EngineException("DAMAGED", "Unexpected EOF reading '${e.path}' from ISO.")
-                            out.write(buf, 0, k)
-                            pos += k
-                            rem -= k
-                            doneBytes += k
-                            emitProgress(e.path)
+                            val chunk = minOf(transferChunk, rem)
+                            val transferred = srcChannel.transferTo(pos, chunk, dstChannel)
+                            if (transferred > 0L) {
+                                pos += transferred
+                                rem -= transferred
+                                doneBytes += transferred
+                                emitProgress(e.path)
+                            } else {
+                                val step = minOf(fallbackBuf.size.toLong(), rem).toInt()
+                                raf.seek(pos)
+                                val k = raf.read(fallbackBuf, 0, step)
+                                if (k <= 0) throw EngineException("DAMAGED", "Unexpected EOF reading '${e.path}' from ISO.")
+                                fos.write(fallbackBuf, 0, k)
+                                pos += k
+                                rem -= k
+                                doneBytes += k
+                                emitProgress(e.path)
+                            }
                         }
                     }
                 }
