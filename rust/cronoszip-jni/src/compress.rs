@@ -58,7 +58,7 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool) -> Result<(usize, u64)> 
     }
     let output = PathBuf::from(&cfg.output);
     let fmt = cfg.format.trim().to_ascii_lowercase();
-    let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 9) };
+    let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 10) };
     let has_password = cfg.password.as_deref().is_some_and(|p| !p.is_empty());
 
     // True HatchZip 0.2.0 shrink-in-place ZIP packing for a single folder (journaled, resumable)
@@ -85,9 +85,9 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool) -> Result<(usize, u64)> 
     let part = PathBuf::from(format!("{}.part", cfg.output));
 
     let res = match fmt.as_str() {
-        "7z" => write_7z(&part, &cfg.inputs),
+        "7z" => write_7z(&part, &cfg.inputs, effective_level),
         "tar" => write_tar(&part, &cfg.inputs),
-        "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level as u32),
+        "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32),
         _ => write_zip(&part, &cfg.inputs, effective_level, cfg.password.as_deref()),
     };
 
@@ -168,9 +168,19 @@ fn pack_in_place(
     }
 }
 
-fn write_7z(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
+fn write_7z(part: &Path, inputs: &[String], level: i64) -> Result<(usize, u64)> {
     let mut writer = ArchiveWriter::create(part)
         .map_err(|e| anyhow::anyhow!("creating {}: {e}", part.display()))?;
+    let lzma_level: u32 = match level {
+        0 => 0,
+        1..=2 => 1,
+        3..=6 => 5,
+        7..=9 => 7,
+        _ => 9, // Extreme: LZMA2 Ultra level 9
+    };
+    writer.set_content_methods(vec![
+        sevenz_rust2::encoder_options::Lzma2Options::from_level(lzma_level).into(),
+    ]);
     let mut count = 0usize;
     let mut bytes = 0u64;
     for input in inputs {
@@ -240,10 +250,12 @@ fn write_zip(
 ) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut writer = ZipWriter::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
-    let method = if level == 0 {
-        CompressionMethod::Stored
+    let (method, zip_level) = if level <= 0 {
+        (CompressionMethod::Stored, 0)
+    } else if level >= 10 {
+        (CompressionMethod::Zstd, 19)
     } else {
-        CompressionMethod::Deflated
+        (CompressionMethod::Deflated, level)
     };
     let pwd = password.filter(|p| !p.is_empty());
     let mut buf = vec![0u8; COMPRESS_COPY_BUF];
@@ -253,7 +265,7 @@ fn write_zip(
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_zip_path(&mut writer, &path, &name, method, level, pwd, &mut buf, &mut count, &mut bytes)?;
+        add_zip_path(&mut writer, &path, &name, method, zip_level, pwd, &mut buf, &mut count, &mut bytes)?;
     }
     let mut buffered = writer.finish().context("finishing ZIP archive")?;
     buffered.flush().context("flushing ZIP archive")?;
