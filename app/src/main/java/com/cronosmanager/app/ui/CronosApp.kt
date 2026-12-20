@@ -100,7 +100,6 @@ import com.cronosmanager.app.ui.screens.BatchExtractScreen
 import com.cronosmanager.app.ui.screens.BrowseRequest
 import com.cronosmanager.app.ui.screens.BrowseRequests
 import com.cronosmanager.app.ui.screens.DashboardScreen
-import com.cronosmanager.app.ui.screens.ExtractingScreen
 import com.cronosmanager.app.ui.screens.FileBrowserScreen
 import com.cronosmanager.app.ui.screens.FileManagerScreen
 import com.cronosmanager.app.ui.screens.InstalledAppsScreen
@@ -132,7 +131,6 @@ import com.cronosmanager.app.ui.components.CronosNavRail
 private object Routes {
     const val Onboarding = "onboarding"
     const val Home = "home"
-    const val Extract = "extract"
     const val Details = "details"
     const val Settings = "settings"
     const val Files = "files"
@@ -304,7 +302,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 is UiEffect.Message -> scope.launch { snackbar.showSnackbar(effect.text) }
                 is UiEffect.ExtractionStarted -> {
                     if (archiveSheetPath == null) {
-                        nav.navigate(Routes.Extract) { launchSingleTop = true }
+                        archiveSheetPath = viewModel.extraction.value.archive.ifBlank { viewModel.currentCheck?.archive }
                     }
                 }
                 is UiEffect.RestoreCompleted -> {
@@ -407,7 +405,12 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 composable(Routes.Tasks) {
                     TasksScreen(
                         viewModel = viewModel,
-                        onOpenExtractScreen = { nav.navigate(Routes.Extract) { launchSingleTop = true } },
+                        onOpenExtractScreen = {
+                            val activePath = extraction.archive.ifBlank { viewModel.currentCheck?.archive }
+                            if (!activePath.isNullOrBlank()) {
+                                archiveSheetPath = activePath
+                            }
+                        },
                         onOpenBatchScreen = { batchSheetOpen = true },
                     )
                 }
@@ -425,13 +428,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         viewModel.applyOutputFolder(path)
                         nav.popBackStack()
                     }
-                }
-                composable(Routes.Extract) {
-                    ExtractingScreen(
-                        viewModel = viewModel,
-                        onDone = { openFilesTab(nav) },
-                        onBack = { nav.popBackStack() },
-                    )
                 }
                 composable(Routes.Details) { ArchiveDetailsScreen(viewModel) { nav.popBackStack() } }
                 composable(Routes.ThemePicker) { ThemeScreen(viewModel = viewModel) { nav.popBackStack() } }
