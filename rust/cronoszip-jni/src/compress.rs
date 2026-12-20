@@ -273,6 +273,7 @@ fn add_7z_path(
             .map_err(|e| anyhow::anyhow!("adding {name}: {e}"))?;
         *bytes += meta.len();
         *count += 1;
+        on_progress(*bytes, total_bytes, name);
     }
     Ok(())
 }
@@ -280,15 +281,26 @@ fn add_7z_path(
 const COMPRESS_WRITE_BUF: usize = 512 * 1024;
 const COMPRESS_COPY_BUF: usize = 256 * 1024;
 
-fn copy_buffered<R: Read, W: Write>(reader: &mut R, writer: &mut W, buf: &mut [u8]) -> std::io::Result<u64> {
-    let mut total = 0u64;
+#[allow(clippy::too_many_arguments)]
+fn copy_buffered<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    buf: &mut [u8],
+    bytes: &mut u64,
+    total_bytes: u64,
+    name: &str,
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
+) -> Result<()> {
     loop {
+        check_stop(stop)?;
         let n = reader.read(buf)?;
         if n == 0 {
-            return Ok(total);
+            return Ok(());
         }
         writer.write_all(&buf[..n])?;
-        total += n as u64;
+        *bytes = bytes.saturating_add(n as u64);
+        on_progress(*bytes, total_bytes, name);
     }
 }
 
@@ -387,8 +399,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
                 .with_context(|| format!("adding {name}"))?;
         }
         let mut source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let copied = copy_buffered(&mut source, writer, buf)?;
-        *bytes += copied;
+        copy_buffered(&mut source, writer, buf, bytes, total_bytes, name, stop, on_progress)?;
         *count += 1;
     }
     Ok(())
@@ -402,7 +413,7 @@ fn write_tar(part: &Path, inputs: &[String], total_bytes: u64, stop: &AtomicBool
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes)?;
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
     }
     let mut buffered = builder.into_inner().context("finishing TAR archive")?;
     buffered.flush().context("flushing TAR archive")?;
@@ -421,7 +432,7 @@ fn write_targz(part: &Path, inputs: &[String], level: u32, total_bytes: u64, sto
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes)?;
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
     }
     let encoder = builder.into_inner().context("finishing TAR stream")?;
     let mut buffered = encoder.finish().context("finishing GZIP archive")?;
@@ -460,6 +471,7 @@ fn add_tar_path<W: Write>(
             .with_context(|| format!("adding {name}"))?;
         *bytes += meta.len();
         *count += 1;
+        on_progress(*bytes, total_bytes, name);
     }
     Ok(())
 }

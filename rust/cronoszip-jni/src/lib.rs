@@ -917,16 +917,16 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeComp
         Err(error) => {
             return reply(
                 &mut env,
-                error_value(&EngineError::simple("JNI_ERROR", error.to_string())),
+                error_value(&EngineError::new("JNI_ERROR", error.to_string(), json!({ "saved": false }))),
             );
         }
     };
-    let callback = match env.new_global_ref(callback) {
+    let callback = match env.new_global_ref(&callback) {
         Ok(global) => global,
         Err(error) => {
             return reply(
                 &mut env,
-                error_value(&EngineError::simple("JNI_ERROR", error.to_string())),
+                error_value(&EngineError::new("JNI_ERROR", error.to_string(), json!({ "saved": false }))),
             );
         }
     };
