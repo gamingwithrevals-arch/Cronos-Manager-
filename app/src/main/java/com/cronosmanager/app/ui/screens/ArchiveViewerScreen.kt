@@ -84,7 +84,7 @@ fun ArchiveViewerScreen(
     val options = viewModel.options
     var expanded by remember(path) { mutableStateOf(false) }
     var query by remember(path) { mutableStateOf("") }
-    var started by remember(path) { mutableStateOf(viewModel.extraction.value.running) }
+    var started by remember(path) { mutableStateOf(viewModel.extraction.value.let { (it.running || it.paused) && (it.archive == path || it.archive.isBlank()) }) }
     var showConflictDialog by remember(path) { mutableStateOf(false) }
     var extracted by remember(path) { mutableStateOf<Set<String>>(emptySet()) }
     var latestExtracted by remember(path) { mutableStateOf<String?>(null) }
@@ -271,8 +271,14 @@ fun ArchiveViewerScreen(
                     done = extraction.done,
                     total = extraction.total,
                     speed = extraction.speed,
-                    latest = latestExtracted,
-                    count = extracted.size,
+                    latest = latestExtracted ?: extraction.currentFile,
+                    count = maxOf(
+                        extracted.size,
+                        extraction.extractedCount,
+                        if (finished && entries.isNotEmpty()) entries.size
+                        else if (entries.isNotEmpty() && extraction.fraction > 0f) (entries.size * extraction.fraction).toInt().coerceAtLeast(1)
+                        else 0,
+                    ),
                 )
             }
 

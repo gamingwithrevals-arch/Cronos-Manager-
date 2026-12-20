@@ -10,6 +10,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +48,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -105,7 +111,6 @@ import com.cronosmanager.app.ui.components.VolumeSpace
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.cronosOverlayEnter
 import com.cronosmanager.app.ui.components.cronosOverlayExit
-import com.cronosmanager.app.ui.components.onAccentColor
 import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.ui.components.volumeSpace
 import com.cronosmanager.app.ui.theme.CronosBlue
@@ -463,15 +468,7 @@ private fun DashHeader() {
         modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.FolderOpen, null, tint = onAccentColor(), modifier = Modifier.size(19.dp))
-        }
+        AnimatedCronosLogo(size = 38.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -974,4 +971,80 @@ private fun detectExternalDrives(context: Context): List<ExternalDrive> {
     }
 
     return found.values.toList()
+}
+
+@Composable
+private fun AnimatedCronosLogo(size: androidx.compose.ui.unit.Dp = 38.dp) {
+    val isLight = IsLightTheme
+    val primaryAccent = CronosBlue
+    val secondaryAccent = CronosCyan
+    val transition = rememberInfiniteTransition(label = "cronosLogo")
+    val glowAlpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "cronosLogoGlow",
+    )
+    val foldPulse by transition.animateFloat(
+        initialValue = 0.86f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "cronosFoldPulse",
+    )
+
+    val tabPath = remember {
+        PathParser().parsePathString(
+            "M128,120.5 A18,18 0 0,1 146,102.5 H193 A8,8 0 0,1 200.5,107 L217,127.75 L128,216.75 Z",
+        ).toPath()
+    }
+    val bodyPath = remember {
+        PathParser().parsePathString(
+            "M128,230 H210 A20,20 0 0,0 230,210 V128 H352 A32,32 0 0,1 384,160 V233 H317 C302,206 282,192 256,192 A64,55 0 0,0 192,247 V290.5 A64,55 0 0,0 256,345.5 C282,345.5 302,331.5 317,304.25 H384 V377.5 A32,32 0 0,1 352,409.5 H160 A32,32 0 0,1 128,377.5 Z",
+        ).toPath()
+    }
+    val foldOuterPath = remember {
+        PathParser().parsePathString("M230,128 V210 A20,20 0 0,1 210,230 H128 Z").toPath()
+    }
+    val foldInnerPath = remember {
+        PathParser().parsePathString("M230,128 L213.5,203.5 A10,10 0 0,1 203.5,213.5 L128,230 Z").toPath()
+    }
+
+    val tileBg = if (isLight) Color(0xFFF4F6FB) else Color(0xFF0B0E13)
+    val mainGlyphColor = if (isLight) Color(0xFF141B29) else Color(0xFFF4F5FA)
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(11.dp))
+            .background(tileBg)
+            .border(
+                width = 1.2.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        secondaryAccent.copy(alpha = glowAlpha),
+                        primaryAccent.copy(alpha = glowAlpha * 0.85f),
+                    ),
+                ),
+                shape = RoundedCornerShape(11.dp),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+            val scale = minOf(this.size.width, this.size.height) / 512f
+            withTransform({
+                scale(scaleX = scale, scaleY = scale, pivot = androidx.compose.ui.geometry.Offset.Zero)
+            }) {
+                drawPath(path = tabPath, color = mainGlyphColor)
+                drawPath(path = bodyPath, color = mainGlyphColor)
+                drawPath(path = foldOuterPath, color = secondaryAccent.copy(alpha = foldPulse))
+                drawPath(path = foldInnerPath, color = primaryAccent.copy(alpha = foldPulse))
+            }
+        }
+    }
 }
