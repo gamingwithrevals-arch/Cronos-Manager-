@@ -757,10 +757,20 @@ fn restore_inner(cfg: RestoreConfig) -> Result<Value> {
     }))
 }
 
-fn compress_inner(cfg: compress::CompressConfig) -> Result<Value> {
+fn compress_inner(cfg: compress::CompressConfig, emitter: Arc<Emitter>) -> Result<Value> {
     ensure_state_dir();
     STOP.store(false, Ordering::SeqCst);
-    let (entries, bytes) = compress::compress(cfg, &STOP)?;
+    let mut on_progress = |done: u64, total: u64, current: &str| {
+        emitter.emit_throttled(|| {
+            json!({
+                "type": "progress",
+                "done": done,
+                "total": total,
+                "current": current,
+            })
+        });
+    };
+    let (entries, bytes) = compress::compress(cfg, &STOP, &mut on_progress)?;
     Ok(json!({ "entries": entries, "bytes": bytes }))
 }
 
@@ -896,9 +906,32 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeComp
     mut env: JNIEnv<'local>,
     _this: JObject<'local>,
     config: JString<'local>,
+    callback: JObject<'local>,
 ) -> jstring {
-    let result = parse_config::<compress::CompressConfig>(&mut env, &config).and_then(compress_inner);
-    match result {
+    let parsed = match parse_config::<compress::CompressConfig>(&mut env, &config) {
+        Ok(parsed) => parsed,
+        Err(error) => return reply(&mut env, error_value(&EngineError::from(error))),
+    };
+    let vm = match env.get_java_vm() {
+        Ok(vm) => vm,
+        Err(error) => {
+            return reply(
+                &mut env,
+                error_value(&EngineError::simple("JNI_ERROR", error.to_string())),
+            );
+        }
+    };
+    let callback = match env.new_global_ref(callback) {
+        Ok(global) => global,
+        Err(error) => {
+            return reply(
+                &mut env,
+                error_value(&EngineError::simple("JNI_ERROR", error.to_string())),
+            );
+        }
+    };
+    let emitter = Arc::new(Emitter::new(vm, callback));
+    match compress_inner(parsed, emitter) {
         Ok(data) => reply(&mut env, ok_value(data)),
         Err(error) => reply(&mut env, error_value(&EngineError::from(error))),
     }

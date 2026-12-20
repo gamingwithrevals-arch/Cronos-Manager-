@@ -4,7 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{bail, Context, Result};
 use flate2::write::GzEncoder;
@@ -52,7 +52,7 @@ fn default_level() -> i64 {
 }
 
 /// Returns (entries written, uncompressed bytes).
-pub fn compress(cfg: CompressConfig, stop: &AtomicBool) -> Result<(usize, u64)> {
+pub fn compress(cfg: CompressConfig, stop: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64, &str)) -> Result<(usize, u64)> {
     if cfg.inputs.is_empty() {
         bail!("Nothing to compress.");
     }
@@ -69,7 +69,7 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool) -> Result<(usize, u64)> 
         && cfg.inputs.len() == 1
         && Path::new(&cfg.inputs[0]).is_dir()
     {
-        return pack_in_place(Path::new(&cfg.inputs[0]), &output, effective_level, cfg.keep_free, stop);
+        return pack_in_place(Path::new(&cfg.inputs[0]), &output, effective_level, cfg.keep_free, stop, on_progress);
     }
 
     if output.exists() {
@@ -84,11 +84,13 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool) -> Result<(usize, u64)> 
 
     let part = PathBuf::from(format!("{}.part", cfg.output));
 
+    let total_bytes = calc_total_bytes(&cfg.inputs);
+    on_progress(0, total_bytes, "");
     let res = match fmt.as_str() {
-        "7z" => write_7z(&part, &cfg.inputs, effective_level),
-        "tar" => write_tar(&part, &cfg.inputs),
-        "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32),
-        _ => write_zip(&part, &cfg.inputs, effective_level, cfg.password.as_deref()),
+        "7z" => write_7z(&part, &cfg.inputs, effective_level, total_bytes, stop, on_progress),
+        "tar" => write_tar(&part, &cfg.inputs, total_bytes, stop, on_progress),
+        "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
+        _ => write_zip(&part, &cfg.inputs, effective_level, cfg.password.as_deref(), total_bytes, stop, on_progress),
     };
 
     let (count, bytes) = match res {
@@ -129,6 +131,7 @@ fn pack_in_place(
     level: i64,
     keep_free: u64,
     stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
 ) -> Result<(usize, u64)> {
     let method = if level <= 0 {
         hatchzip_core::pack::Method::Store
@@ -151,7 +154,12 @@ fn pack_in_place(
             plan.available
         );
     }
-    let mut on_read = |_n: u64| {};
+    let total_bytes = plan.bytes;
+    let mut done_bytes = 0u64;
+    let mut on_read = |n: u64| {
+        done_bytes = done_bytes.saturating_add(n);
+        on_progress(done_bytes, total_bytes, "");
+    };
     let mut on_committed = |_len: u64| {};
     let mut progress = hatchzip_core::pack::remove::Progress {
         read: &mut on_read,
@@ -168,7 +176,44 @@ fn pack_in_place(
     }
 }
 
-fn write_7z(part: &Path, inputs: &[String], level: i64) -> Result<(usize, u64)> {
+fn calc_total_bytes(inputs: &[String]) -> u64 {
+    fn walk(p: &Path, acc: &mut u64) {
+        let Ok(meta) = fs::symlink_metadata(p) else { return };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        if meta.is_dir() {
+            if let Ok(rd) = fs::read_dir(p) {
+                for entry in rd.flatten() {
+                    walk(&entry.path(), acc);
+                }
+            }
+        } else {
+            *acc = acc.saturating_add(meta.len());
+        }
+    }
+    let mut total = 0u64;
+    for i in inputs {
+        walk(Path::new(i), &mut total);
+    }
+    total
+}
+
+fn check_stop(stop: &AtomicBool) -> Result<()> {
+    if stop.load(Ordering::Relaxed) {
+        bail!("Compression cancelled.");
+    }
+    Ok(())
+}
+
+fn write_7z(
+    part: &Path,
+    inputs: &[String],
+    level: i64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
+) -> Result<(usize, u64)> {
     let mut writer = ArchiveWriter::create(part)
         .map_err(|e| anyhow::anyhow!("creating {}: {e}", part.display()))?;
     let lzma_level: u32 = match level {
@@ -186,7 +231,7 @@ fn write_7z(part: &Path, inputs: &[String], level: i64) -> Result<(usize, u64)> 
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_7z_path(&mut writer, &path, &name, &mut count, &mut bytes)?;
+        add_7z_path(&mut writer, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
     }
     writer
         .finish()
@@ -194,13 +239,18 @@ fn write_7z(part: &Path, inputs: &[String], level: i64) -> Result<(usize, u64)> 
     Ok((count, bytes))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_7z_path(
     writer: &mut ArchiveWriter<File>,
     path: &Path,
     name: &str,
     count: &mut usize,
     bytes: &mut u64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
 ) -> Result<()> {
+    check_stop(stop)?;
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if meta.file_type().is_symlink() {
         return Ok(());
@@ -213,7 +263,7 @@ fn add_7z_path(
         *count += 1;
         for child in sorted_children(path)? {
             let child_name = file_name_of(&child);
-            add_7z_path(writer, &child, &format!("{name}/{child_name}"), count, bytes)?;
+            add_7z_path(writer, &child, &format!("{name}/{child_name}"), count, bytes, total_bytes, stop, on_progress)?;
         }
     } else if meta.is_file() {
         let entry = ArchiveEntry::from_path(path, name.to_string());
@@ -247,6 +297,9 @@ fn write_zip(
     inputs: &[String],
     level: i64,
     password: Option<&str>,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
 ) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut writer = ZipWriter::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
@@ -265,7 +318,7 @@ fn write_zip(
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_zip_path(&mut writer, &path, &name, method, zip_level, pwd, &mut buf, &mut count, &mut bytes)?;
+        add_zip_path(&mut writer, &path, &name, method, zip_level, pwd, &mut buf, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
     }
     let mut buffered = writer.finish().context("finishing ZIP archive")?;
     buffered.flush().context("flushing ZIP archive")?;
@@ -283,7 +336,11 @@ fn add_zip_path<W: Write + std::io::Seek>(
     buf: &mut [u8],
     count: &mut usize,
     bytes: &mut u64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
 ) -> Result<()> {
+    check_stop(stop)?;
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if meta.file_type().is_symlink() {
         return Ok(());
@@ -313,6 +370,9 @@ fn add_zip_path<W: Write + std::io::Seek>(
                 buf,
                 count,
                 bytes,
+                total_bytes,
+                stop,
+                on_progress,
             )?;
         }
     } else if meta.is_file() {
@@ -334,7 +394,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
     Ok(())
 }
 
-fn write_tar(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
+fn write_tar(part: &Path, inputs: &[String], total_bytes: u64, stop: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64, &str)) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut builder = tar::Builder::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
     let mut count = 0usize;
@@ -349,7 +409,7 @@ fn write_tar(part: &Path, inputs: &[String]) -> Result<(usize, u64)> {
     Ok((count, bytes))
 }
 
-fn write_targz(part: &Path, inputs: &[String], level: u32) -> Result<(usize, u64)> {
+fn write_targz(part: &Path, inputs: &[String], level: u32, total_bytes: u64, stop: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64, &str)) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let encoder = GzEncoder::new(
         BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
@@ -369,13 +429,18 @@ fn write_targz(part: &Path, inputs: &[String], level: u32) -> Result<(usize, u64
     Ok((count, bytes))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_tar_path<W: Write>(
     builder: &mut tar::Builder<W>,
     path: &Path,
     name: &str,
     count: &mut usize,
     bytes: &mut u64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &mut dyn FnMut(u64, u64, &str),
 ) -> Result<()> {
+    check_stop(stop)?;
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     if meta.file_type().is_symlink() {
         return Ok(());
@@ -387,7 +452,7 @@ fn add_tar_path<W: Write>(
         *count += 1;
         for child in sorted_children(path)? {
             let child_name = file_name_of(&child);
-            add_tar_path(builder, &child, &format!("{name}/{child_name}"), count, bytes)?;
+            add_tar_path(builder, &child, &format!("{name}/{child_name}"), count, bytes, total_bytes, stop, on_progress)?;
         }
     } else if meta.is_file() {
         builder
