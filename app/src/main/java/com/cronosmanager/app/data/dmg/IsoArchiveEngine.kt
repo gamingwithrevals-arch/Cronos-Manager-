@@ -24,12 +24,20 @@ object IsoArchiveEngine {
     private const val SECTOR_SIZE = 2048L
     private const val TRUNCATE_STEP_BYTES = 16L * 1024L * 1024L
 
-    private data class IsoEntry(
-        val path: String,
-        val isDir: Boolean,
+    private data class IsoExtent(
         val offset: Long,
         val size: Long,
     )
+
+    private data class IsoEntry(
+        val path: String,
+        val isDir: Boolean,
+        val extents: List<IsoExtent>,
+    ) {
+        val totalSize: Long get() = extents.sumOf { it.size }
+        val maxEnd: Long get() = extents.maxOfOrNull { it.offset + it.size } ?: 0L
+        val minOffset: Long get() = extents.filter { it.size > 0L }.minOfOrNull { it.offset } ?: Long.MAX_VALUE
+    }
 
     private data class ParsedIso(
         val label: String,
@@ -94,7 +102,6 @@ object IsoArchiveEngine {
             ((b[off + 3].toLong() and 0xFFL) shl 24)
 
     private fun isJolietEscape(sector: ByteArray): Boolean {
-        // Joliet SVD escape sequences at offset 88: %/@, %/C, %/E
         return sector[88] == 0x25.toByte() && sector[89] == 0x2F.toByte() &&
             (sector[90] == 0x40.toByte() || sector[90] == 0x43.toByte() || sector[90] == 0x45.toByte())
     }
@@ -152,11 +159,14 @@ object IsoArchiveEngine {
                 raf.seek(startPos)
                 raf.readFully(buf)
 
+                // Coalesce multi-extent (>4 GiB) files in this directory
+                val pendingExtents = LinkedHashMap<String, ArrayList<IsoExtent>>()
+                val subDirs = ArrayList<Triple<Long, Long, String>>()
+
                 var off = 0
                 while (off < buf.size) {
                     val recLen = buf[off].toInt() and 0xFF
                     if (recLen == 0) {
-                        // Advance to next 2048-byte sector boundary
                         val nextSec = ((off / SECTOR_SIZE.toInt()) + 1) * SECTOR_SIZE.toInt()
                         if (nextSec <= off) break
                         off = nextSec
@@ -180,15 +190,27 @@ object IsoArchiveEngine {
                                 val fullPath = if (prefix.isEmpty()) cleanName else "$prefix/$cleanName"
                                 val isDir = (flags and 0x02) != 0
                                 if (isDir) {
-                                    entries.add(IsoEntry(fullPath, true, extentLba * SECTOR_SIZE, 0L))
-                                    walkDir(extentLba, dataLen, fullPath, depth + 1)
+                                    entries.add(IsoEntry(fullPath, true, emptyList()))
+                                    subDirs.add(Triple(extentLba, dataLen, fullPath))
                                 } else {
-                                    entries.add(IsoEntry(fullPath, false, extentLba * SECTOR_SIZE, dataLen))
+                                    val list = pendingExtents.getOrPut(fullPath) { ArrayList(1) }
+                                    list.add(IsoExtent(extentLba * SECTOR_SIZE, dataLen))
+                                    val isMultiExtent = (flags and 0x80) != 0
+                                    if (!isMultiExtent) {
+                                        entries.add(IsoEntry(fullPath, false, list))
+                                        pendingExtents.remove(fullPath)
+                                    }
                                 }
                             }
                         }
                     }
                     off += recLen
+                }
+                for ((fullPath, list) in pendingExtents) {
+                    entries.add(IsoEntry(fullPath, false, list))
+                }
+                for ((subLba, subLen, subPath) in subDirs) {
+                    walkDir(subLba, subLen, subPath, depth + 1)
                 }
             }
 
@@ -215,8 +237,9 @@ object IsoArchiveEngine {
             if (rel.isEmpty()) continue
             topSegments.add(rel.substringBefore('/'))
             if (!e.isDir) {
-                totalBytes += e.size
-                if (e.size > largestEntry) largestEntry = e.size
+                val sz = e.totalSize
+                totalBytes += sz
+                if (sz > largestEntry) largestEntry = sz
                 val dest = File(outDir, rel)
                 if (dest.exists() && existing.size < 200) existing.add(rel)
             }
@@ -269,12 +292,13 @@ object IsoArchiveEngine {
         val maxEntries = 10_000
         val entries = ArrayList<EntryData>(minOf(parsed.entries.size, maxEntries))
         for (e in parsed.entries) {
-            if (!e.isDir) totalBytes += e.size
+            val sz = if (e.isDir) 0L else e.totalSize
+            totalBytes += sz
             if (entries.size < maxEntries) {
                 entries.add(
                     EntryData(
                         path = e.path.trimStart('/'),
-                        size = if (e.isDir) 0L else e.size,
+                        size = sz,
                         kind = if (e.isDir) "dir" else "file",
                     ),
                 )
@@ -299,12 +323,16 @@ object IsoArchiveEngine {
         val file = File(config.archive)
         if (!file.isFile) throw EngineException("NOT_FOUND", "ISO file not found: ${file.name}")
         val parsed = parseIso(file)
-        val totalBytes = parsed.entries.filter { !it.isDir }.sumOf { it.size }
+        val totalBytes = parsed.entries.filter { !it.isDir }.sumOf { it.totalSize }
         val fileLen = file.length()
         for (e in parsed.entries) {
             if (stopFlag.get()) throw EngineException("CANCELLED", "Verification cancelled.")
-            if (!e.isDir && e.offset + e.size > fileLen) {
-                throw EngineException("DAMAGED", "ISO image is truncated (entry '${e.path}' extends past EOF).")
+            if (!e.isDir) {
+                for (ext in e.extents) {
+                    if (ext.offset + ext.size > fileLen) {
+                        throw EngineException("DAMAGED", "ISO image is truncated (entry '${e.path}' extends past EOF).")
+                    }
+                }
             }
         }
         onEvent(NativeEvent(type = "progress", done = totalBytes, total = totalBytes))
@@ -319,8 +347,10 @@ object IsoArchiveEngine {
         val archiveLen = file.length()
         onEvent(NativeEvent(type = "phase", phase = "preparing", message = "Reading ISO9660/Joliet disc image…"))
         val parsed = parseIso(file)
-        val totalBytes = parsed.entries.filter { !it.isDir }.sumOf { it.size }
-        val largestEntry = parsed.entries.filter { !it.isDir }.maxOfOrNull { it.size } ?: 0L
+        val filesOnly = parsed.entries.filter { !it.isDir }
+        val dirsOnly = parsed.entries.filter { it.isDir }
+        val totalBytes = filesOnly.sumOf { it.totalSize }
+        val largestEntry = filesOnly.maxOfOrNull { it.totalSize } ?: 0L
         val inPlaceNeeds = minOf(totalBytes, maxOf(totalBytes - archiveLen, 0L) + largestEntry + TRUNCATE_STEP_BYTES)
         val needed = if (config.keepArchive) totalBytes else inPlaceNeeds
         val free = freeSpaceFor(outDir)
@@ -328,12 +358,16 @@ object IsoArchiveEngine {
             throw EngineException("NO_SPACE", "Not enough free space to extract this ISO safely.")
         }
         if (config.replace == "none") {
-            if (parsed.entries.any { !it.isDir && File(outDir, it.path.trimStart('/')).exists() }) {
+            if (filesOnly.any { File(outDir, it.path.trimStart('/')).exists() }) {
                 throw EngineException("EXISTS", "Destination already contains files from this ISO.")
             }
         }
 
         outDir.mkdirs()
+        for (d in dirsOnly) {
+            safeTarget(outDir, d.path)?.mkdirs()
+        }
+
         onEvent(
             NativeEvent(
                 type = "phase",
@@ -342,12 +376,22 @@ object IsoArchiveEngine {
             ),
         )
 
-        val orderedEntries = if (config.keepArchive) {
-            parsed.entries
+        val orderedFiles = if (config.keepArchive) {
+            filesOnly
         } else {
-            val dirs = parsed.entries.filter { it.isDir }
-            val files = parsed.entries.filter { !it.isDir }.sortedByDescending { it.offset + it.size }
-            dirs + files
+            filesOnly.sortedByDescending { it.maxEnd }
+        }
+
+        // Precompute suffix-max end offset of remaining files so tail truncation can NEVER cut an active extent
+        val maxEndRemainingAfter = LongArray(orderedFiles.size)
+        if (!config.keepArchive && orderedFiles.isNotEmpty()) {
+            var runningMax = 0L
+            for (i in orderedFiles.size - 1 downTo 0) {
+                maxEndRemainingAfter[i] = runningMax
+                if (orderedFiles[i].maxEnd > runningMax) {
+                    runningMax = orderedFiles[i].maxEnd
+                }
+            }
         }
 
         val buf = ByteArray(1024 * 1024)
@@ -374,11 +418,11 @@ object IsoArchiveEngine {
         }
 
         val rafMode = if (config.keepArchive) "r" else "rw"
-        var watermark = archiveLen
         var lastTruncated = archiveLen
 
         RandomAccessFile(file, rafMode).use { raf ->
-            for (e in orderedEntries) {
+            for (i in orderedFiles.indices) {
+                val e = orderedFiles[i]
                 if (stopFlag.get()) {
                     return@runIso ExtractSummary(
                         paused = true,
@@ -390,14 +434,10 @@ object IsoArchiveEngine {
                     )
                 }
                 val targetRaw = safeTarget(outDir, e.path) ?: continue
-                if (e.isDir) {
-                    targetRaw.mkdirs()
-                    continue
-                }
                 val target = when {
                     !targetRaw.exists() -> targetRaw
                     config.replace == "skip" -> {
-                        doneBytes += e.size
+                        doneBytes += e.totalSize
                         emitProgress(e.path)
                         continue
                     }
@@ -406,35 +446,37 @@ object IsoArchiveEngine {
                 }
                 target.parentFile?.mkdirs()
                 BufferedOutputStream(FileOutputStream(target), 256 * 1024).use { out ->
-                    var rem = e.size
-                    var pos = e.offset
-                    while (rem > 0L) {
-                        if (stopFlag.get()) throw InterruptedException("Cancelled")
-                        val step = minOf(buf.size.toLong(), rem).toInt()
-                        raf.seek(pos)
-                        val k = raf.read(buf, 0, step)
-                        if (k <= 0) throw EngineException("DAMAGED", "Unexpected EOF reading '${e.path}' from ISO.")
-                        out.write(buf, 0, k)
-                        pos += k
-                        rem -= k
-                        doneBytes += k
-                        emitProgress(e.path)
+                    for (ext in e.extents) {
+                        var rem = ext.size
+                        var pos = ext.offset
+                        while (rem > 0L) {
+                            if (stopFlag.get()) throw InterruptedException("Cancelled")
+                            val step = minOf(buf.size.toLong(), rem).toInt()
+                            raf.seek(pos)
+                            val k = raf.read(buf, 0, step)
+                            if (k <= 0) throw EngineException("DAMAGED", "Unexpected EOF reading '${e.path}' from ISO.")
+                            out.write(buf, 0, k)
+                            pos += k
+                            rem -= k
+                            doneBytes += k
+                            emitProgress(e.path)
+                        }
                     }
                 }
                 extractedCount++
-                if (!config.keepArchive && e.size > 0L && e.offset < watermark) {
-                    watermark = e.offset
-                    if (lastTruncated - watermark >= TRUNCATE_STEP_BYTES) {
-                        lastTruncated = watermark
-                        runCatching { raf.setLength(watermark) }
-                        committedBytes = (archiveLen - watermark).coerceAtLeast(0L)
+                if (!config.keepArchive) {
+                    val safeLen = maxEndRemainingAfter[i].coerceAtMost(lastTruncated)
+                    if (lastTruncated - safeLen >= TRUNCATE_STEP_BYTES) {
+                        lastTruncated = safeLen
+                        runCatching { raf.setLength(safeLen) }
+                        committedBytes = (archiveLen - safeLen).coerceAtLeast(0L)
                         emitProgress(e.path)
                     }
                 }
             }
-            if (!config.keepArchive && watermark < lastTruncated) {
-                runCatching { raf.setLength(watermark) }
-                committedBytes = (archiveLen - watermark).coerceAtLeast(0L)
+            if (!config.keepArchive && lastTruncated > 0L) {
+                runCatching { raf.setLength(0L) }
+                committedBytes = archiveLen
             }
         }
 
