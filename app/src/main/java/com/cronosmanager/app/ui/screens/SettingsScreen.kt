@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -60,6 +61,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronosmanager.app.BuildConfig
 import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.AppUpdateInfo
+import com.cronosmanager.app.data.AppUpdater
 import com.cronosmanager.app.data.PrivilegedAccessStatus
 import com.cronosmanager.app.data.PrivilegedFileAccess
 import com.cronosmanager.app.data.ShizukuHelper
@@ -100,6 +103,10 @@ fun SettingsScreen(
     var accessStatus by remember { mutableStateOf(PrivilegedAccessStatus()) }
     var checkingAccess by remember { mutableStateOf(false) }
     var accessMessage by remember { mutableStateOf<String?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf(false) }
+    var foundUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     val scope = rememberCoroutineScope()
 
     fun refreshAccess(force: Boolean = false) {
@@ -412,7 +419,45 @@ fun SettingsScreen(
                     }
                     StatusPill("v${BuildConfig.VERSION_NAME}", CronosCyan)
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton(
+                    text = if (checkingUpdate) "Checking for updates…" else "Check for updates",
+                    icon = Icons.Rounded.SystemUpdate,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !checkingUpdate,
+                    onClick = {
+                        checkingUpdate = true
+                        updateError = false
+                        updateStatus = "Checking GitHub Releases…"
+                        scope.launch {
+                            val res = AppUpdater.checkForUpdate()
+                            checkingUpdate = false
+                            res.fold(
+                                onSuccess = { info ->
+                                    if (info != null) {
+                                        updateStatus = "Update available: v${info.versionName}"
+                                        foundUpdate = info
+                                    } else {
+                                        updateStatus = "You're up to date (v${BuildConfig.VERSION_NAME})"
+                                    }
+                                },
+                                onFailure = { err ->
+                                    updateError = true
+                                    updateStatus = err.message ?: "Could not check for updates."
+                                },
+                            )
+                        }
+                    },
+                )
+                updateStatus?.let { status ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (updateError) Danger else CronosCyan,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 PrimaryButton(
                     text = "Support on YouTube",
                     icon = Icons.Rounded.PlayArrow,
@@ -421,6 +466,13 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    foundUpdate?.let { info ->
+        AppUpdateDialog(
+            info = info,
+            onDismiss = { foundUpdate = null },
+        )
     }
 }
 
