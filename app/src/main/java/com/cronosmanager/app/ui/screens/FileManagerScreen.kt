@@ -133,6 +133,7 @@ import com.cronosmanager.app.data.BatchItem
 import com.cronosmanager.app.data.BatchState
 import com.cronosmanager.app.data.BatchStatus
 import com.cronosmanager.app.data.CompressProgress
+import com.cronosmanager.app.data.CompressionTaskState
 import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.ConflictPolicy
 import com.cronosmanager.app.data.FileDetails
@@ -2195,27 +2196,47 @@ fun FileManagerScreen(
                         compressing = true
                         compressProgress = CompressProgress()
                         compressSpeedBps = 0L
+                        LiveTaskStore.updateCompression(
+                            CompressionTaskState(
+                                fileName = typed,
+                                formatLabel = req.format.label,
+                            ),
+                        )
                         val startMs = System.currentTimeMillis()
                         scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                Compressor.compressAdvanced(
-                                    output = output,
-                                    inputs = inputs,
-                                    format = req.format,
-                                    level = req.level,
-                                    password = req.password,
-                                    splitBytes = req.splitBytes,
-                                    keepSources = req.keepSources,
-                                    keepFree = viewModel.defaultKeepFree(),
-                                    onProgress = { p ->
-                                        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                                        val bps = (p.done * 1000L) / elapsedMs
-                                        scope.launch {
-                                            compressProgress = p
-                                            compressSpeedBps = bps
-                                        }
-                                    },
-                                )
+                            val result = try {
+                                withContext(Dispatchers.IO) {
+                                    Compressor.compressAdvanced(
+                                        output = output,
+                                        inputs = inputs,
+                                        format = req.format,
+                                        level = req.level,
+                                        password = req.password,
+                                        splitBytes = req.splitBytes,
+                                        keepSources = req.keepSources,
+                                        keepFree = viewModel.defaultKeepFree(),
+                                        onProgress = { p ->
+                                            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                                            val bps = (p.done * 1000L) / elapsedMs
+                                            LiveTaskStore.updateCompression(
+                                                CompressionTaskState(
+                                                    fileName = typed,
+                                                    formatLabel = req.format.label,
+                                                    done = p.done,
+                                                    total = p.total,
+                                                    speedBps = bps,
+                                                    current = p.current,
+                                                ),
+                                            )
+                                            scope.launch {
+                                                compressProgress = p
+                                                compressSpeedBps = bps
+                                            }
+                                        },
+                                    )
+                                }
+                            } finally {
+                                LiveTaskStore.updateCompression(null)
                             }
                             compressing = false
                             compressProgress = null

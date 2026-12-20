@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.BatchExtractor
 import com.cronosmanager.app.data.BatchStatus
+import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.FileTransfer
 import com.cronosmanager.app.data.HalfExtracted
 import com.cronosmanager.app.data.HistoryEntry
@@ -85,6 +86,7 @@ fun TasksScreen(
     val extraction by viewModel.extraction.collectAsState()
     val batch by BatchExtractor.state.collectAsState()
     val transfer by LiveTaskStore.transfer.collectAsState()
+    val compression by LiveTaskStore.compression.collectAsState()
     val cacheProgress by CacheCleaner.progress.collectAsState()
     val history = viewModel.history
     val scope = rememberCoroutineScope()
@@ -103,8 +105,9 @@ fun TasksScreen(
     val hasBatchCard = batch.items.isNotEmpty()
     val hasActiveBatch = batch.running
     val hasTransfer = transfer != null
+    val hasCompression = compression != null
     val hasCacheClean = cacheProgress?.running == true
-    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCacheClean
+    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean
 
     Column(
         modifier = Modifier
@@ -204,7 +207,7 @@ fun TasksScreen(
                         Text("All caught up", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Live extractions, batch queues, and file transfers show up here.",
+                            "Live extractions, compressions, batch queues, and file transfers show up here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -390,6 +393,74 @@ fun TasksScreen(
                         SecondaryButton("Clear", Modifier.weight(1f), onClick = { BatchExtractor.clear() })
                     }
                 }
+            }
+        }
+
+        compression?.let { c ->
+            val determinate = c.total > 0L
+            val fraction = if (determinate) (c.done.toFloat() / c.total.toFloat()).coerceIn(0f, 1f) else 0f
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosCyan.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Archive, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Compressing ${c.fileName}",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (c.speedBps > 0L) "${c.formatLabel} · ${formatBytes(c.speedBps)}/s" else c.formatLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(if (determinate) "${(fraction * 100).toInt()}%" else "…", CronosCyan)
+                }
+                Spacer(Modifier.height(10.dp))
+                if (determinate) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        color = CronosCyan,
+                        trackColor = Color.White.copy(alpha = 0.08f),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        color = CronosCyan,
+                        trackColor = Color.White.copy(alpha = 0.08f),
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                val cur = c.current?.takeIf { it.isNotBlank() }
+                val detail = when {
+                    c.total > 0L && cur != null -> "${formatBytes(c.done)} / ${formatBytes(c.total)} · $cur"
+                    c.total > 0L -> "${formatBytes(c.done)} / ${formatBytes(c.total)}"
+                    cur != null -> cur
+                    else -> "Preparing archive…"
+                }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton("Stop", Modifier.fillMaxWidth(), onClick = { Compressor.cancel() })
             }
         }
 
