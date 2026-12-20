@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import android.Manifest
 import android.content.Context
 import android.content.Intent
