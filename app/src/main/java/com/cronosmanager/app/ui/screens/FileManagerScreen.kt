@@ -2173,6 +2173,9 @@ fun FileManagerScreen(
             name = zipName,
             onName = { zipName = it },
             onCancel = { showCompress = false },
+            inputs = zipInputs,
+            destDir = zipDestDir,
+            keepFree = viewModel.defaultKeepFree(),
             onCompress = { req ->
                 val typed = req.fileName.trim()
                 when {
