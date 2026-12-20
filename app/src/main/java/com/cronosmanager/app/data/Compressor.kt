@@ -91,8 +91,8 @@ object Compressor {
             if (ev.type == "progress") {
                 onProgress(
                     CompressProgress(
-                        done = ev.done,
-                        total = ev.total,
+                        done = ev.done ?: 0L,
+                        total = ev.total ?: 0L,
                         current = ev.current,
                     ),
                 )
