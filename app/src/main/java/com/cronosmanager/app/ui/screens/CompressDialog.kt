@@ -53,7 +53,6 @@ import com.cronosmanager.app.ui.components.PlanBar
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.StatusPill
-import com.cronosmanager.app.ui.components.liquidGlass
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
