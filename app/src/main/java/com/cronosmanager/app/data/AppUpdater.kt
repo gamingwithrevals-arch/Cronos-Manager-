@@ -95,18 +95,18 @@ object AppUpdater {
 
         var text = raw.replace("\r\n", "\n").replace('\r', '\n')
         // Remove HTML comments, centered header/footer blocks, details blocks, and fenced code blocks
-        text = text.replace(Regex("<!--[\s\S]*?-->"), "")
-        text = text.replace(Regex("<div\b[^>]*>[\s\S]*?</div>", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("<p\b[^>]*align\s*=[^>]*>[\s\S]*?</p>", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("<details\b[^>]*>[\s\S]*?</details>", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("```[\s\S]*?```"), "")
+        text = text.replace(Regex("""<!--[\s\S]*?-->"""), "")
+        text = text.replace(Regex("""<div\b[^>]*>[\s\S]*?</div>""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""<p\b[^>]*align\s*=[^>]*>[\s\S]*?</p>""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""<details\b[^>]*>[\s\S]*?</details>""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""```[\s\S]*?```"""), "")
         // Remove HTML headings/subtitles/images and any remaining inline HTML tags
-        text = text.replace(Regex("<h[1-6]\b[^>]*>[\s\S]*?</h[1-6]>", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("<sub\b[^>]*>[\s\S]*?</sub>", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("<img\b[^>]*>", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("<[^>]+>"), "")
+        text = text.replace(Regex("""<h[1-6]\b[^>]*>[\s\S]*?</h[1-6]>""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""<sub\b[^>]*>[\s\S]*?</sub>""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("""<[^>]+>"""), "")
         // Remove Markdown images ![alt](url)
-        text = text.replace(Regex("!\[[^\]]*]\([^)]*\)"), "")
+        text = text.replace(Regex("""!\[[^\]]*]\([^)]*\)"""), "")
 
         val cleanedLines = ArrayList<String>()
         var skipSection = false
@@ -120,7 +120,7 @@ object AppUpdater {
                 continue
             }
             // Skip horizontal rules and Markdown table rows
-            if (Regex("^[-*_─━═]{3,}$").matches(trimmed)) continue
+            if (Regex("""^[-*_─━═]{3,}$""").matches(trimmed)) continue
             if (trimmed.startsWith("|") && trimmed.endsWith("|")) continue
 
             val isHeading = trimmed.startsWith("#")
@@ -153,13 +153,13 @@ object AppUpdater {
 
             // Strip inline Markdown formatting: links, bold, italic, inline code, GitHub PR/user noise
             var line = headingText
-            line = line.replace(Regex("\[([^\]]+)]\([^)]+\)"), "$1")
-            line = line.replace(Regex("\*\*(.+?)\*\*"), "$1")
-            line = line.replace(Regex("__(.+?)__"), "$1")
-            line = line.replace(Regex("(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"), "$1")
-            line = line.replace(Regex("`([^`]+)`"), "$1")
+            line = line.replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
+            line = line.replace(Regex("""\*\*(.+?)\*\*"""), "$1")
+            line = line.replace(Regex("""__(.+?)__"""), "$1")
+            line = line.replace(Regex("""(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"""), "$1")
+            line = line.replace(Regex("""`([^`]+)`"""), "$1")
             // Clean auto-generated GitHub PR attribution tails (" by @user in https://...")
-            line = line.replace(Regex("\s+by\s+@[\w-]+\s+in\s+https?://\S+$", RegexOption.IGNORE_CASE), "")
+            line = line.replace(Regex("""\s+by\s+@[\w-]+\s+in\s+https?://\S+$""", RegexOption.IGNORE_CASE), "")
             line = line.trim()
             if (line.isEmpty()) continue
 
@@ -168,8 +168,8 @@ object AppUpdater {
                     cleanedLines.add("")
                 }
                 cleanedLines.add(line)
-            } else if (Regex("^[*\-+•]\s+").containsMatchIn(line)) {
-                val bulletBody = line.replaceFirst(Regex("^[*\-+•]\s+"), "").trim()
+            } else if (Regex("""^[*\-+•]\s+""").containsMatchIn(line)) {
+                val bulletBody = line.replaceFirst(Regex("""^[*\-+•]\s+"""), "").trim()
                 if (bulletBody.isNotEmpty()) {
                     cleanedLines.add("• $bulletBody")
                 }
