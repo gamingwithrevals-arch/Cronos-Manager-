@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Cache is never backed up; downloaded update APKs live there. -->
+    <!-- Never back up downloaded update APKs or active extraction journals/locks -->
     <exclude domain="file" path="updates/" />
+    <exclude domain="file" path="hatchzip-state/" />
+    <!-- Exclude device-specific SAF URIs, local paths, and LAN transfer state -->
+    <exclude domain="sharedpref" path="cronoszip.mounts.xml" />
+    <exclude domain="sharedpref" path="cronoszip.history.xml" />
+    <exclude domain="sharedpref" path="cronoszip.pinned.xml" />
+    <exclude domain="sharedpref" path="cronoszip.lan.xml" />
 </full-backup-content>

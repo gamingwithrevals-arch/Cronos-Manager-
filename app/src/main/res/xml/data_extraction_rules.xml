@@ -2,8 +2,18 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="updates/" />
+        <exclude domain="file" path="hatchzip-state/" />
+        <exclude domain="sharedpref" path="cronoszip.mounts.xml" />
+        <exclude domain="sharedpref" path="cronoszip.history.xml" />
+        <exclude domain="sharedpref" path="cronoszip.pinned.xml" />
+        <exclude domain="sharedpref" path="cronoszip.lan.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="updates/" />
+        <exclude domain="file" path="hatchzip-state/" />
+        <exclude domain="sharedpref" path="cronoszip.mounts.xml" />
+        <exclude domain="sharedpref" path="cronoszip.history.xml" />
+        <exclude domain="sharedpref" path="cronoszip.pinned.xml" />
+        <exclude domain="sharedpref" path="cronoszip.lan.xml" />
     </device-transfer>
 </data-extraction-rules>
