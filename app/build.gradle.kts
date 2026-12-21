@@ -5,6 +5,32 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val releaseKeystorePath = System.getenv("CRONOSZIP_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseKeystorePassword = System.getenv("CRONOSZIP_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("CRONOSZIP_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("CRONOSZIP_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = releaseKeystorePath != null &&
+    releaseKeystorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
+val resolvedVersionName = System.getenv("CRONOSZIP_VERSION_NAME")
+    ?.takeIf { it.isNotBlank() } ?: "1.0.1"
+val resolvedVersionCode = System.getenv("CRONOSZIP_VERSION_CODE")?.toIntOrNull() ?: run {
+    val parts = resolvedVersionName
+        .removePrefix("v")
+        .removePrefix("V")
+        .substringBefore('-')
+        .substringBefore('+')
+        .split('.')
+        .map { it.toIntOrNull() ?: 0 }
+    val major = parts.getOrElse(0) { 1 }.coerceAtLeast(0)
+    val minor = parts.getOrElse(1) { 0 }.coerceIn(0, 999)
+    val patch = parts.getOrElse(2) { 0 }.coerceIn(0, 999)
+    // Offset stays strictly above prior epoch-minute versionCodes (~29.96M)
+    30_000_000 + major * 1_000_000 + minor * 1_000 + patch
+}
+
 android {
     namespace = "com.cronosmanager.app"
     compileSdk = 35
@@ -13,12 +39,11 @@ android {
         applicationId = "com.cronosmanager.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.currentTimeMillis() / 60_000L).toInt()
-        versionName = System.getenv("CRONOSZIP_VERSION_NAME") ?: "1.0.1"
-        val githubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "gamingwithrevals-arch/cronos_manager-").trim()
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+        val githubRepo = (System.getenv("GITHUB_REPOSITORY") ?: "gamingwithrevals-arch/Cronos-Manager-").trim()
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
         resourceConfigurations += listOf("en")
-
     }
 
     splits {
@@ -26,26 +51,29 @@ android {
             isEnable = true
             reset()
             include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
+            isUniversalApk = (project.findProperty("universalApk") as? String)?.toBoolean() == true
         }
     }
 
     signingConfigs {
-        create("release") {
-            val keystorePath = System.getenv("CRONOSZIP_KEYSTORE_PATH") ?: "cronoszip-release.keystore"
-            storeFile = file(keystorePath)
-            storePassword = System.getenv("CRONOSZIP_KEYSTORE_PASSWORD") ?: "cronoszip123"
-            keyAlias = System.getenv("CRONOSZIP_KEY_ALIAS") ?: "cronoszip"
-            keyPassword = System.getenv("CRONOSZIP_KEY_PASSWORD") ?: "cronoszip123"
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseKeystorePath))
+                storePassword = requireNotNull(releaseKeystorePassword)
+                keyAlias = requireNotNull(releaseKeyAlias)
+                keyPassword = requireNotNull(releaseKeyPassword)
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("release")
+            // Uses Android's default debug keystore (never the release key)
         }
         release {
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -53,6 +81,10 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     compileOptions {
@@ -82,6 +114,26 @@ android {
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json",
             )
+        }
+    }
+}
+
+val appProjectPath = project.path
+gradle.taskGraph.whenReady {
+    val needsReleaseSigning = allTasks.any { task ->
+        task.path == "$appProjectPath:assembleRelease" ||
+            task.path == "$appProjectPath:bundleRelease"
+    }
+    if (needsReleaseSigning) {
+        if (!hasReleaseSigning) {
+            throw org.gradle.api.GradleException(
+                "Release signing credentials are missing. Set CRONOSZIP_KEYSTORE_PATH, " +
+                    "CRONOSZIP_KEYSTORE_PASSWORD, CRONOSZIP_KEY_ALIAS, and CRONOSZIP_KEY_PASSWORD.",
+            )
+        }
+        val ksFile = file(requireNotNull(releaseKeystorePath))
+        if (!ksFile.isFile) {
+            throw org.gradle.api.GradleException("Release keystore file not found at: ${ksFile.absolutePath}")
         }
     }
 }
@@ -116,4 +168,5 @@ dependencies {
     implementation(libs.android.apksig)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    testImplementation("junit:junit:4.13.2")
 }
