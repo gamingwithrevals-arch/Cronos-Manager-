@@ -35,7 +35,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.BuildConfig
@@ -168,17 +171,49 @@ fun AppUpdateDialog(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Box(
+            val cleanNotes = remember(info.releaseNotes) {
+                AppUpdater.formatReleaseNotes(info.releaseNotes)
+            }
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 60.dp, max = 210.dp)
+                    .heightIn(min = 60.dp, max = 220.dp)
                     .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(
-                    text = info.releaseNotes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
+                cleanNotes.lines().forEach { line ->
+                    when {
+                        line.isBlank() -> Spacer(Modifier.height(4.dp))
+                        line.startsWith("• ") -> {
+                            val body = line.removePrefix("• ")
+                            val colonIdx = body.indexOf(':')
+                            val styled = buildAnnotatedString {
+                                withStyle(SpanStyle(color = CronosCyan, fontWeight = FontWeight.Bold)) {
+                                    append("• ")
+                                }
+                                if (colonIdx in 1..40) {
+                                    withStyle(SpanStyle(color = TextPrimary, fontWeight = FontWeight.SemiBold)) {
+                                        append(body.substring(0, colonIdx + 1))
+                                    }
+                                    append(body.substring(colonIdx + 1))
+                                } else {
+                                    append(body)
+                                }
+                            }
+                            Text(
+                                text = styled,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        else -> Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
         }
 
