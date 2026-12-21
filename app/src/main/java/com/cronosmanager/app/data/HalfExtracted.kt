@@ -3,6 +3,7 @@ package com.cronosmanager.app.data
 import android.os.Environment
 import com.cronosmanager.app.engine.NativeBridge
 import java.io.File
+import java.util.ArrayDeque
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -20,9 +21,40 @@ data class InterruptedArchive(
 object HalfExtracted {
     private const val JOURNAL_SUFFIX = ".hatchzip"
     private const val LEGACY_JOURNAL_SUFFIX = ".hatchzip-journal"
+    private const val DEFAULT_SUBFOLDER_DEPTH = 2
+    private const val MAX_VISITED_DIRS = 250
 
-    suspend fun scan(knownPaths: List<String> = emptyList()): List<InterruptedArchive> = withContext(Dispatchers.IO) {
+    suspend fun scan(
+        knownPaths: List<String> = emptyList(),
+        extraRoots: List<File> = emptyList(),
+    ): List<InterruptedArchive> = withContext(Dispatchers.IO) {
+        val root = Environment.getExternalStorageDirectory()
+        val deepDirs = buildList {
+            add(File(root, "Download"))
+            add(File(root, "Download/CronosManager"))
+            add(File(root, "Documents"))
+            add(File(root, "Games"))
+            add(File(root, "Emulator Stuff"))
+            addAll(extraRoots)
+        }
+        scanDirectories(
+            knownPaths = knownPaths,
+            shallowDirs = listOf(root),
+            deepDirs = deepDirs,
+            maxDepth = DEFAULT_SUBFOLDER_DEPTH,
+            maxVisitedDirs = MAX_VISITED_DIRS,
+        )
+    }
+
+    internal fun scanDirectories(
+        knownPaths: List<String> = emptyList(),
+        shallowDirs: List<File> = emptyList(),
+        deepDirs: List<File> = emptyList(),
+        maxDepth: Int = DEFAULT_SUBFOLDER_DEPTH,
+        maxVisitedDirs: Int = MAX_VISITED_DIRS,
+    ): List<InterruptedArchive> {
         val found = LinkedHashMap<String, InterruptedArchive>()
+        val visited = HashSet<String>()
 
         fun inspectJournal(journal: File) {
             if (!journal.isFile) return
@@ -35,34 +67,61 @@ object HalfExtracted {
             val archivePath = journal.absolutePath.removeSuffix(suffix)
             val archiveFile = File(archivePath)
             if (archiveFile.isFile) {
-                found[archivePath] = InterruptedArchive(
+                val key = runCatching { archiveFile.canonicalPath }.getOrDefault(archivePath)
+                val candidate = InterruptedArchive(
                     archivePath = archivePath,
                     archiveName = archiveFile.name,
                     journalPath = journal.absolutePath,
                     modified = journal.lastModified(),
                 )
+                val existing = found[key]
+                if (existing == null || candidate.modified > existing.modified) {
+                    found[key] = candidate
+                }
             }
         }
 
         knownPaths.forEach { path ->
+            if (path.isBlank()) return@forEach
             inspectJournal(File("$path$JOURNAL_SUFFIX"))
             inspectJournal(File("$path$LEGACY_JOURNAL_SUFFIX"))
         }
 
-        val root = Environment.getExternalStorageDirectory()
-        val scanDirs = listOf(
-            root,
-            File(root, "Download"),
-            File(root, "Download/CronosManager"),
-            File(root, "Documents"),
-            File(root, "Games"),
-            File(root, "Emulator Stuff"),
-        )
-        scanDirs.filter { it.isDirectory }.forEach { dir ->
-            dir.listFiles()?.forEach { inspectJournal(it) }
+        shallowDirs.forEach { dir ->
+            if (!dir.isDirectory) return@forEach
+            val key = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (visited.add(key)) {
+                dir.listFiles()?.forEach { child ->
+                    if (child.isFile) inspectJournal(child)
+                }
+            }
         }
 
-        found.values.sortedByDescending { it.modified }
+        val queue = ArrayDeque<Pair<File, Int>>()
+        deepDirs.forEach { dir ->
+            if (dir.isDirectory) queue.addLast(dir to 0)
+        }
+
+        var scannedDirs = 0
+        while (queue.isNotEmpty() && scannedDirs < maxVisitedDirs) {
+            val (dir, depth) = queue.removeFirst()
+            val key = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (!visited.add(key)) continue
+            scannedDirs++
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                if (child.isFile) {
+                    inspectJournal(child)
+                } else if (depth < maxDepth && child.isDirectory) {
+                    val name = child.name
+                    if (!name.startsWith(".") && !name.equals("Android", ignoreCase = true)) {
+                        queue.addLast(child to (depth + 1))
+                    }
+                }
+            }
+        }
+
+        return found.values.sortedByDescending { it.modified }
     }
 
     suspend fun restore(archivePath: String): Result<String> = withContext(Dispatchers.IO) {
