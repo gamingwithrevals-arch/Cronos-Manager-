@@ -23,6 +23,44 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check release signing secrets
+        id: signing_check
+        env:
+          CRONOSZIP_KEYSTORE_BASE64: ${{ secrets.CRONOSZIP_KEYSTORE_BASE64 }}
+          CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
+          CRONOSZIP_KEY_ALIAS: ${{ secrets.CRONOSZIP_KEY_ALIAS }}
+          CRONOSZIP_KEY_PASSWORD: ${{ secrets.CRONOSZIP_KEY_PASSWORD }}
+          CRONOSZIP_OLD_KEYSTORE_BASE64: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_BASE64 }}
+          CRONOSZIP_OLD_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_PASSWORD }}
+          CRONOSZIP_OLD_KEY_ALIAS: ${{ secrets.CRONOSZIP_OLD_KEY_ALIAS }}
+          CRONOSZIP_OLD_KEY_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=""
+          for VAR in \
+            CRONOSZIP_KEYSTORE_BASE64 \
+            CRONOSZIP_KEYSTORE_PASSWORD \
+            CRONOSZIP_KEY_ALIAS \
+            CRONOSZIP_KEY_PASSWORD \
+            CRONOSZIP_OLD_KEYSTORE_BASE64 \
+            CRONOSZIP_OLD_KEYSTORE_PASSWORD \
+            CRONOSZIP_OLD_KEY_ALIAS \
+            CRONOSZIP_OLD_KEY_PASSWORD; do
+            if [ -z "${!VAR:-}" ]; then
+              MISSING="${MISSING} ${VAR}"
+            fi
+          done
+          if [ -z "$MISSING" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "All 8 release rotation signing secrets are configured."
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Pull request without signing secrets — will run unit tests and debug build."
+          else
+            echo "::error::Missing release signing secret(s):${MISSING}. Add them in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -54,6 +92,12 @@ jobs:
           echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$NDK" >> "$GITHUB_ENV"
+
+          BUILD_TOOLS="$SDK_ROOT/build-tools/35.0.0"
+          if [ ! -x "$BUILD_TOOLS/apksigner" ] || [ ! -x "$BUILD_TOOLS/zipalign" ]; then
+            "$SDKMANAGER" --install "build-tools;35.0.0"
+          fi
+          echo "ANDROID_BUILD_TOOLS=$BUILD_TOOLS" >> "$GITHUB_ENV"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -100,14 +144,213 @@ jobs:
         if: steps.native.outcome == 'success'
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build release APK
+      - name: Decode and validate release keystores
+        if: steps.native.outcome == 'success' && steps.signing_check.outputs.ready == 'true'
+        env:
+          KS_NEW_B64: ${{ secrets.CRONOSZIP_KEYSTORE_BASE64 }}
+          KS_OLD_B64: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_BASE64 }}
+          CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
+          CRONOSZIP_KEY_ALIAS: ${{ secrets.CRONOSZIP_KEY_ALIAS }}
+          CRONOSZIP_OLD_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_PASSWORD }}
+          CRONOSZIP_OLD_KEY_ALIAS: ${{ secrets.CRONOSZIP_OLD_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          NEW_KS="$RUNNER_TEMP/cronos-release.keystore"
+          OLD_KS="$RUNNER_TEMP/cronos-old-release.keystore"
+
+          printf '%s' "$KS_NEW_B64" | tr -d '\n\r ' | base64 --decode > "$NEW_KS"
+          printf '%s' "$KS_OLD_B64" | tr -d '\n\r ' | base64 --decode > "$OLD_KS"
+          chmod 600 "$NEW_KS" "$OLD_KS"
+
+          if [ ! -s "$NEW_KS" ]; then
+            echo "::error::Decoded new release keystore is empty. Check CRONOSZIP_KEYSTORE_BASE64."
+            exit 1
+          fi
+          if [ ! -s "$OLD_KS" ]; then
+            echo "::error::Decoded old release keystore is empty. Check CRONOSZIP_OLD_KEYSTORE_BASE64."
+            exit 1
+          fi
+
+          NEW_OUT=$(keytool -list -v -keystore "$NEW_KS" -storepass:env CRONOSZIP_KEYSTORE_PASSWORD -alias "$CRONOSZIP_KEY_ALIAS")
+          OLD_OUT=$(keytool -list -v -keystore "$OLD_KS" -storepass:env CRONOSZIP_OLD_KEYSTORE_PASSWORD -alias "$CRONOSZIP_OLD_KEY_ALIAS")
+
+          NEW_FP=$(printf '%s\n' "$NEW_OUT" | awk '/SHA256:/ && !done {gsub(/:/, "", $2); print tolower($2); done=1}')
+          OLD_FP=$(printf '%s\n' "$OLD_OUT" | awk '/SHA256:/ && !done {gsub(/:/, "", $2); print tolower($2); done=1}')
+
+          if [ "${#NEW_FP}" -ne 64 ]; then
+            echo "::error::Could not read SHA-256 certificate fingerprint from the new keystore."
+            exit 1
+          fi
+          if [ "${#OLD_FP}" -ne 64 ]; then
+            echo "::error::Could not read SHA-256 certificate fingerprint from the old keystore."
+            exit 1
+          fi
+          if [ "$OLD_FP" = "$NEW_FP" ]; then
+            echo "::error::Old and new signing certificates are identical! Generate a fresh keystore for rotation."
+            exit 1
+          fi
+
+          echo "Old signer SHA-256: $OLD_FP"
+          echo "New signer SHA-256: $NEW_FP"
+
+          {
+            echo "CRONOSZIP_KEYSTORE_PATH=$NEW_KS"
+            echo "CRONOSZIP_OLD_KEYSTORE_PATH=$OLD_KS"
+            echo "OLD_CERT_SHA256=$OLD_FP"
+            echo "NEW_CERT_SHA256=$NEW_FP"
+          } >> "$GITHUB_ENV"
+
+      - name: Run unit tests and build APK
         id: gradle
         if: steps.native.outcome == 'success'
         continue-on-error: true
+        env:
+          CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
+          CRONOSZIP_KEY_ALIAS: ${{ secrets.CRONOSZIP_KEY_ALIAS }}
+          CRONOSZIP_KEY_PASSWORD: ${{ secrets.CRONOSZIP_KEY_PASSWORD }}
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew :app:assembleRelease --stacktrace 2>&1 | tee gradle-build.log
+          if [ "${{ steps.signing_check.outputs.ready }}" = "true" ]; then
+            ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace 2>&1 | tee gradle-build.log
+          else
+            ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace 2>&1 | tee gradle-build.log
+          fi
+
+      - name: Prepare v3 rotation lineage
+        id: lineage
+        if: steps.gradle.outcome == 'success' && steps.signing_check.outputs.ready == 'true'
+        env:
+          LINEAGE_B64: ${{ secrets.CRONOSZIP_LINEAGE_BASE64 }}
+          CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
+          CRONOSZIP_KEY_ALIAS: ${{ secrets.CRONOSZIP_KEY_ALIAS }}
+          CRONOSZIP_KEY_PASSWORD: ${{ secrets.CRONOSZIP_KEY_PASSWORD }}
+          CRONOSZIP_OLD_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_PASSWORD }}
+          CRONOSZIP_OLD_KEY_ALIAS: ${{ secrets.CRONOSZIP_OLD_KEY_ALIAS }}
+          CRONOSZIP_OLD_KEY_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APKSIGNER="$ANDROID_BUILD_TOOLS/apksigner"
+          LINEAGE_PATH="$RUNNER_TEMP/cronos-rotation.lineage"
+          EXPORT_DIR="$RUNNER_TEMP/cronos-rotation-export"
+
+          if [ -n "${LINEAGE_B64:-}" ]; then
+            printf '%s' "$LINEAGE_B64" | tr -d '\n\r ' | base64 --decode > "$LINEAGE_PATH"
+            if [ ! -s "$LINEAGE_PATH" ]; then
+              echo "::error::Decoded CRONOSZIP_LINEAGE_BASE64 is empty."
+              exit 1
+            fi
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+            echo "Using pinned CRONOSZIP_LINEAGE_BASE64 secret."
+          else
+            "$APKSIGNER" rotate \
+              --out "$LINEAGE_PATH" \
+              --old-signer \
+                --ks "$CRONOSZIP_OLD_KEYSTORE_PATH" \
+                --ks-pass env:CRONOSZIP_OLD_KEYSTORE_PASSWORD \
+                --ks-key-alias "$CRONOSZIP_OLD_KEY_ALIAS" \
+                --key-pass env:CRONOSZIP_OLD_KEY_PASSWORD \
+                --set-rollback false \
+              --new-signer \
+                --ks "$CRONOSZIP_KEYSTORE_PATH" \
+                --ks-pass env:CRONOSZIP_KEYSTORE_PASSWORD \
+                --ks-key-alias "$CRONOSZIP_KEY_ALIAS" \
+                --key-pass env:CRONOSZIP_KEY_PASSWORD
+            if [ ! -s "$LINEAGE_PATH" ]; then
+              echo "::error::Generated rotation lineage file is empty."
+              exit 1
+            fi
+            mkdir -p "$EXPORT_DIR"
+            cp "$LINEAGE_PATH" "$EXPORT_DIR/cronos-rotation.lineage"
+            base64 -w 0 "$LINEAGE_PATH" > "$EXPORT_DIR/lineage.b64"
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+            echo "Generated v3 rotation lineage (rollback disabled on old signer)."
+          fi
+
+          chmod 600 "$LINEAGE_PATH"
+          "$APKSIGNER" lineage --in "$LINEAGE_PATH" --print-certs
+          echo "CRONOSZIP_LINEAGE_PATH=$LINEAGE_PATH" >> "$GITHUB_ENV"
+
+      - name: Rotate APK signatures (v3) and verify
+        id: rotate
+        if: steps.lineage.outcome == 'success' && steps.signing_check.outputs.ready == 'true'
+        env:
+          CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
+          CRONOSZIP_KEY_ALIAS: ${{ secrets.CRONOSZIP_KEY_ALIAS }}
+          CRONOSZIP_KEY_PASSWORD: ${{ secrets.CRONOSZIP_KEY_PASSWORD }}
+          CRONOSZIP_OLD_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_PASSWORD }}
+          CRONOSZIP_OLD_KEY_ALIAS: ${{ secrets.CRONOSZIP_OLD_KEY_ALIAS }}
+          CRONOSZIP_OLD_KEY_PASSWORD: ${{ secrets.CRONOSZIP_OLD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          APKSIGNER="$ANDROID_BUILD_TOOLS/apksigner"
+          ZIPALIGN="$ANDROID_BUILD_TOOLS/zipalign"
+          APKS=(app/build/outputs/apk/release/*.apk)
+
+          if [ "${#APKS[@]}" -eq 0 ]; then
+            echo "::error::No release APKs found to rotate."
+            exit 1
+          fi
+
+          for APK in "${APKS[@]}"; do
+            echo "=== Rotating signature: $APK ==="
+            ROTATED="${APK}.rotated"
+            rm -f "$ROTATED"
+
+            "$APKSIGNER" sign \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              --rotation-min-sdk-version 28 \
+              --lineage "$CRONOSZIP_LINEAGE_PATH" \
+              --ks "$CRONOSZIP_OLD_KEYSTORE_PATH" \
+              --ks-pass env:CRONOSZIP_OLD_KEYSTORE_PASSWORD \
+              --ks-key-alias "$CRONOSZIP_OLD_KEY_ALIAS" \
+              --key-pass env:CRONOSZIP_OLD_KEY_PASSWORD \
+              --next-signer \
+              --ks "$CRONOSZIP_KEYSTORE_PATH" \
+              --ks-pass env:CRONOSZIP_KEYSTORE_PASSWORD \
+              --ks-key-alias "$CRONOSZIP_KEY_ALIAS" \
+              --key-pass env:CRONOSZIP_KEY_PASSWORD \
+              --out "$ROTATED" \
+              "$APK"
+
+            mv -f "$ROTATED" "$APK"
+
+            echo "Checking zipalign..."
+            "$ZIPALIGN" -c 4 "$APK"
+
+            echo "Verifying APK signatures..."
+            VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+            echo "$VERIFY_OUT"
+
+            grep -q "Verified using v1 scheme (JAR signing): true" <<< "$VERIFY_OUT"
+            grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$VERIFY_OUT"
+            grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$VERIFY_OUT"
+            grep -qi "$NEW_CERT_SHA256" <<< "$VERIFY_OUT"
+            echo "Verified v1 + v2 (old fallback for API 26-27) and v3 (new key for API 28+): $APK"
+          done
+
+      - name: Upload rotation lineage artifact
+        if: steps.signing_check.outputs.ready == 'true' && steps.lineage.outputs.generated == 'true' && steps.rotate.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cronoszip-rotation-lineage
+          path: ${{ runner.temp }}/cronos-rotation-export/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cronos-release.keystore" \
+                "$RUNNER_TEMP/cronos-old-release.keystore" \
+                "$RUNNER_TEMP/cronos-rotation.lineage" \
+                app/build/outputs/apk/release/*.rotated \
+                app/build/outputs/apk/release/*.idsig
+          rm -rf "$RUNNER_TEMP/cronos-rotation-export"
 
       - name: Report Gradle build failure
         if: steps.gradle.outcome == 'failure'
@@ -127,6 +370,7 @@ jobs:
           exit 1
 
       - name: Upload APK
+        if: steps.signing_check.outputs.ready == 'true' && steps.rotate.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: cronoszip-release-apk
