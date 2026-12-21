@@ -86,6 +86,106 @@ object AppUpdater {
         return false
     }
 
+    /**
+     * Cleans raw GitHub Release Markdown/HTML into a concise, readable in-app changelog
+     * showing only actual changes, additions, and fixes (no HTML banners, links, or footers).
+     */
+    fun formatReleaseNotes(raw: String): String {
+        if (raw.isBlank()) return "Bug fixes and performance improvements."
+
+        var text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        // Remove HTML comments, centered header/footer blocks, details blocks, and fenced code blocks
+        text = text.replace(Regex("<!--[\s\S]*?-->"), "")
+        text = text.replace(Regex("<div\b[^>]*>[\s\S]*?</div>", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("<p\b[^>]*align\s*=[^>]*>[\s\S]*?</p>", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("<details\b[^>]*>[\s\S]*?</details>", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("```[\s\S]*?```"), "")
+        // Remove HTML headings/subtitles/images and any remaining inline HTML tags
+        text = text.replace(Regex("<h[1-6]\b[^>]*>[\s\S]*?</h[1-6]>", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("<sub\b[^>]*>[\s\S]*?</sub>", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("<img\b[^>]*>", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("<[^>]+>"), "")
+        // Remove Markdown images ![alt](url)
+        text = text.replace(Regex("!\[[^\]]*]\([^)]*\)"), "")
+
+        val cleanedLines = ArrayList<String>()
+        var skipSection = false
+
+        for (rawLine in text.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
+                    cleanedLines.add("")
+                }
+                continue
+            }
+            // Skip horizontal rules and Markdown table rows
+            if (Regex("^[-*_─━═]{3,}$").matches(trimmed)) continue
+            if (trimmed.startsWith("|") && trimmed.endsWith("|")) continue
+
+            val isHeading = trimmed.startsWith("#")
+            val headingText = if (isHeading) trimmed.trimStart('#').trim() else trimmed
+
+            if (isHeading) {
+                val lower = headingText.lowercase()
+                skipSection = lower.contains("new contributor") ||
+                    lower.contains("checksum") ||
+                    lower.contains("sha256") ||
+                    lower.contains("sha-256") ||
+                    lower.contains("download") ||
+                    lower.contains("build info") ||
+                    lower.contains("assets")
+                if (skipSection) continue
+            }
+            if (skipSection) continue
+
+            // Skip common GitHub footer / boilerplate lines
+            val lowerTrimmed = trimmed.lowercase()
+            if (lowerTrimmed.startsWith("**full changelog**") ||
+                lowerTrimmed.startsWith("full changelog:") ||
+                lowerTrimmed.contains("found a bug") ||
+                lowerTrimmed.contains("have a feature idea") ||
+                lowerTrimmed.contains("drop it in our") ||
+                lowerTrimmed.contains("join our discord")
+            ) {
+                continue
+            }
+
+            // Strip inline Markdown formatting: links, bold, italic, inline code, GitHub PR/user noise
+            var line = headingText
+            line = line.replace(Regex("\[([^\]]+)]\([^)]+\)"), "$1")
+            line = line.replace(Regex("\*\*(.+?)\*\*"), "$1")
+            line = line.replace(Regex("__(.+?)__"), "$1")
+            line = line.replace(Regex("(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"), "$1")
+            line = line.replace(Regex("`([^`]+)`"), "$1")
+            // Clean auto-generated GitHub PR attribution tails (" by @user in https://...")
+            line = line.replace(Regex("\s+by\s+@[\w-]+\s+in\s+https?://\S+$", RegexOption.IGNORE_CASE), "")
+            line = line.trim()
+            if (line.isEmpty()) continue
+
+            if (isHeading) {
+                if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotEmpty()) {
+                    cleanedLines.add("")
+                }
+                cleanedLines.add(line)
+            } else if (Regex("^[*\-+•]\s+").containsMatchIn(line)) {
+                val bulletBody = line.replaceFirst(Regex("^[*\-+•]\s+"), "").trim()
+                if (bulletBody.isNotEmpty()) {
+                    cleanedLines.add("• $bulletBody")
+                }
+            } else {
+                cleanedLines.add(line)
+            }
+        }
+
+        while (cleanedLines.isNotEmpty() && cleanedLines.last().isEmpty()) {
+            cleanedLines.removeAt(cleanedLines.lastIndex)
+        }
+
+        val result = cleanedLines.joinToString("\n").trim()
+        return result.ifBlank { "Bug fixes and performance improvements." }
+    }
+
     private fun normalizeVersion(raw: String): String =
         raw.trim().removePrefix("v").removePrefix("V").substringBefore('-').substringBefore('+').trim()
 
@@ -159,7 +259,7 @@ object AppUpdater {
                     tagName = rel.tagName.ifBlank { "v$remoteVer" },
                     versionName = remoteVer,
                     releaseName = rel.name.ifBlank { "Cronos Manager v$remoteVer" },
-                    releaseNotes = rel.body.trim().ifBlank { "Bug fixes and performance improvements." },
+                    releaseNotes = formatReleaseNotes(rel.body),
                     releaseUrl = rel.htmlUrl.ifBlank { repoReleasesUrl() },
                     apkDownloadUrl = asset?.browserDownloadUrl?.takeIf { it.isNotBlank() },
                     apkName = asset?.name,
