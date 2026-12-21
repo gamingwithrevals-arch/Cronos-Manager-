@@ -326,11 +326,11 @@ jobs:
             VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
             echo "$VERIFY_OUT"
 
-            grep -q "Verified using v1 scheme (JAR signing): true" <<< "$VERIFY_OUT"
+            grep -qx "Verifies" <<< "$VERIFY_OUT"
             grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$VERIFY_OUT"
             grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" <<< "$VERIFY_OUT"
             grep -qi "$NEW_CERT_SHA256" <<< "$VERIFY_OUT"
-            echo "Verified v1 + v2 (old fallback for API 26-27) and v3 (new key for API 28+): $APK"
+            echo "Verified v2 (old fallback for API 26-27) and v3 (new key for API 28+): $APK"
           done
 
       - name: Upload rotation lineage artifact
