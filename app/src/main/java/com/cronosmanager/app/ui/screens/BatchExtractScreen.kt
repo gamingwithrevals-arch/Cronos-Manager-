@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -454,28 +455,68 @@ fun BatchExtractScreen(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { BatchExtractor.stop() },
             )
-            finished -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton(
-                    text = "Clear",
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        BatchExtractor.clear()
-                        BatchExtractRequest.paths = emptyList()
-                        BatchExtractRequest.passwords = emptyMap()
-                        onBack()
-                    },
-                )
-                PrimaryButton(
-                    text = "Open in Files",
-                    icon = Icons.Rounded.FolderOpen,
-                    modifier = Modifier.weight(1.3f),
-                    onClick = {
-                        BatchExtractor.clear()
-                        BatchExtractRequest.paths = emptyList()
-                        BatchExtractRequest.passwords = emptyMap()
-                        onDone()
-                    },
-                )
+            finished -> {
+                val retryablePaths = remember(batch.items) {
+                    batch.items
+                        .filter {
+                            it.status == BatchStatus.Failed ||
+                                it.status == BatchStatus.Paused ||
+                                it.status == BatchStatus.Skipped
+                        }
+                        .map { it.path }
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (retryablePaths.isNotEmpty()) {
+                        SecondaryButton(
+                            text = "Retry unfinished (${retryablePaths.size})",
+                            icon = Icons.Rounded.Refresh,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                BatchExtractor.clear()
+                                activePaths = retryablePaths
+                                BatchExtractRequest.paths = retryablePaths
+                                BatchExtractRequest.passwords = passwords
+                                started = true
+                                BatchExtractor.start(
+                                    paths = retryablePaths,
+                                    keepArchive = keepArchive,
+                                    keepFree = keepFree,
+                                    verifyFirst = verifyFirst,
+                                    passwords = passwords,
+                                )
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        SecondaryButton(
+                            text = "Clear",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                BatchExtractor.clear()
+                                BatchExtractRequest.paths = emptyList()
+                                BatchExtractRequest.passwords = emptyMap()
+                                onBack()
+                            },
+                        )
+                        PrimaryButton(
+                            text = "Open in Files",
+                            icon = Icons.Rounded.FolderOpen,
+                            modifier = Modifier.weight(1.3f),
+                            onClick = {
+                                BatchExtractor.clear()
+                                BatchExtractRequest.paths = emptyList()
+                                BatchExtractRequest.passwords = emptyMap()
+                                onDone()
+                            },
+                        )
+                    }
+                }
             }
             else -> PrimaryButton(
                 text = when {

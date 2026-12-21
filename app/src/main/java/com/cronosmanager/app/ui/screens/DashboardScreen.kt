@@ -96,6 +96,7 @@ import com.cronosmanager.app.data.FileItem
 import com.cronosmanager.app.data.FileScan
 import com.cronosmanager.app.data.FileSort
 import com.cronosmanager.app.data.HalfExtracted
+import com.cronosmanager.app.data.HistoryStore
 import com.cronosmanager.app.data.InterruptedArchive
 import com.cronosmanager.app.data.SafStorage
 import com.cronosmanager.app.data.SafTree
@@ -200,7 +201,15 @@ fun DashboardScreen(
         if (granted) {
             // Let the first 120Hz frames settle before kicking off background scans
             delay(300L)
-            pausedArchives = runCatching { HalfExtracted.scan() }.getOrDefault(emptyList())
+            val historyPaths = withContext(Dispatchers.IO) {
+                runCatching { HistoryStore(context).load().map { it.path } }.getOrDefault(emptyList())
+            }
+            val externalRoots = loadedDrives.mapNotNull { drive ->
+                drive.path?.let(::File)
+            }
+            pausedArchives = runCatching {
+                HalfExtracted.scan(knownPaths = historyPaths, extraRoots = externalRoots)
+            }.getOrDefault(emptyList())
             val rootFile = File(rootPath)
             runCatching { quickAnalyzeStorage(context, rootFile) }
             runCatching { deepAnalyzeStorage(context, rootFile) }
