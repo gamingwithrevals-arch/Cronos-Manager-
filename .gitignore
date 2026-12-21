@@ -10,3 +10,13 @@ rust/target/
 *.hprof
 captures/
 .externalNativeBuild/
+
+# Release signing keys, rotation lineages & credentials
+*.keystore
+*.jks
+*.pk8
+*.p12
+*.lineage
+keystore.properties
+# Intentional bundled key used by the on-device APK Auto-Sign tool
+!app/src/main/assets/cronos_testkey.p12
