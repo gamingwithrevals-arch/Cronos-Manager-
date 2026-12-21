@@ -66,6 +66,11 @@ class LanServerService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSharing()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         stopSharing()
         super.onDestroy()
