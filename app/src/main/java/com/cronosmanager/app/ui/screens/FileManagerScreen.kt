@@ -43,6 +43,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -1816,17 +1818,61 @@ fun FileManagerScreen(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                 }
-                else -> PaneView(
-                    paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
-                    compact = false, highlighted = false, paneIndex = 0, hasUp = upA != null,
-                    onActivate = {}, onNavigate = { navigate(paneA, it) }, onUp = { up(paneA) },
-                    onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
-                    onShare = { sharePaths(listOf(it.path)) },
-                    onInstallBundle = ::handleInstallBundle,
-                    onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
-                    onClipboard = ::setClipboard, onDelete = ::deletePaths,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                else -> {
+                    val pagerState = rememberPagerState(initialPage = activeIndex.coerceIn(0, 1), pageCount = { 2 })
+                    LaunchedEffect(pagerState.currentPage) {
+                        if (activeIndex != pagerState.currentPage) {
+                            activeIndex = pagerState.currentPage
+                        }
+                    }
+                    LaunchedEffect(activeIndex) {
+                        val target = activeIndex.coerceIn(0, 1)
+                        if (pagerState.currentPage != target) {
+                            pagerState.animateScrollToPage(target)
+                        }
+                    }
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        ) { page ->
+                            val isSecond = page == 1
+                            val p = if (isSecond) paneB else paneA
+                            val d = if (isSecond) dataB else dataA
+                            val upTarget = if (isSecond) upB else upA
+                            PaneView(
+                                p, d, sel, sortMode, descending, cycleSort, { descending = !descending },
+                                compact = false, highlighted = false, paneIndex = page, hasUp = upTarget != null,
+                                onActivate = { activeIndex = page }, onNavigate = { navigate(p, it) }, onUp = { up(p) },
+                                onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
+                                onShare = { sharePaths(listOf(it.path)) },
+                                onInstallBundle = ::handleInstallBundle,
+                                onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                                onClipboard = ::setClipboard, onDelete = ::deletePaths,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            repeat(2) { idx ->
+                                val active = pagerState.currentPage == idx
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 4.dp)
+                                        .size(width = if (active) 18.dp else 6.dp, height = 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) CronosCyan else TextSecondary.copy(alpha = 0.35f))
+                                        .bounceClick(pressedScale = 0.85f) { activeIndex = idx },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 

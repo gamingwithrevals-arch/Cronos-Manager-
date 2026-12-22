@@ -24,6 +24,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Icon
@@ -42,7 +47,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cronosmanager.app.data.EntryData
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.PrimaryButton
@@ -57,6 +64,8 @@ import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.prettyFormat
+import com.cronosmanager.app.util.isArchive
+import com.cronosmanager.app.util.formatBytes
 import com.cronosmanager.app.viewmodel.CronosViewModel
 import com.cronosmanager.app.ui.components.bounceClick
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -142,10 +151,19 @@ fun ArchiveViewerScreen(
     val failure = if (started && !extraction.running && !extraction.success) extraction.errorMessage else null
     val blockedInPlace = activeCheck?.inPlaceRefusal != null && !options.keepArchive
     val canStart = activeCheck != null && activeCheck.plan.fits && !blockedInPlace && !viewModel.isChecking && !running
-    val shown = remember(entries, query) {
-        entries
-            .filter { query.isBlank() || it.path.contains(query, ignoreCase = true) }
-            .take(ARCHIVE_MAX_SHOWN)
+    var currentDir by remember(path) { mutableStateOf("") }
+    val folderNodes = remember(entries, currentDir) {
+        buildArchiveFolderNodes(entries, currentDir)
+    }
+    val searchNodes = remember(entries, query) {
+        if (query.isBlank()) {
+            emptyList()
+        } else {
+            entries
+                .filter { it.path.contains(query, ignoreCase = true) }
+                .sortedWith(compareBy<EntryData>({ it.kind != "dir" }, { it.path.lowercase() }))
+                .take(ARCHIVE_MAX_SHOWN)
+        }
     }
 
     fun extractWithMode(mode: String) {
@@ -389,22 +407,85 @@ fun ArchiveViewerScreen(
                             singleLine = true,
                         )
                         Spacer(Modifier.height(10.dp))
-                        if (entries.size > ARCHIVE_MAX_SHOWN) {
-                            Text(
-                                text = "Showing the first $ARCHIVE_MAX_SHOWN of ${entries.size} entries.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Warning,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        shown.forEach { entry ->
-                            AnimatedVisibility(
-                                visible = entry.path !in extracted,
-                                exit = fadeOut(tween(450)) + shrinkVertically(tween(450)),
-                            ) {
-                                Column {
-                                    ArchiveEntryLine(entry)
-                                    Spacer(Modifier.height(6.dp))
+                        if (query.isBlank()) {
+                            if (currentDir.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.06f))
+                                        .bounceClick(pressedScale = 0.98f) {
+                                            currentDir = currentDir.substringBeforeLast('/', "")
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowUpward,
+                                        contentDescription = "Up one folder",
+                                        tint = CronosCyan,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = ".. Up one folder",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            text = "/$currentDir",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CronosCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            if (folderNodes.size > ARCHIVE_MAX_SHOWN) {
+                                Text(
+                                    text = "Showing the first $ARCHIVE_MAX_SHOWN of ${folderNodes.size} items in this folder.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Warning,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            folderNodes.take(ARCHIVE_MAX_SHOWN).forEach { node ->
+                                AnimatedVisibility(
+                                    visible = node.fullPath !in extracted,
+                                    exit = fadeOut(tween(450)) + shrinkVertically(tween(450)),
+                                ) {
+                                    Column {
+                                        ArchiveTreeRow(
+                                            node = node,
+                                            onOpenDir = { currentDir = node.fullPath },
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                    }
+                                }
+                            }
+                        } else {
+                            if (searchNodes.isEmpty()) {
+                                Text(
+                                    text = "No matching files or folders.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            } else {
+                                searchNodes.forEach { entry ->
+                                    AnimatedVisibility(
+                                        visible = entry.path !in extracted,
+                                        exit = fadeOut(tween(450)) + shrinkVertically(tween(450)),
+                                    ) {
+                                        Column {
+                                            ArchiveEntryLine(entry)
+                                            Spacer(Modifier.height(6.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -503,6 +584,125 @@ fun ArchiveViewerScreen(
                     viewModel.resetExtraction()
                     started = false
                 },
+            )
+        }
+    }
+}
+
+private data class ArchiveTreeNode(
+    val name: String,
+    val fullPath: String,
+    val isDir: Boolean,
+    val size: Long,
+    val itemCount: Int = 0,
+    val isNestedArchive: Boolean = false,
+)
+
+private fun buildArchiveFolderNodes(
+    entries: List<EntryData>,
+    currentDir: String,
+): List<ArchiveTreeNode> {
+    val prefix = if (currentDir.isEmpty()) "" else "$currentDir/"
+    val dirCounts = LinkedHashMap<String, Int>()
+    val files = LinkedHashMap<String, ArchiveTreeNode>()
+
+    for (entry in entries) {
+        val norm = entry.path.replace('\\', '/').trim('/')
+        if (norm.isEmpty()) continue
+        if (prefix.isNotEmpty() && !norm.startsWith(prefix)) continue
+        val rel = if (prefix.isEmpty()) norm else norm.removePrefix(prefix)
+        if (rel.isEmpty()) continue
+        val slash = rel.indexOf('/')
+        if (slash >= 0) {
+            val childDir = rel.substring(0, slash)
+            dirCounts[childDir] = (dirCounts[childDir] ?: 0) + 1
+        } else if (entry.kind == "dir") {
+            dirCounts.putIfAbsent(rel, 0)
+        } else {
+            val fullPath = if (prefix.isEmpty()) rel else "$prefix$rel"
+            files[rel] = ArchiveTreeNode(
+                name = rel,
+                fullPath = fullPath,
+                isDir = false,
+                size = entry.size,
+                isNestedArchive = isArchive(rel),
+            )
+        }
+    }
+
+    val dirs = dirCounts.entries
+        .map { (name, count) ->
+            ArchiveTreeNode(
+                name = name,
+                fullPath = if (prefix.isEmpty()) name else "$prefix$name",
+                isDir = true,
+                size = 0L,
+                itemCount = count,
+            )
+        }
+        .sortedBy { it.name.lowercase() }
+
+    val sortedFiles = files.values.sortedBy { it.name.lowercase() }
+    return dirs + sortedFiles
+}
+
+@Composable
+private fun ArchiveTreeRow(
+    node: ArchiveTreeNode,
+    onOpenDir: () -> Unit,
+) {
+    val rowMod = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(12.dp))
+        .background(Color.White.copy(alpha = 0.04f))
+        .let { base -> if (node.isDir) base.bounceClick(pressedScale = 0.98f, onClick = onOpenDir) else base }
+        .padding(horizontal = 10.dp, vertical = 9.dp)
+
+    Row(
+        modifier = rowMod,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = when {
+                node.isDir -> Icons.Rounded.Folder
+                node.isNestedArchive -> Icons.Rounded.Archive
+                else -> Icons.Rounded.Description
+            },
+            contentDescription = null,
+            tint = when {
+                node.isDir -> CronosCyan
+                node.isNestedArchive -> Warning
+                else -> Color(0xFF9CC7FF)
+            },
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = node.name,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = when {
+                node.isDir && node.itemCount > 0 -> "${node.itemCount} ${if (node.itemCount == 1) "item" else "items"}"
+                node.isDir -> "Folder"
+                node.isNestedArchive -> "Archive · ${formatBytes(node.size)}"
+                else -> formatBytes(node.size)
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (node.isNestedArchive) Warning else TextSecondary,
+        )
+        if (node.isDir) {
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier.size(16.dp),
             )
         }
     }
