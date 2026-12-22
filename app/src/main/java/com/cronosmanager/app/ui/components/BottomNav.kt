@@ -39,8 +39,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -75,18 +77,30 @@ fun BottomNav(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(32.dp)
-    val bgColor = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.94f)
-        IsLightTheme -> Color.White.copy(alpha = 0.94f)
-        AppPrefs.amoled -> Color(0xFF0E1016).copy(alpha = 0.88f)
-        else -> Color(0xFF121723).copy(alpha = 0.88f)
+    val scrimBase = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+        IsLightTheme -> Color(0xFFF4F6FB)
+        AppPrefs.amoled -> Color.Black
+        else -> Color(0xFF0A0D16)
     }
-    val borderColor = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
-        SolidSurfaceRim
+    val frostTop = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.96f)
+        IsLightTheme -> Color.White.copy(alpha = 0.96f)
+        AppPrefs.amoled -> Color(0xFF141720).copy(alpha = 0.95f)
+        else -> Color(0xFF1A2030).copy(alpha = 0.95f)
+    }
+    val frostBottom = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.98f)
+        IsLightTheme -> Color(0xFFF6F8FC).copy(alpha = 0.98f)
+        AppPrefs.amoled -> Color(0xFF0B0D13).copy(alpha = 0.97f)
+        else -> Color(0xFF101522).copy(alpha = 0.97f)
+    }
+    val borderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
     } else if (IsLightTheme) {
-        Color(0xFF0F172A).copy(alpha = 0.10f)
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.9f), Color(0xFF0F172A).copy(alpha = 0.12f)))
     } else {
-        Color.White.copy(alpha = 0.14f)
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f)))
     }
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
@@ -100,46 +114,81 @@ fun BottomNav(
         label = "navIndicator",
     )
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        scrimBase.copy(alpha = 0.62f),
+                        scrimBase.copy(alpha = 0.92f),
+                    ),
+                ),
+            )
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 8.dp)
-            .shadow(elevation = 16.dp, shape = shape, clip = false)
-            .clip(shape)
-            .background(bgColor)
-            .border(0.8.dp, borderColor, shape)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .padding(horizontal = 18.dp, vertical = 8.dp),
     ) {
-        val slotWidth = maxWidth / tabs.size
-        val slotPx = with(LocalDensity.current) { slotWidth.toPx() }
-        val pillShape = RoundedCornerShape(24.dp)
-
         Box(
             modifier = Modifier
-                .width(slotWidth)
-                .height(48.dp)
-                .graphicsLayer {
-                    translationX = animatedIndex * slotPx
-                }
-                .padding(horizontal = 2.dp)
-                .clip(pillShape)
-                .background(CronosBlue.copy(alpha = 0.22f))
-                .border(0.8.dp, CronosCyan.copy(alpha = 0.30f), pillShape),
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxWidth()
+                .shadow(elevation = 18.dp, shape = shape, clip = false)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(frostTop, frostBottom)))
+                .border(0.9.dp, borderBrush, shape),
         ) {
-            tabs.forEach { tab ->
-                BottomNavItem(
-                    tab = tab,
-                    selected = tab == selected,
-                    showBadge = tab == MainTab.Tasks && hasActiveTasks,
-                    onClick = { onSelect(tab) },
-                    modifier = Modifier.weight(1f),
+            // Soft blurred ambient sheen inside the frosted dock (iOS-style depth)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .blur(20.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                CronosBlue.copy(alpha = if (IsLightTheme) 0.06f else 0.10f),
+                                Color.Transparent,
+                                CronosCyan.copy(alpha = if (IsLightTheme) 0.06f else 0.10f),
+                            ),
+                        ),
+                    ),
+            )
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+            ) {
+                val slotWidth = maxWidth / tabs.size
+                val slotPx = with(LocalDensity.current) { slotWidth.toPx() }
+                val pillShape = RoundedCornerShape(24.dp)
+
+                Box(
+                    modifier = Modifier
+                        .width(slotWidth)
+                        .height(48.dp)
+                        .graphicsLayer {
+                            translationX = animatedIndex * slotPx
+                        }
+                        .padding(horizontal = 2.dp)
+                        .clip(pillShape)
+                        .background(CronosBlue.copy(alpha = 0.24f))
+                        .border(0.8.dp, CronosCyan.copy(alpha = 0.34f), pillShape),
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEach { tab ->
+                        BottomNavItem(
+                            tab = tab,
+                            selected = tab == selected,
+                            showBadge = tab == MainTab.Tasks && hasActiveTasks,
+                            onClick = { onSelect(tab) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
             }
         }
     }
