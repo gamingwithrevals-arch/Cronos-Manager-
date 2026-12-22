@@ -448,12 +448,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 }
             }
         } else {
-            Column(Modifier.fillMaxSize()) {
-                navHostContent(Modifier.weight(1f))
+            Box(Modifier.fillMaxSize()) {
+                navHostContent(Modifier.fillMaxSize())
                 AnimatedVisibility(
                     visible = currentTab != null,
-                    enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } + expandVertically(tween(200)) else EnterTransition.None,
-                    exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } + shrinkVertically(tween(180)) else ExitTransition.None,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
+                    exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
                 ) {
                     BottomNav(
                         selected = currentTab ?: lastTab,
