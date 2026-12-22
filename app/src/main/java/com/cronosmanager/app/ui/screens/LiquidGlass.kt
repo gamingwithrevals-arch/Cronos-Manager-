@@ -10,7 +10,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.ThemeMode
-import com.cronosmanager.app.ui.components.cronosSpecularBorder
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.SolidSurface
@@ -26,12 +25,29 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
 
         IsLightTheme -> this
             .clip(shape)
-            .background(Color(0xFFF2F5FA).copy(alpha = 0.92f))
-            .border(0.9.dp, cronosSpecularBorder(true), shape)
+            .background(Color.White.copy(alpha = 0.90f))
+            .border(
+                width = 0.9.dp,
+                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.09f) else glow.copy(alpha = 0.30f),
+                shape = shape,
+            )
+
+        AppPrefs.amoled -> this
+            .clip(shape)
+            .background(Color(0xFF0D0F14).copy(alpha = 0.86f))
+            .border(
+                width = 0.8.dp,
+                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.09f) else glow.copy(alpha = 0.24f),
+                shape = shape,
+            )
 
         else -> this
             .clip(shape)
-            .background(Color(0xFF0A0A0D).copy(alpha = 0.84f))
-            .border(0.9.dp, cronosSpecularBorder(false), shape)
+            .background(Color(0xFF111622).copy(alpha = 0.86f))
+            .border(
+                width = 0.8.dp,
+                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.10f) else glow.copy(alpha = 0.24f),
+                shape = shape,
+            )
     }
 }
