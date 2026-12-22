@@ -738,6 +738,16 @@ fn extract_inner(
     }
 }
 
+fn adopt_journal_inner(cfg: RestoreConfig) -> Result<Value> {
+    ensure_state_dir();
+    let archive = PathBuf::from(&cfg.archive);
+    let output = session::adopt_untracked_journal(&archive)?;
+    Ok(json!({
+        "archive": path_string(&archive),
+        "output": path_string(&output),
+    }))
+}
+
 fn restore_inner(cfg: RestoreConfig) -> Result<Value> {
     ensure_state_dir();
     let archive = PathBuf::from(&cfg.archive);
@@ -885,6 +895,19 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeExtr
     match extract_inner(parsed, emitter) {
         Ok(data) => reply(&mut env, ok_value(data)),
         Err(error) => reply(&mut env, error_value(&error)),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeAdoptJournal<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    config: JString<'local>,
+) -> jstring {
+    let result = parse_config::<RestoreConfig>(&mut env, &config).and_then(adopt_journal_inner);
+    match result {
+        Ok(data) => reply(&mut env, ok_value(data)),
+        Err(error) => reply(&mut env, error_value(&EngineError::from(error))),
     }
 }
 
