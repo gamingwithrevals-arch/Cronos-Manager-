@@ -48,7 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeDefaults
 import com.cronosmanager.app.data.ThemeMode
@@ -116,7 +116,7 @@ fun BottomNav(
             .fillMaxWidth()
             .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
             .clip(shape)
-            .hazeEffect(
+            .hazeChild(
                 state = hazeState,
                 style = HazeDefaults.style(
                     backgroundColor = blurTint,
