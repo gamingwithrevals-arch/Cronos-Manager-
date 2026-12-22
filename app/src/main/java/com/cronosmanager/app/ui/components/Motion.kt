@@ -38,7 +38,7 @@ import kotlinx.coroutines.delay
 
 /** Global motion switch synced from Settings -> Screen transitions. */
 object MotionPrefs {
-    var enabled by mutableStateOf(true)
+    const val enabled: Boolean = true
 }
 
 /**
