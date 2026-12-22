@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -132,7 +133,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.platform.LocalConfiguration
 import com.cronosmanager.app.ui.components.CronosNavRail
 
@@ -452,26 +452,33 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 else -> LiquidBackground(animate = animateNav)
             }
 
-            if (useNavRail) {
-                Row(Modifier.fillMaxSize()) {
-                    AnimatedVisibility(visible = currentTab != null) {
-                        CronosNavRail(
-                            selected = currentTab ?: lastTab,
-                            onSelect = { navigateTab(nav, it) },
-                            hasActiveTasks = hasActiveTasks,
-                        )
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        navHostContent(Modifier.fillMaxSize())
-                    }
-                }
+            val hostMod = if (useNavRail) {
+                Modifier
+                    .fillMaxSize()
+                    .displayCutoutPadding()
+                    .padding(start = if (currentTab != null) 88.dp else 0.dp)
             } else {
-                navHostContent(Modifier.fillMaxSize())
+                Modifier.fillMaxSize()
             }
+            navHostContent(hostMod)
         }
 
-        // Floating smoked-blur dock (sibling above Haze source; hides cleanly while a sheet is open)
-        if (!useNavRail) {
+        // Floating smoked-blur navigation (vertical rail on wide/landscape, bottom pill on portrait)
+        if (useNavRail) {
+            AnimatedVisibility(
+                visible = currentTab != null && sheetHost.entries.isEmpty(),
+                modifier = Modifier.align(Alignment.CenterStart),
+                enter = if (animateNav) fadeIn(tween(180)) + slideInHorizontally(tween(220)) { -it / 2 } else EnterTransition.None,
+                exit = if (animateNav) fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -it / 2 } else ExitTransition.None,
+            ) {
+                CronosNavRail(
+                    selected = currentTab ?: lastTab,
+                    onSelect = { navigateTab(nav, it) },
+                    hasActiveTasks = hasActiveTasks,
+                    hazeState = contentHazeState,
+                )
+            }
+        } else {
             AnimatedVisibility(
                 visible = currentTab != null && sheetHost.entries.isEmpty(),
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -487,7 +494,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             }
         }
 
-        val snackbarBottom = if (currentTab != null) 104.dp else 16.dp
+        val snackbarBottom = if (currentTab != null && !useNavRail) 104.dp else 20.dp
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier
