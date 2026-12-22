@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -860,14 +860,14 @@ private fun FullscreenArchiveBrowserDialog(
                             }
                         }
                     }
-                    items(nodes, key = { it.fullPath }) { node ->
+                    itemsIndexed(nodes, key = { idx, node -> "${node.fullPath}#$idx" }) { _, node ->
                         ArchiveTreeRow(
                             node = node,
                             onOpenDir = { onDirChange(node.fullPath) },
                         )
                     }
                 } else {
-                    items(searchMatches, key = { it.path }) { entry ->
+                    itemsIndexed(searchMatches, key = { idx, entry -> "${entry.path}#$idx" }) { _, entry ->
                         val isDir = entry.kind == "dir"
                         val name = entry.path.substringAfterLast('/').ifEmpty { entry.path }
                         ArchiveTreeRow(

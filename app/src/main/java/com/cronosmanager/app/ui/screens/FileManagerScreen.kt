@@ -2678,7 +2678,6 @@ private fun PaneView(
                 }
                 else -> {
                     val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
-                    var swipedPath by remember(pane.path, category) { mutableStateOf<String?>(null) }
                     var pullRefreshing by remember(pane.path, category) { mutableStateOf(false) }
                     @OptIn(ExperimentalMaterial3Api::class)
                     val pullState = rememberPullToRefreshState()
@@ -2717,7 +2716,6 @@ private fun PaneView(
                         onRefresh = {
                             if (!pullRefreshing) {
                                 pullRefreshing = true
-                                swipedPath = null
                                 onChanged()
                             }
                         },
@@ -2737,7 +2735,6 @@ private fun PaneView(
                         if (hasUp && category == null) {
                             item(key = "..up..") {
                                 UpRow(compact = compact) {
-                                    swipedPath = null
                                     if (compact) onActivate()
                                     onUp()
                                 }
@@ -2833,11 +2830,6 @@ private fun PaneView(
                                 isNew = item.path in highlightSet,
                                 returnHighlightSeq = if (item.path == pane.lastExitedPath) pane.lastExitedSeq else 0,
                                 compact = compact,
-                                canRename = category == null,
-                                swipedOpen = swipedPath == item.path,
-                                onSwipeOpenChange = { open ->
-                                    swipedPath = if (open) item.path else if (swipedPath == item.path) null else swipedPath
-                                },
                                 subtitle = when {
                                     category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
                                     item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
@@ -2847,10 +2839,6 @@ private fun PaneView(
                                 },
                                 divider = index < data.entries.lastIndex,
                                 onTap = {
-                                    if (swipedPath != null) {
-                                        swipedPath = null
-                                        return@EntryRow
-                                    }
                                     RecentHighlightStore.clear(item.path)
                                     if (compact) onActivate()
                                     when {
@@ -2863,31 +2851,8 @@ private fun PaneView(
                                     }
                                 },
                                 onMore = {
-                                    swipedPath = null
                                     if (compact) onActivate()
                                     actionItem = item
-                                },
-                                onSwipeQueue = {
-                                    swipedPath = null
-                                    if (compact) onActivate()
-                                    onClipboard(listOf(item.path), false)
-                                },
-                                onSwipeSecondary = {
-                                    swipedPath = null
-                                    if (compact) onActivate()
-                                    if (category == null) {
-                                        inputName = item.name
-                                        renameItem = item
-                                    } else if (!item.directory) {
-                                        onShare(item)
-                                    } else {
-                                        actionItem = item
-                                    }
-                                },
-                                onSwipeDelete = {
-                                    swipedPath = null
-                                    if (compact) onActivate()
-                                    deleteItem = item
                                 },
                             )
                         }
@@ -4309,16 +4274,10 @@ private fun EntryRow(
     isNew: Boolean,
     returnHighlightSeq: Int = 0,
     compact: Boolean,
-    canRename: Boolean,
-    swipedOpen: Boolean,
-    onSwipeOpenChange: (Boolean) -> Unit,
     subtitle: String,
     divider: Boolean,
     onTap: () -> Unit,
     onMore: () -> Unit,
-    onSwipeQueue: () -> Unit,
-    onSwipeSecondary: () -> Unit,
-    onSwipeDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rowBg by animateColorAsState(
@@ -4330,10 +4289,6 @@ private fun EntryRow(
         animationSpec = tween(180),
         label = "entrySelectedBg",
     )
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    val revealPx = with(density) { 150.dp.toPx() }
-    val offsetX = remember(item.path) { Animatable(0f) }
     val pulseAlpha = remember(item.path) { Animatable(0f) }
 
     LaunchedEffect(returnHighlightSeq) {
@@ -4348,62 +4303,15 @@ private fun EntryRow(
         pulseAlpha.animateTo(0f, tween(380))
     }
 
-    LaunchedEffect(swipedOpen, compact) {
-        val target = if (swipedOpen && !compact) -revealPx else 0f
-        if (offsetX.targetValue != target) {
-            if (MotionPrefs.enabled) {
-                offsetX.animateTo(target, spring(dampingRatio = 0.78f, stiffness = 460f))
-            } else {
-                offsetX.snapTo(target)
-            }
-        }
-    }
-
-    val swipeModifier = Modifier
-
     Column(modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp)),
         ) {
-            // Swipe Left background: Queue / Rename(or Share) / Delete action pills
-            if (!compact && offsetX.value < -4f) {
-                Row(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    SwipeRowAction(
-                        icon = Icons.Rounded.ContentCopy,
-                        tint = CronosCyan,
-                        label = "Queue",
-                        onClick = onSwipeQueue,
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    SwipeRowAction(
-                        icon = if (canRename) Icons.Rounded.Edit else Icons.Rounded.Share,
-                        tint = CronosBlue,
-                        label = if (canRename) "Rename" else "Share",
-                        onClick = onSwipeSecondary,
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    SwipeRowAction(
-                        icon = Icons.Rounded.DeleteOutline,
-                        tint = Danger,
-                        label = "Delete",
-                        onClick = onSwipeDelete,
-                    )
-                }
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationX = offsetX.value }
-                    .then(swipeModifier)
                     .clip(RoundedCornerShape(12.dp))
                     .background(rowBg)
                     .then(
@@ -4504,25 +4412,6 @@ private fun EntryRow(
     }
 }
 
-@Composable
-private fun SwipeRowAction(
-    icon: ImageVector,
-    tint: Color,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(tint.copy(alpha = 0.18f))
-            .border(0.8.dp, tint.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
-            .bounceClick(pressedScale = 0.88f, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
-    }
-}
 
 @Composable
 private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: () -> Unit) {
