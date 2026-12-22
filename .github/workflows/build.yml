@@ -14,8 +14,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  rust-tests:
+    name: Run Rust engine tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust test build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: linux-tests
+
+      - name: Run hatchzip-core unit tests
+        run: cargo test --manifest-path rust/Cargo.toml -p hatchzip-core
+
   build:
-    name: Build release APK
+    name: Build APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -25,6 +46,7 @@ jobs:
 
       - name: Check release signing secrets
         id: signing_check
+        if: github.event_name != 'pull_request'
         env:
           CRONOSZIP_KEYSTORE_BASE64: ${{ secrets.CRONOSZIP_KEYSTORE_BASE64 }}
           CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
@@ -53,9 +75,6 @@ jobs:
           if [ -z "$MISSING" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "All 8 release rotation signing secrets are configured."
-          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Pull request without signing secrets — will run unit tests and debug build."
           else
             echo "::error::Missing release signing secret(s):${MISSING}. Add them in Settings -> Secrets and variables -> Actions."
             exit 1
@@ -145,7 +164,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode and validate release keystores
-        if: steps.native.outcome == 'success' && steps.signing_check.outputs.ready == 'true'
+        if: steps.native.outcome == 'success' && github.event_name != 'pull_request' && steps.signing_check.outputs.ready == 'true'
         env:
           KS_NEW_B64: ${{ secrets.CRONOSZIP_KEYSTORE_BASE64 }}
           KS_OLD_B64: ${{ secrets.CRONOSZIP_OLD_KEYSTORE_BASE64 }}
@@ -200,9 +219,9 @@ jobs:
             echo "NEW_CERT_SHA256=$NEW_FP"
           } >> "$GITHUB_ENV"
 
-      - name: Run unit tests and build APK
-        id: gradle
-        if: steps.native.outcome == 'success'
+      - name: Run unit tests and build release APK
+        id: gradle_release
+        if: steps.native.outcome == 'success' && github.event_name != 'pull_request' && steps.signing_check.outputs.ready == 'true'
         continue-on-error: true
         env:
           CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
@@ -211,15 +230,20 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          if [ "${{ steps.signing_check.outputs.ready }}" = "true" ]; then
-            ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace 2>&1 | tee gradle-build.log
-          else
-            ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace 2>&1 | tee gradle-build.log
-          fi
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace 2>&1 | tee gradle-build.log
+
+      - name: Run unit tests and build debug APK (Pull Request)
+        id: gradle_debug
+        if: steps.native.outcome == 'success' && github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --stacktrace 2>&1 | tee gradle-build.log
 
       - name: Prepare v3 rotation lineage
         id: lineage
-        if: steps.gradle.outcome == 'success' && steps.signing_check.outputs.ready == 'true'
+        if: steps.gradle_release.outcome == 'success' && github.event_name != 'pull_request' && steps.signing_check.outputs.ready == 'true'
         env:
           LINEAGE_B64: ${{ secrets.CRONOSZIP_LINEAGE_BASE64 }}
           CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
@@ -273,7 +297,7 @@ jobs:
 
       - name: Rotate APK signatures (v3) and verify
         id: rotate
-        if: steps.lineage.outcome == 'success' && steps.signing_check.outputs.ready == 'true'
+        if: steps.lineage.outcome == 'success' && github.event_name != 'pull_request' && steps.signing_check.outputs.ready == 'true'
         env:
           CRONOSZIP_KEYSTORE_PASSWORD: ${{ secrets.CRONOSZIP_KEYSTORE_PASSWORD }}
           CRONOSZIP_KEY_ALIAS: ${{ secrets.CRONOSZIP_KEY_ALIAS }}
@@ -353,7 +377,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/cronos-rotation-export"
 
       - name: Report Gradle build failure
-        if: steps.gradle.outcome == 'failure'
+        if: steps.gradle_release.outcome == 'failure' || steps.gradle_debug.outcome == 'failure'
         run: |
           python3 - <<'PY'
           import re
@@ -370,7 +394,7 @@ jobs:
           exit 1
 
       - name: Upload APK
-        if: steps.signing_check.outputs.ready == 'true' && steps.rotate.outcome == 'success'
+        if: github.event_name != 'pull_request' && steps.signing_check.outputs.ready == 'true' && steps.rotate.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: cronoszip-release-apk

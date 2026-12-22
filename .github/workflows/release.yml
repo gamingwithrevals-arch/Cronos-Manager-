@@ -37,7 +37,6 @@ on:
 permissions:
   actions: read
   contents: write
-  id-token: write
 
 concurrency:
   group: release-${{ inputs.tag }}
@@ -81,18 +80,29 @@ jobs:
           fi
 
           gh run view "$RUN_ID" \
-            --json=status,conclusion,headSha,displayTitle,createdAt,url \
+            --json=status,conclusion,headSha,headBranch,event,workflowName,displayTitle,createdAt,url \
             > build-run.json
 
           STATUS=$(jq -r '.status' build-run.json)
           CONCLUSION=$(jq -r '.conclusion' build-run.json)
           SHA=$(jq -r '.headSha' build-run.json)
+          HEAD_BRANCH=$(jq -r '.headBranch // ""' build-run.json)
+          EVENT=$(jq -r '.event // ""' build-run.json)
+          WORKFLOW_NAME=$(jq -r '.workflowName // ""' build-run.json)
           CREATED=$(jq -r '.createdAt' build-run.json)
           RUN_TITLE=$(jq -r '.displayTitle' build-run.json)
           RUN_URL=$(jq -r '.url' build-run.json)
 
           if [ "$STATUS" != "completed" ] || [ "$CONCLUSION" != "success" ]; then
             echo "::error::Build run $RUN_ID is $STATUS / $CONCLUSION, not a successful completed run."
+            exit 1
+          fi
+          if [ "$WORKFLOW_NAME" != "Build APK" ]; then
+            echo "::error::Run $RUN_ID belongs to workflow '$WORKFLOW_NAME', expected 'Build APK'."
+            exit 1
+          fi
+          if [ "$HEAD_BRANCH" != "main" ] || [ "$EVENT" = "pull_request" ]; then
+            echo "::error::Build run $RUN_ID came from branch '$HEAD_BRANCH' (event '$EVENT'); releases must come from main."
             exit 1
           fi
 
@@ -179,6 +189,12 @@ jobs:
           print(data["elements"][0].get("versionName", ""))
           PY
           )
+          TAG_CLEAN="${TAG#v}"
+          TAG_CLEAN="${TAG_CLEAN#V}"
+          if [[ "$TAG_CLEAN" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] && [ -n "$VERSION_NAME" ] && [ "$VERSION_NAME" != "$TAG_CLEAN" ]; then
+            echo "::error::APK versionName '$VERSION_NAME' does not match release tag '$TAG'. Rebuild with matching version first."
+            exit 1
+          fi
           printf '%s\n' "$VERSION_CODE" > release-assets/version.txt
 
           SIZE_BYTES=$(stat -c '%s' "release-assets/$PRIMARY_ASSET")
