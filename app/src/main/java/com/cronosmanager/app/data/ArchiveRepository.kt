@@ -61,6 +61,14 @@ class ArchiveRepository {
     fun restore(config: RestoreConfig): RestoreResult =
         decode(native { NativeBridge.nativeRestore(json.encodeToString(config)) })
 
+    fun adoptJournal(archive: String) {
+        val raw = native { NativeBridge.nativeAdoptJournal(json.encodeToString(RestoreConfig(archive = archive))) }
+        val envelope = json.decodeFromString<ApiEnvelope>(raw)
+        if (!envelope.ok) {
+            throw EngineException(envelope.code ?: "ADOPT_FAILED", envelope.message.ifBlank { "Could not adopt extraction state." })
+        }
+    }
+
     fun salvage(config: SalvageConfig): SalvageResult =
         decode(native { NativeBridge.nativeSalvage(json.encodeToString(config)) })
 
