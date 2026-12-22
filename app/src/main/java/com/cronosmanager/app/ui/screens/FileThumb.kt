@@ -2,10 +2,10 @@ package com.cronosmanager.app.ui.screens
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.LruCache
@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,21 +44,34 @@ import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.util.isArchive
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 
 private enum class ThumbKind { Apk, Image, Video, Other }
 
-// 24 MB byte-bounded thumbnail cache (measured in KB)
-private val thumbCache = object : LruCache<String, ImageBitmap>(24 * 1024) {
+// Adaptive byte-bounded thumbnail cache (8 MB on low-RAM devices up to 24 MB on high-RAM devices)
+private val thumbCacheLimitKb: Int =
+    (Runtime.getRuntime().maxMemory() / 1024L / 12L).toInt().coerceIn(8 * 1024, 24 * 1024)
+
+private val thumbCache = object : LruCache<String, ImageBitmap>(thumbCacheLimitKb) {
     override fun sizeOf(key: String, value: ImageBitmap): Int =
         ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+}
+
+fun trimFileThumbCache(evictAll: Boolean) {
+    if (evictAll) {
+        thumbCache.evictAll()
+    } else {
+        thumbCache.trimToSize(thumbCacheLimitKb / 2)
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private val thumbDispatcher = Dispatchers.IO.limitedParallelism(3)
 
 private val audioExtensions = setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus")
+private val exifExtensions = setOf("jpg", "jpeg", "heic", "webp")
+private val opaqueJpegExtensions = setOf("jpg", "jpeg")
 
 private fun thumbKindOf(item: FileItem): ThumbKind {
     if (item.directory || item.path.startsWith("content://")) return ThumbKind.Other
@@ -84,8 +98,10 @@ fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val px = with(density) { size.roundToPx() }.coerceAtLeast(1)
-    val kind = thumbKindOf(item)
-    val cacheKey = "${item.path}|${item.modified}|$px"
+    val kind = remember(item.path, item.directory) { thumbKindOf(item) }
+    val cacheKey = remember(item.path, item.modified, px, kind) {
+        if (kind == ThumbKind.Other) "" else "${item.path}|${item.modified}|$px"
+    }
     val cached = if (kind == ThumbKind.Other) null else thumbCache.get(cacheKey)
 
     val thumb by produceState<ImageBitmap?>(initialValue = cached, cacheKey, kind) {
@@ -109,8 +125,9 @@ fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
+            val icon = remember(item.name, item.directory, kind) { iconFor(item, kind) }
             Icon(
-                imageVector = iconFor(item, kind),
+                imageVector = icon,
                 contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(size * 0.5f),
@@ -121,27 +138,42 @@ fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
 
 private fun loadThumb(context: Context, item: FileItem, kind: ThumbKind, px: Int, key: String): ImageBitmap? {
     thumbCache.get(key)?.let { return it }
-    val bitmap: Bitmap? = when (kind) {
-        ThumbKind.Image -> decodeImage(item.path, px)
-        ThumbKind.Video -> videoFrame(item.path, px)
-        ThumbKind.Apk -> apkIcon(context, item.path, px)
-        ThumbKind.Other -> null
+    val bitmap: Bitmap? = try {
+        when (kind) {
+            ThumbKind.Image -> decodeImage(item.path, item.name, px)
+            ThumbKind.Video -> videoFrame(item.path, px)
+            ThumbKind.Apk -> apkIcon(context, item.path, px)
+            ThumbKind.Other -> null
+        }
+    } catch (_: Throwable) {
+        null
     }
     val image = bitmap?.asImageBitmap() ?: return null
     thumbCache.put(key, image)
     return image
 }
 
-private fun decodeImage(path: String, px: Int): Bitmap? {
+private fun decodeImage(path: String, name: String, px: Int): Bitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
     var sample = 1
-    while (bounds.outWidth / sample > px * 2 && bounds.outHeight / sample > px * 2) {
+    val maxCap = (px * 4).coerceAtLeast(256)
+    while (
+        (bounds.outWidth / sample > px * 2 && bounds.outHeight / sample > px * 2) ||
+        maxOf(bounds.outWidth, bounds.outHeight) / sample > maxCap
+    ) {
         sample *= 2
     }
-    val raw = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-    return applyExifOrientation(path, raw)
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        if (ext in opaqueJpegExtensions) {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+    }
+    val raw = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
+    return if (ext in exifExtensions) applyExifOrientation(path, raw) else raw
 }
 
 private fun applyExifOrientation(path: String, bitmap: Bitmap): Bitmap {

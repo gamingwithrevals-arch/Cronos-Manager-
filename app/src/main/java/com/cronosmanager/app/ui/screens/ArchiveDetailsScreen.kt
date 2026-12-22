@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -292,7 +292,11 @@ fun ArchiveDetailsScreen(
                 )
             }
 
-            items(filtered, key = { it.path + it.kind }) { entry ->
+            itemsIndexed(
+                items = filtered,
+                key = { idx, entry -> "${entry.path}:${entry.kind}#$idx" },
+                contentType = { _, entry -> entry.kind },
+            ) { _, entry ->
                 EntryRow(entry = entry)
             }
 

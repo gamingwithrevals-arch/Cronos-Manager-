@@ -23,9 +23,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -92,6 +95,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -133,7 +138,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronosmanager.app.data.AppPrefs
 import dev.chrisbanes.haze.hazeChild
-import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeState
@@ -214,6 +218,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import com.cronosmanager.app.ui.components.MotionPrefs
+import com.cronosmanager.app.ui.components.LocalFloatingFabHost
+import com.cronosmanager.app.ui.components.LocalContentHazeState
+import com.cronosmanager.app.ui.components.FloatingFabSlot
 import com.cronosmanager.app.ui.components.onAccentColor
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -2073,24 +2080,16 @@ fun FileManagerScreen(
     } else {
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 12.dp)
     }
-    val fabHazeState = remember { HazeState() }
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().haze(state = fabHazeState)) {
-            Column(rootPadMod) {
-                header()
-                panes()
-                val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
-                if (hasBottomBar) {
-                    Spacer(Modifier.navigationBarsPadding().height(if (isCompactHeight) 66.dp else 82.dp))
-                }
-            }
-        }
-        val showFab = granted &&
-            activePane.category == null &&
-            !sel.selecting &&
-            sel.clipboard == null &&
-            activeTransfer == null &&
-            !searchOpen
+    val showFab = granted &&
+        activePane.category == null &&
+        !sel.selecting &&
+        sel.clipboard == null &&
+        activeTransfer == null &&
+        !searchOpen &&
+        editingTextItem == null &&
+        activeDiffPair == null
+    val fabHost = LocalFloatingFabHost.current
+    val fabDraw: @Composable BoxScope.(HazeState?) -> Unit = { sharedHaze ->
         val fabSize = if (isWideLayout && isCompactHeight) 50.dp else 56.dp
         val fabHazeStyle = when {
             AppPrefs.themeMode == ThemeMode.PureMaterial -> HazeStyle(
@@ -2145,6 +2144,21 @@ fun FileManagerScreen(
             IsLightTheme -> TextPrimary
             else -> Color.White
         }
+        val surfaceMod = if (sharedHaze != null) {
+            Modifier
+                .size(fabSize)
+                .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .hazeChild(state = sharedHaze, style = fabHazeStyle)
+                .border(1.dp, fabBorderBrush, CircleShape)
+        } else {
+            Modifier
+                .size(fabSize)
+                .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(CronosBlue.copy(alpha = 0.88f))
+                .border(1.dp, fabBorderBrush, CircleShape)
+        }
         AnimatedVisibility(
             visible = showFab,
             modifier = Modifier
@@ -2163,16 +2177,7 @@ fun FileManagerScreen(
             exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
         ) {
             Box(
-                modifier = Modifier
-                    .size(fabSize)
-                    .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
-                    .clip(CircleShape)
-                    .hazeChild(
-                        state = fabHazeState,
-                        style = fabHazeStyle,
-                    )
-                    .border(1.dp, fabBorderBrush, CircleShape)
-                    .bounceClick(pressedScale = 0.90f) { showQuickCreateSheet = true },
+                modifier = surfaceMod.bounceClick(pressedScale = 0.90f) { showQuickCreateSheet = true },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -2182,6 +2187,35 @@ fun FileManagerScreen(
                     modifier = Modifier.size(if (isWideLayout && isCompactHeight) 24.dp else 26.dp),
                 )
             }
+        }
+    }
+    val fabDrawState = rememberUpdatedState(fabDraw)
+    if (fabHost != null) {
+        val fabSlot = remember {
+            FloatingFabSlot { sharedHaze ->
+                val drawFab = fabDrawState.value
+                drawFab(this, sharedHaze)
+            }
+        }
+        DisposableEffect(fabHost, fabSlot) {
+            fabHost.slot = fabSlot
+            onDispose {
+                if (fabHost.slot === fabSlot) fabHost.slot = null
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(rootPadMod) {
+            header()
+            panes()
+            val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
+            if (hasBottomBar) {
+                Spacer(Modifier.navigationBarsPadding().height(if (isCompactHeight) 66.dp else 82.dp))
+            }
+        }
+        if (fabHost == null) {
+            fabDraw(this, LocalContentHazeState.current)
         }
     }
 
@@ -2785,6 +2819,14 @@ private fun PaneView(
                         },
                         modifier = Modifier.fillMaxSize(),
                     ) {
+                    val isNarrowPane = LocalConfiguration.current.screenWidthDp < 600
+                    val selectedSet by remember(sel) { derivedStateOf { sel.selected.toHashSet() } }
+                    val highlightSet by remember { derivedStateOf { RecentHighlightStore.paths.toHashSet() } }
+                    val isMediaGrid = category == Category.Images || category == Category.Movies
+                    val gridCols = if (compact) 2 else 3
+                    val gridRows = remember(data.entries, isMediaGrid, gridCols) {
+                        if (isMediaGrid) data.entries.chunked(gridCols) else emptyList()
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -2794,23 +2836,23 @@ private fun PaneView(
                                 alpha = 0.25f + 0.75f * p
                                 translationX = (1f - p) * 26f * navDir
                             },
-                        contentPadding = PaddingValues(top = 4.dp, bottom = if (LocalConfiguration.current.screenWidthDp < 600) 112.dp else 88.dp),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = if (isNarrowPane) 112.dp else 88.dp),
                     ) {
                         if (hasUp && category == null) {
-                            item(key = "..up..") {
+                            item(key = "..up..", contentType = "up") {
                                 UpRow(compact = compact) {
                                     if (compact) onActivate()
                                     onUp()
                                 }
                             }
                         }
-                        val selectedSet = sel.selected.toHashSet()
-                        val highlightSet = RecentHighlightStore.paths.toHashSet()
-                        val isMediaGrid = category == Category.Images || category == Category.Movies
                         if (isMediaGrid) {
-                            val cols = if (compact) 2 else 3
-                            val rows = data.entries.chunked(cols)
-                            itemsIndexed(rows, key = { rowIndex, row -> "${row.first().path}#$rowIndex" }) { _, row ->
+                            val cols = gridCols
+                            itemsIndexed(
+                                items = gridRows,
+                                key = { rowIndex, row -> "${row.first().path}#$rowIndex" },
+                                contentType = { _, _ -> "mediaRow" },
+                            ) { _, row ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2885,7 +2927,20 @@ private fun PaneView(
                                     }
                                 }
                             }
-                        } else itemsIndexed(data.entries, key = { index, item -> "${item.path}#$index" }) { index, item ->
+                        } else itemsIndexed(
+                            items = data.entries,
+                            key = { index, item -> "${item.path}#$index" },
+                            contentType = { _, item -> if (item.directory) "dir" else "file" },
+                        ) { index, item ->
+                            val rowSubtitle = remember(item.path, item.size, item.modified, item.directory, compact, category) {
+                                when {
+                                    category != null -> "${formatBytes(item.size)} · ${item.path.substringBeforeLast('/', "")}"
+                                    item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
+                                    item.directory -> "Folder"
+                                    compact -> formatBytes(item.size)
+                                    else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
+                                }
+                            }
                             EntryRow(
                                 modifier = Modifier.animateItem(),
                                 item = item,
@@ -2894,13 +2949,7 @@ private fun PaneView(
                                 isNew = item.path in highlightSet,
                                 returnHighlightSeq = if (item.path == pane.lastExitedPath) pane.lastExitedSeq else 0,
                                 compact = compact,
-                                subtitle = when {
-                                    category != null -> "${formatBytes(item.size)} · ${File(item.path).parent.orEmpty()}"
-                                    item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
-                                    item.directory -> "Folder"
-                                    compact -> formatBytes(item.size)
-                                    else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
-                                },
+                                subtitle = rowSubtitle,
                                 divider = index < data.entries.lastIndex,
                                 onTap = {
                                     RecentHighlightStore.clear(item.path)
@@ -3181,7 +3230,7 @@ private fun SearchPanel(
             )
             Spacer(Modifier.height(6.dp))
             LazyColumn(modifier = Modifier.weight(1f)) {
-                items(results, key = { it.path }) { item ->
+                itemsIndexed(results, key = { idx, item -> "${item.path}#$idx" }, contentType = { _, item -> if (item.directory) "dir" else "file" }) { _, item ->
                     val location = remember(item.path) { FileScan.searchSubtitle(context, item) }
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bounceClick(pressedScale = 0.98f) { onPickItem(item) }.padding(horizontal = 6.dp, vertical = 7.dp),
@@ -4270,134 +4319,119 @@ private fun EntryRow(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rowBg by animateColorAsState(
-        targetValue = when {
-            selecting && checked -> CronosBlue.copy(alpha = 0.16f)
-            isNew -> CronosCyan.copy(alpha = 0.07f)
-            else -> Color.Transparent
-        },
-        animationSpec = tween(180),
-        label = "entrySelectedBg",
-    )
-    val pulseAlpha = remember(item.path) { Animatable(0f) }
-
-    LaunchedEffect(returnHighlightSeq) {
-        if (returnHighlightSeq <= 0) {
+    val rowBg = when {
+        selecting && checked -> CronosBlue.copy(alpha = 0.16f)
+        isNew -> CronosCyan.copy(alpha = 0.07f)
+        else -> Color.Transparent
+    }
+    var pulseAlphaValue = 0f
+    if (returnHighlightSeq > 0) {
+        val pulseAlpha = remember(item.path, returnHighlightSeq) { Animatable(0f) }
+        LaunchedEffect(returnHighlightSeq) {
             pulseAlpha.snapTo(0f)
-            return@LaunchedEffect
+            pulseAlpha.animateTo(0.24f, tween(170))
+            pulseAlpha.animateTo(0.08f, tween(160))
+            pulseAlpha.animateTo(0.20f, tween(170))
+            pulseAlpha.animateTo(0f, tween(380))
         }
-        pulseAlpha.snapTo(0f)
-        pulseAlpha.animateTo(0.24f, tween(170))
-        pulseAlpha.animateTo(0.08f, tween(160))
-        pulseAlpha.animateTo(0.20f, tween(170))
-        pulseAlpha.animateTo(0f, tween(380))
+        pulseAlphaValue = pulseAlpha.value
     }
 
+    val rowShape = RoundedCornerShape(12.dp)
     Column(modifier.fillMaxWidth()) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp)),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(rowBg)
-                    .then(
-                        if (pulseAlpha.value > 0.005f) {
-                            val pulseBase = if (IsLightTheme) CronosCyan else Color.White
-                            Modifier
-                                .background(pulseBase.copy(alpha = pulseAlpha.value))
-                                .border(
-                                    width = 1.dp,
-                                    color = pulseBase.copy(alpha = (pulseAlpha.value * 1.8f).coerceAtMost(0.55f)),
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .bounceCombinedClick(
-                        pressedScale = 0.982f,
-                        onClick = onTap,
-                        onLongClick = onMore,
-                    )
-                    .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = if (compact) 7.dp else 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AnimatedVisibility(
-                    visible = selecting,
-                    enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
-                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                            contentDescription = null,
-                            tint = if (checked) CronosCyan else TextSecondary,
-                            modifier = Modifier.size(if (compact) 16.dp else 19.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                    }
-                }
-                FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
-                Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isNew) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 6.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(CronosCyan),
+                .clip(rowShape)
+                .background(rowBg)
+                .then(
+                    if (pulseAlphaValue > 0.005f) {
+                        val pulseBase = if (IsLightTheme) CronosCyan else Color.White
+                        Modifier
+                            .background(pulseBase.copy(alpha = pulseAlphaValue))
+                            .border(
+                                width = 1.dp,
+                                color = pulseBase.copy(alpha = (pulseAlphaValue * 1.8f).coerceAtMost(0.55f)),
+                                shape = rowShape,
                             )
-                        }
-                        Text(
-                            text = item.name,
-                            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary,
-                            fontWeight = if (isNew) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                    } else {
+                        Modifier
+                    },
+                )
+                .bounceCombinedClick(
+                    pressedScale = 0.982f,
+                    onClick = onTap,
+                    onLongClick = onMore,
+                )
+                .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = if (compact) 7.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selecting) {
+                Icon(
+                    imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (checked) CronosCyan else TextSecondary,
+                    modifier = Modifier.size(if (compact) 16.dp else 19.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
+            Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isNew) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(CronosCyan),
                         )
                     }
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = item.name,
+                        style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary,
+                        fontWeight = if (isNew) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                 }
-                if (!selecting) {
-                    if (!compact && !item.directory && item.archive) {
-                        val badge = item.name.substringAfterLast('.', "").uppercase().take(4)
-                        if (badge.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 4.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(CronosCyan.copy(alpha = 0.14f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(badge, style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                            }
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!selecting) {
+                if (!compact && !item.directory && item.archive) {
+                    val badge = remember(item.name) { item.name.substringAfterLast('.', "").uppercase().take(4) }
+                    if (badge.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CronosCyan.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(badge, style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                    if (!compact && item.directory) {
-                        Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(if (compact) 28.dp else 32.dp)
-                            .clip(CircleShape)
-                            .bounceClick(pressedScale = 0.84f, onClick = onMore),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
-                    }
+                }
+                if (!compact && item.directory) {
+                    Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
+                }
+                val moreInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .size(if (compact) 28.dp else 32.dp)
+                        .clip(CircleShape)
+                        .clickable(interactionSource = moreInteraction, indication = null, onClick = onMore),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
                 }
             }
         }
         if (divider) {
-            Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 52.dp).height(0.6.dp).background(Color.White.copy(alpha = 0.06f)))
+            Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 52.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.06f)))
         }
     }
 }

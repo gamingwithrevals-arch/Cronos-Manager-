@@ -234,9 +234,10 @@ fun AppUpdateDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val speedBps = p?.speedBps ?: 0L
                     Text(
-                        text = if ((p?.speedBps ?: 0L) > 0L) {
-                            "Downloading · ${formatBytes(p!!.speedBps)}/s"
+                        text = if (speedBps > 0L) {
+                            "Downloading · ${formatBytes(speedBps)}/s"
                         } else {
                             "Downloading update…"
                         },
