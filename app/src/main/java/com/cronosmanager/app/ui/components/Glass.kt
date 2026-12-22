@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -68,6 +69,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.cronosmanager.app.data.AppPrefs
+import dev.chrisbanes.haze.hazeChild
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
@@ -86,6 +91,37 @@ fun onAccentColor(): Color {
     return if (avg > 0.45f) Color(0xFF0A0D14) else Color.White
 }
 
+val LocalHazeState = compositionLocalOf<HazeState?> { null }
+
+fun cronosSpecularBorder(isLight: Boolean): Brush = if (isLight) {
+    Brush.verticalGradient(
+        listOf(
+            Color(0xFF0F172A).copy(alpha = 0.18f),
+            Color(0xFF0F172A).copy(alpha = 0.08f),
+            Color(0xFF0F172A).copy(alpha = 0.20f),
+        ),
+    )
+} else {
+    Brush.verticalGradient(
+        listOf(
+            Color.White.copy(alpha = 0.34f),
+            Color.White.copy(alpha = 0.09f),
+            Color.White.copy(alpha = 0.22f),
+        ),
+    )
+}
+
+fun cronosSmokedHazeStyle(isLight: Boolean): HazeStyle = HazeStyle(
+    backgroundColor = if (isLight) Color(0xFFF2F5FA) else Color.Black,
+    tints = listOf(
+        HazeTint(
+            if (isLight) Color(0xFFF2F5FA).copy(alpha = 0.72f)
+            else Color.Black.copy(alpha = 0.46f),
+        ),
+    ),
+    blurRadius = 20.dp,
+)
+
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
@@ -94,38 +130,30 @@ fun GlassCard(
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val hazeState = LocalHazeState.current
     val surfaceModifier = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
             .clip(shape)
             .background(SolidSurface)
             .border(0.8.dp, SolidSurfaceRim, shape)
 
+        hazeState != null -> Modifier
+            .clip(shape)
+            .hazeChild(
+                state = hazeState,
+                style = cronosSmokedHazeStyle(IsLightTheme),
+            )
+            .border(0.9.dp, cronosSpecularBorder(IsLightTheme), shape)
+
         IsLightTheme -> Modifier
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.94f))
-            .border(
-                width = 0.9.dp,
-                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.11f) else glow.copy(alpha = 0.30f),
-                shape = shape,
-            )
-
-        AppPrefs.amoled -> Modifier
-            .clip(shape)
-            .background(Color(0xFF0F1014).copy(alpha = 0.92f))
-            .border(
-                width = 0.8.dp,
-                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.14f) else glow.copy(alpha = 0.26f),
-                shape = shape,
-            )
+            .background(Color(0xFFF2F5FA).copy(alpha = 0.92f))
+            .border(0.9.dp, cronosSpecularBorder(true), shape)
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF13151B).copy(alpha = 0.92f))
-            .border(
-                width = 0.8.dp,
-                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.15f) else glow.copy(alpha = 0.26f),
-                shape = shape,
-            )
+            .background(Color(0xFF0A0A0D).copy(alpha = 0.86f))
+            .border(0.9.dp, cronosSpecularBorder(false), shape)
     }
 
     Column(
@@ -153,18 +181,13 @@ fun GlassModalCard(
 
         IsLightTheme -> Modifier
             .clip(shape)
-            .background(Color(0xFFFAFBFD).copy(alpha = 0.98f))
-            .border(0.9.dp, glow.copy(alpha = 0.28f), shape)
-
-        AppPrefs.amoled -> Modifier
-            .clip(shape)
-            .background(Color(0xFF101116).copy(alpha = 0.97f))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
+            .background(Color(0xFFF4F6FA).copy(alpha = 0.96f))
+            .border(1.dp, cronosSpecularBorder(true), shape)
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF14161D).copy(alpha = 0.97f))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
+            .background(Color(0xFF0A0A0D).copy(alpha = 0.94f))
+            .border(1.dp, cronosSpecularBorder(false), shape)
     }
 
     Column(
@@ -188,16 +211,13 @@ fun CronosBottomSheet(
     val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.80f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFFAFBFD).copy(alpha = 0.98f)
-        AppPrefs.amoled -> Color(0xFF0E0F13).copy(alpha = 0.97f)
-        else -> Color(0xFF13151C).copy(alpha = 0.97f)
+        IsLightTheme -> Color(0xFFF4F6FA).copy(alpha = 0.96f)
+        else -> Color(0xFF09090C).copy(alpha = 0.94f)
     }
-    val sheetRim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
-        SolidSurfaceRim
-    } else if (IsLightTheme) {
-        Color(0xFF0F172A).copy(alpha = 0.14f)
+    val sheetBorderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
     } else {
-        Color.White.copy(alpha = 0.20f)
+        cronosSpecularBorder(IsLightTheme)
     }
 
     Dialog(
@@ -217,8 +237,9 @@ fun CronosBottomSheet(
                 window.setDimAmount(0.62f)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.setBackgroundBlurRadius(60)
                     window.attributes = window.attributes.apply {
-                        blurBehindRadius = 48
+                        blurBehindRadius = 60
                     }
                 }
                 window.setGravity(Gravity.BOTTOM)
@@ -245,7 +266,7 @@ fun CronosBottomSheet(
                     .sheetSlideIn()
                     .clip(sheetShape)
                     .background(sheetBg)
-                    .border(0.8.dp, sheetRim, sheetShape)
+                    .border(1.dp, sheetBorderBrush, sheetShape)
                     .animateContentSize(
                         animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
                     )
