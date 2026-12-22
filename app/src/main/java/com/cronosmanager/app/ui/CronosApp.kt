@@ -76,7 +76,7 @@ import com.cronosmanager.app.service.ExtractionService
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.BottomNav
-import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
 import com.cronosmanager.app.ui.components.CronosBottomSheet
@@ -449,7 +449,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         } else {
             val hazeState = remember { HazeState() }
             Box(Modifier.fillMaxSize()) {
-                navHostContent(Modifier.fillMaxSize().hazeSource(state = hazeState))
+                navHostContent(Modifier.fillMaxSize().haze(state = hazeState))
                 AnimatedVisibility(
                     visible = currentTab != null,
                     modifier = Modifier.align(Alignment.BottomCenter),
