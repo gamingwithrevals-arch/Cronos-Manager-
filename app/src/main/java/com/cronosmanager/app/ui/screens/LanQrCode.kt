@@ -95,11 +95,18 @@ import com.journeyapps.barcodescanner.DefaultDecoderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class LanQrTarget(
+    val host: String,
+    val port: Int,
+    val password: String? = null,
+)
+
 /**
- * Parses a scanned LAN QR payload into (host, port).
- * Supports `ftp://ip:port`, `cronos://lan?host=ip&port=port`, `ip:port`, or bare IPv4 `ip`.
+ * Parses a scanned LAN QR payload into [LanQrTarget] (host, port, optional session PIN/password).
+ * Supports `ftp://cronos:pin@ip:port`, `ftp://ip:port`, `cronos://lan?host=ip&port=port&pin=pin`,
+ * `ip:port`, or bare IPv4 `ip`.
  */
-fun parseLanQrPayload(raw: String, defaultPort: Int): Pair<String, Int>? {
+fun parseLanQrTarget(raw: String, defaultPort: Int): LanQrTarget? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
 
@@ -107,14 +114,17 @@ fun parseLanQrPayload(raw: String, defaultPort: Int): Pair<String, Int>? {
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
         val h = uri.getQueryParameter("host")?.trim().orEmpty()
         val p = uri.getQueryParameter("port")?.trim()?.toIntOrNull() ?: defaultPort
-        return if (isValidLanHost(h) && p in 1..65535) h to p else null
+        val pin = (uri.getQueryParameter("pin") ?: uri.getQueryParameter("pass"))?.trim()?.takeIf { it.isNotEmpty() }
+        return if (isValidLanHost(h) && p in 1..65535) LanQrTarget(h, p, pin) else null
     }
 
     if (trimmed.startsWith("ftp://", ignoreCase = true)) {
         val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
         val h = uri?.host?.trim().orEmpty()
         val p = uri?.port?.takeIf { it in 1..65535 } ?: defaultPort
-        if (isValidLanHost(h)) return h to p
+        val userInfo = uri?.userInfo
+        val pin = userInfo?.substringAfter(':', "")?.takeIf { it.isNotEmpty() }
+        if (isValidLanHost(h)) return LanQrTarget(h, p, pin)
     }
 
     val stripped = trimmed
@@ -128,8 +138,11 @@ fun parseLanQrPayload(raw: String, defaultPort: Int): Pair<String, Int>? {
     val hostPart = if (colon > 0) stripped.substring(0, colon).trim() else stripped
     val portPart = if (colon > 0) stripped.substring(colon + 1).trim().toIntOrNull() else defaultPort
     if (portPart == null || portPart !in 1..65535) return null
-    return if (isValidLanHost(hostPart)) hostPart to portPart else null
+    return if (isValidLanHost(hostPart)) LanQrTarget(hostPart, portPart, null) else null
 }
+
+fun parseLanQrPayload(raw: String, defaultPort: Int): Pair<String, Int>? =
+    parseLanQrTarget(raw, defaultPort)?.let { it.host to it.port }
 
 private fun isValidLanHost(host: String): Boolean {
     if (host.isBlank() || host.contains(' ')) return false
@@ -177,6 +190,7 @@ private fun generateQrBitmap(content: String, sizePx: Int): Bitmap {
 fun LanQrShareSection(
     addresses: List<String>,
     port: Int,
+    password: String? = null,
     modifier: Modifier = Modifier,
 ) {
     if (addresses.isEmpty()) return
@@ -185,8 +199,9 @@ fun LanQrShareSection(
 
     val safeIdx = selectedIdx.coerceIn(0, addresses.lastIndex)
     val activeIp = addresses[safeIdx]
-    val qrUrl = "ftp://$activeIp:$port"
-    val qrBitmap = rememberQrImageBitmap(qrUrl, sizePx = 560)
+    val displayUrl = "ftp://$activeIp:$port"
+    val qrPayload = if (!password.isNullOrEmpty()) "ftp://cronos:$password@$activeIp:$port" else displayUrl
+    val qrBitmap = rememberQrImageBitmap(qrPayload, sizePx = 560)
 
     Column(
         modifier = modifier
@@ -268,7 +283,7 @@ fun LanQrShareSection(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = qrUrl,
+                    text = if (!password.isNullOrEmpty()) "$displayUrl · PIN $password" else displayUrl,
                     style = MaterialTheme.typography.bodySmall,
                     color = CronosCyan,
                     maxLines = 1,

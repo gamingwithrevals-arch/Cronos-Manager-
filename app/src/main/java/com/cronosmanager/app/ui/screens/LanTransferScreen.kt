@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -52,16 +53,19 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -104,6 +108,7 @@ import com.cronosmanager.app.ui.components.GlassChip
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.ScreenHeader
 import com.cronosmanager.app.ui.components.SecondaryButton
+import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.cronosDockEnter
 import com.cronosmanager.app.ui.components.cronosDockExit
@@ -117,6 +122,7 @@ import com.cronosmanager.app.ui.theme.GlassWhite
 import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
+import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.formatBytes
 import com.cronosmanager.app.util.hasStorageAccess
 import com.cronosmanager.app.util.requestAllFilesAccess
@@ -132,6 +138,8 @@ private enum class LanTab { Share, Connect }
 private const val LAN_PREFS = "cronoszip.lan"
 private const val KEY_LAST_HOST = "last_host"
 private const val KEY_LAST_PORT = "last_port"
+private const val KEY_REQUIRE_PIN = "require_session_pin"
+private const val KEY_READ_ONLY = "share_read_only"
 
 private fun closeRemoteAsync(open: FtpRemote) {
     CoroutineScope(Dispatchers.IO).launch { runCatching { open.close() } }
@@ -167,6 +175,9 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var portText by remember {
         mutableStateOf(prefs.getString(KEY_LAST_PORT, LanShare.DEFAULT_PORT.toString()).orEmpty())
     }
+    var connectPassword by remember { mutableStateOf("") }
+    var requireSessionPin by remember { mutableStateOf(prefs.getBoolean(KEY_REQUIRE_PIN, true)) }
+    var shareReadOnly by remember { mutableStateOf(prefs.getBoolean(KEY_READ_ONLY, false)) }
 
     var remote by remember { mutableStateOf<FtpRemote?>(null) }
     var remotePath by remember { mutableStateOf("/") }
@@ -234,13 +245,19 @@ fun LanTransferScreen(onBack: () -> Unit) {
         }
     }
 
-    fun connectNow(targetHost: String = host, targetPort: String = portText) = runTask {
-        val cleanHost = targetHost.trim().removePrefix("ftp://").substringBefore(":")
+    fun connectNow(
+        targetHost: String = host,
+        targetPort: String = portText,
+        targetPassword: String = connectPassword,
+    ) = runTask {
+        val cleanHost = targetHost.trim().removePrefix("ftp://").substringAfterLast("@").substringBefore(":")
         val port = targetPort.trim().toIntOrNull() ?: throw IOException("Port must be a number.")
+        val cleanPass = targetPassword.trim()
         host = cleanHost
         portText = port.toString()
+        connectPassword = cleanPass
         val connected = withContext(Dispatchers.IO) {
-            FtpRemote(cleanHost, port).also { it.connect() }
+            FtpRemote(cleanHost, port, cleanPass).also { it.connect() }
         }
         prefs.edit().putString(KEY_LAST_HOST, cleanHost).putString(KEY_LAST_PORT, port.toString()).apply()
         remote?.let { closeRemoteAsync(it) }
@@ -323,9 +340,13 @@ fun LanTransferScreen(onBack: () -> Unit) {
         loadFolder(folder)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
     Column(
         modifier = Modifier
+            .widthIn(max = 720.dp)
             .fillMaxSize()
             .safeDrawingPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -566,17 +587,108 @@ fun LanTransferScreen(onBack: () -> Unit) {
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = if (status.running) {
-                                    "Scan the QR code from another Cronos phone or connect via IP — no password needed."
+                                    if (!status.password.isNullOrEmpty()) {
+                                        "Scan the QR code from another Cronos phone, or connect with the IP and session PIN."
+                                    } else {
+                                        "Scan the QR code or connect via IP. Anonymous open mode is active."
+                                    }
                                 } else {
                                     "Join the same 5GHz Wi-Fi or hotspot, then tap Start to share at full speed."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                             )
+                            if (status.running) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    StatusPill(
+                                        text = if (!status.password.isNullOrEmpty()) "PIN protected" else "Open access",
+                                        color = if (!status.password.isNullOrEmpty()) Success else Danger,
+                                    )
+                                    StatusPill(
+                                        text = if (status.readOnly) "Read-only" else "Read & write",
+                                        color = if (status.readOnly) CronosCyan else Warning,
+                                    )
+                                }
+                            }
                         }
 
                         if (status.running) {
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(14.dp))
+                            val activePin = status.password
+                            val warnColor = if (activePin.isNullOrEmpty() && !status.readOnly) Danger else Warning
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(warnColor.copy(alpha = 0.12f))
+                                    .border(0.8.dp, warnColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = warnColor,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = buildString {
+                                        append("FTP over Wi-Fi is unencrypted. ")
+                                        append(if (status.readOnly) "Downloads only (writes blocked)." else "Paired devices can upload or delete files.")
+                                        append(" Stop sharing on public Wi-Fi.")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary,
+                                )
+                            }
+
+                            if (!activePin.isNullOrEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                val pinCopied = copiedAddress == activePin
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(CronosBlue.copy(alpha = 0.14f))
+                                        .border(1.dp, CronosCyan.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                                        .bounceClick(pressedScale = 0.97f) {
+                                            copyToClipboard(context, activePin)
+                                            copiedAddress = activePin
+                                            postNote("Copied session PIN")
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "SESSION PIN (USER: cronos)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TextSecondary,
+                                        )
+                                        Text(
+                                            text = activePin,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (pinCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy PIN",
+                                        tint = if (pinCopied) Success else TextPrimary,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(14.dp))
                             if (status.addresses.isEmpty()) {
                                 Text(
                                     text = "No Wi-Fi or hotspot IP found. Turn on Wi-Fi or Mobile Hotspot.",
@@ -587,6 +699,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                 LanQrShareSection(
                                     addresses = status.addresses,
                                     port = status.port,
+                                    password = activePin,
                                 )
                                 Spacer(Modifier.height(12.dp))
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -637,12 +750,52 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                 onClick = { LanServerService.stop(context) },
                             )
                         } else {
-                            Spacer(Modifier.height(18.dp))
+                            Spacer(Modifier.height(14.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(GlassWhite.copy(alpha = 0.05f))
+                                    .border(0.8.dp, GlassWhite.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                LanShareToggleRow(
+                                    title = "Require session PIN",
+                                    subtitle = "Generates a fresh 6-digit PIN per session (auto-filled by QR)",
+                                    checked = requireSessionPin,
+                                    onCheckedChange = {
+                                        requireSessionPin = it
+                                        prefs.edit().putBoolean(KEY_REQUIRE_PIN, it).apply()
+                                    },
+                                )
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(0.6.dp)
+                                        .background(GlassWhite.copy(alpha = 0.09f)),
+                                )
+                                LanShareToggleRow(
+                                    title = "Read-only mode",
+                                    subtitle = "Allow downloads only — block uploads, renames, and deletes",
+                                    checked = shareReadOnly,
+                                    onCheckedChange = {
+                                        shareReadOnly = it
+                                        prefs.edit().putBoolean(KEY_READ_ONLY, it).apply()
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.height(16.dp))
                             PrimaryButton(
                                 text = "Start Quick Share",
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = storageOk,
-                                onClick = { LanServerService.start(context) },
+                                onClick = {
+                                    LanServerService.start(
+                                        context = context,
+                                        requirePassword = requireSessionPin,
+                                        readOnly = shareReadOnly,
+                                    )
+                                },
                             )
                         }
 
@@ -722,6 +875,17 @@ fun LanTransferScreen(onBack: () -> Unit) {
                             modifier = Modifier.fillMaxWidth(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = connectPassword,
+                            onValueChange = { connectPassword = it },
+                            label = { Text("Session PIN / Password (optional)") },
+                            placeholder = { Text("Leave blank if open") },
+                            singleLine = true,
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        )
                         Spacer(Modifier.height(16.dp))
                         SecondaryButton(
                             text = if (busy) "Pairing…" else "Connect via IP",
@@ -743,10 +907,10 @@ fun LanTransferScreen(onBack: () -> Unit) {
         LanQrScannerOverlay(
             onScanned = { payload ->
                 showScanner = false
-                val parsed = parseLanQrPayload(payload, LanShare.DEFAULT_PORT)
+                val parsed = parseLanQrTarget(payload, LanShare.DEFAULT_PORT)
                 if (parsed != null) {
                     tab = LanTab.Connect
-                    connectNow(parsed.first, parsed.second.toString())
+                    connectNow(parsed.host, parsed.port.toString(), parsed.password.orEmpty())
                 } else {
                     postNote("Unrecognized QR code. Scan the QR shown on Cronos Quick Share.", error = true)
                 }
@@ -988,4 +1152,39 @@ private fun formatEta(seconds: Long): String {
     val m = seconds / 60
     val s = seconds % 60
     return if (m > 0) "${m}m ${s}s" else "${s}s"
+}
+
+@Composable
+private fun LanShareToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .bounceClick(pressedScale = 0.98f) { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
 }

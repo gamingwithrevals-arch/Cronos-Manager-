@@ -417,13 +417,33 @@ fun ApkInspectorSheet(
                             onCheckedChange = { renameAuthorities = it },
                         )
                         ApkToggleLine(
-                            title = "Auto-sign APK (v1 + v2 + v3)",
-                            subtitle = "Signs with built-in Cronos key ready for Android 8–16",
+                            title = "Auto-sign with device key (v1 + v2 + v3)",
+                            subtitle = "Uses a unique key generated on this device — replaces the original developer signature",
                             checked = autoSign,
                             enabled = !working,
                             onCheckedChange = { autoSign = it },
                             last = true,
                         )
+                    }
+
+                    if (autoSign) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Warning.copy(alpha = 0.10f))
+                                .border(0.8.dp, Warning.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = Warning, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Re-signing replaces the original app signature. Keep the package renamed to install alongside the original app.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
                     }
 
                     if (working) {
@@ -794,7 +814,7 @@ private fun ApkToggleLine(
         Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
     if (!last) {
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.07f)))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))
     }
 }
 
