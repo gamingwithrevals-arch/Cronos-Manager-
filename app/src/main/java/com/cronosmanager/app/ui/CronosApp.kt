@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -134,7 +133,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.platform.LocalConfiguration
-import com.cronosmanager.app.ui.components.CronosNavRail
 
 private object Routes {
     const val Onboarding = "onboarding"
@@ -330,7 +328,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     Box(Modifier.fillMaxSize()) {
 
         val configuration = LocalConfiguration.current
-        val useNavRail = configuration.screenWidthDp >= 600
+        val compactHeight = configuration.screenHeightDp < 480
         var lastTab by remember { mutableStateOf(MainTab.Home) }
         if (currentTab != null) lastTab = currentTab
 
@@ -452,49 +450,29 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 else -> LiquidBackground(animate = animateNav)
             }
 
-            val hostMod = if (useNavRail) {
-                Modifier
-                    .fillMaxSize()
-                    .displayCutoutPadding()
-                    .padding(start = if (currentTab != null) 88.dp else 0.dp)
-            } else {
-                Modifier.fillMaxSize()
-            }
-            navHostContent(hostMod)
+            navHostContent(Modifier.fillMaxSize())
         }
 
-        // Floating smoked-blur navigation (vertical rail on wide/landscape, bottom pill on portrait)
-        if (useNavRail) {
-            AnimatedVisibility(
-                visible = currentTab != null && sheetHost.entries.isEmpty(),
-                modifier = Modifier.align(Alignment.CenterStart),
-                enter = if (animateNav) fadeIn(tween(180)) + slideInHorizontally(tween(220)) { -it / 2 } else EnterTransition.None,
-                exit = if (animateNav) fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -it / 2 } else ExitTransition.None,
-            ) {
-                CronosNavRail(
-                    selected = currentTab ?: lastTab,
-                    onSelect = { navigateTab(nav, it) },
-                    hasActiveTasks = hasActiveTasks,
-                    hazeState = contentHazeState,
-                )
-            }
-        } else {
-            AnimatedVisibility(
-                visible = currentTab != null && sheetHost.entries.isEmpty(),
-                modifier = Modifier.align(Alignment.BottomCenter),
-                enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
-                exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
-            ) {
-                BottomNav(
-                    selected = currentTab ?: lastTab,
-                    onSelect = { navigateTab(nav, it) },
-                    hasActiveTasks = hasActiveTasks,
-                    hazeState = contentHazeState,
-                )
-            }
+        // Unified floating smoked-blur bottom pill dock (Portrait, Landscape, Foldable & Tablet)
+        AnimatedVisibility(
+            visible = currentTab != null && sheetHost.entries.isEmpty(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
+            exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
+        ) {
+            BottomNav(
+                selected = currentTab ?: lastTab,
+                onSelect = { navigateTab(nav, it) },
+                hasActiveTasks = hasActiveTasks,
+                hazeState = contentHazeState,
+            )
         }
 
-        val snackbarBottom = if (currentTab != null && !useNavRail) 104.dp else 20.dp
+        val snackbarBottom = when {
+            currentTab == null -> 16.dp
+            compactHeight -> 76.dp
+            else -> 98.dp
+        }
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier
