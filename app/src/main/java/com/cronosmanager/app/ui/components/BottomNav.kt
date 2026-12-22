@@ -50,7 +50,8 @@ import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
 import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeDefaults
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.IsLightTheme
@@ -80,29 +81,39 @@ fun BottomNav(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(32.dp)
-    val blurTint = when {
+    val blurBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFF2F4F8)
-        AppPrefs.amoled -> Color(0xFF16161A)
-        else -> Color(0xFF1C1C20)
+        IsLightTheme -> Color(0xFFF2F5FA)
+        else -> Color.Black
     }
-    val frostVeil = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> Color.Transparent
-        IsLightTheme -> Color.White.copy(alpha = 0.45f)
-        else -> Color.White.copy(alpha = 0.08f)
+    val blurTintColor = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.92f)
+        IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.72f)
+        else -> Color.Black.copy(alpha = 0.44f)
     }
     val fallbackBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.95f)
-        IsLightTheme -> Color(0xFFF2F4F8).copy(alpha = 0.92f)
-        AppPrefs.amoled -> Color(0xFF16161A).copy(alpha = 0.88f)
-        else -> Color(0xFF1C1C20).copy(alpha = 0.88f)
+        IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.92f)
+        else -> Color(0xFF0A0A0D).copy(alpha = 0.84f)
     }
     val borderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
     } else if (IsLightTheme) {
-        Brush.verticalGradient(listOf(Color(0xFF0F172A).copy(alpha = 0.16f), Color(0xFF0F172A).copy(alpha = 0.24f)))
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF0F172A).copy(alpha = 0.18f),
+                Color(0xFF0F172A).copy(alpha = 0.08f),
+                Color(0xFF0F172A).copy(alpha = 0.20f),
+            ),
+        )
     } else {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.08f)))
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.36f),
+                Color.White.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.24f),
+            ),
+        )
     }
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
@@ -123,12 +134,12 @@ fun BottomNav(
             .clip(shape)
             .hazeChild(
                 state = hazeState,
-                style = HazeDefaults.style(
-                    backgroundColor = blurTint,
-                    blurRadius = 26.dp,
+                style = HazeStyle(
+                    backgroundColor = blurBg,
+                    tints = listOf(HazeTint(blurTintColor)),
+                    blurRadius = 20.dp,
                 ),
             )
-            .background(frostVeil)
             .border(1.dp, borderBrush, shape)
     } else {
         Modifier

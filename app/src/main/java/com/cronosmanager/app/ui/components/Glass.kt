@@ -102,7 +102,7 @@ fun GlassCard(
 
         IsLightTheme -> Modifier
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.82f))
+            .background(Color.White.copy(alpha = 0.94f))
             .border(
                 width = 0.9.dp,
                 color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.11f) else glow.copy(alpha = 0.30f),
@@ -111,7 +111,7 @@ fun GlassCard(
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF16161A).copy(alpha = 0.72f))
+            .background(Color(0xFF0F1014).copy(alpha = 0.92f))
             .border(
                 width = 0.8.dp,
                 color = if (glow == CronosBlue) Color.White.copy(alpha = 0.14f) else glow.copy(alpha = 0.26f),
@@ -120,7 +120,7 @@ fun GlassCard(
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF1C1C22).copy(alpha = 0.68f))
+            .background(Color(0xFF13151B).copy(alpha = 0.92f))
             .border(
                 width = 0.8.dp,
                 color = if (glow == CronosBlue) Color.White.copy(alpha = 0.15f) else glow.copy(alpha = 0.26f),
@@ -153,17 +153,17 @@ fun GlassModalCard(
 
         IsLightTheme -> Modifier
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.88f))
+            .background(Color(0xFFFAFBFD).copy(alpha = 0.98f))
             .border(0.9.dp, glow.copy(alpha = 0.28f), shape)
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF18181C).copy(alpha = 0.84f))
+            .background(Color(0xFF101116).copy(alpha = 0.97f))
             .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF1E1E24).copy(alpha = 0.82f))
+            .background(Color(0xFF14161D).copy(alpha = 0.97f))
             .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
     }
 
@@ -188,9 +188,9 @@ fun CronosBottomSheet(
     val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.80f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFF6F7FB).copy(alpha = 0.90f)
-        AppPrefs.amoled -> Color(0xFF16161A).copy(alpha = 0.84f)
-        else -> Color(0xFF1C1C22).copy(alpha = 0.84f)
+        IsLightTheme -> Color(0xFFFAFBFD).copy(alpha = 0.98f)
+        AppPrefs.amoled -> Color(0xFF0E0F13).copy(alpha = 0.97f)
+        else -> Color(0xFF13151C).copy(alpha = 0.97f)
     }
     val sheetRim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         SolidSurfaceRim
@@ -214,7 +214,7 @@ fun CronosBottomSheet(
             val window = (view.parent as? DialogWindowProvider)?.window
             if (window != null) {
                 window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-                window.setDimAmount(0.42f)
+                window.setDimAmount(0.62f)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                     window.attributes = window.attributes.apply {

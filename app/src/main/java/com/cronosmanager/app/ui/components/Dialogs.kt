@@ -43,9 +43,9 @@ fun SolidDialogCard(
     }
     val bg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFF6F7FB).copy(alpha = 0.90f)
-        AppPrefs.amoled -> Color(0xFF16161A).copy(alpha = 0.84f)
-        else -> Color(0xFF1C1C22).copy(alpha = 0.84f)
+        IsLightTheme -> Color(0xFFFAFBFD).copy(alpha = 0.98f)
+        AppPrefs.amoled -> Color(0xFF0E0F13).copy(alpha = 0.97f)
+        else -> Color(0xFF13151C).copy(alpha = 0.97f)
     }
     val rim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         SolidSurfaceRim
