@@ -2602,10 +2602,11 @@ private fun PaneView(
             .then(
                 if (compact) {
                     Modifier
-                        .glassSurface(18.dp)
-                        .then(
-                            if (highlighted) Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                            else Modifier,
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(
+                            width = if (highlighted) 1.dp else 0.7.dp,
+                            color = if (highlighted) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
+                            shape = RoundedCornerShape(18.dp),
                         )
                         .bounceClick(pressedScale = 0.985f) { onActivate() }
                         .padding(6.dp)
@@ -2731,7 +2732,7 @@ private fun PaneView(
                                 alpha = 0.25f + 0.75f * p
                                 translationX = (1f - p) * 26f * navDir
                             },
-                        contentPadding = PaddingValues(top = 4.dp, bottom = if (compact) 12.dp else 112.dp),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
                     ) {
                         if (hasUp && category == null) {
                             item(key = "..up..") {
