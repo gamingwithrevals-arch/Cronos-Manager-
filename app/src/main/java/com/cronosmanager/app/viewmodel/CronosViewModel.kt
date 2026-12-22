@@ -472,7 +472,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 withContext(Dispatchers.IO) { repository.adoptJournal(archivePath) }
                 appendLog("Adopted existing extraction progress. Resuming safely…")
-                startExtraction()
+                if (currentCheck != null) startExtraction() else checkArchive(archivePath)
             } catch (error: EngineException) {
                 _effects.tryEmit(UiEffect.Message(error.message))
             } catch (error: Exception) {
