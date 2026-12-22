@@ -522,8 +522,34 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
         if (category != null) {
             data.entries = emptyList()
             val scanRoot = if (category == Category.Downloads) File(internalRoot(), "Download") else File(internalRoot())
-            FileScan.find(scanRoot) { f ->
-                f.isFile && (category == Category.Downloads || f.extension.lowercase() in category.extensions)
+            val filterJunk = category == Category.Images ||
+                category == Category.Movies ||
+                category == Category.Music ||
+                category == Category.Documents
+            FileScan.findCategory(scanRoot, filterJunk = filterJunk) { f ->
+                if (!f.isFile) return@findCategory false
+                if (category == Category.Downloads) return@findCategory true
+                val ext = f.extension.lowercase()
+                if (ext !in category.extensions) return@findCategory false
+                when (category) {
+                    Category.Images -> {
+                        // Skip tiny app sticker/icon .webp or .png assets under 2 KB
+                        if ((ext == "webp" || ext == "png") && f.length() < 2048L) return@findCategory false
+                        true
+                    }
+                    Category.Documents -> {
+                        if (ext == "txt") {
+                            // Skip tiny telemetry/crash-log stubs and logs dumped inside media folders
+                            if (f.length() < 64L) return@findCategory false
+                            val lowerPath = f.absolutePath.lowercase()
+                            if (lowerPath.contains("/movies/") || lowerPath.contains("/dcim/") || lowerPath.contains("/pictures/")) {
+                                return@findCategory false
+                            }
+                        }
+                        true
+                    }
+                    else -> true
+                }
             }.collect { found ->
                 data.entries = FileSort.sort(found, opts.sort, opts.descending)
             }
@@ -869,7 +895,14 @@ fun FileManagerScreen(
     var granted by remember { mutableStateOf(hasStorageAccess(context)) }
     var accessStatus by remember { mutableStateOf(PrivilegedAccessStatus()) }
     var mounts by remember { mutableStateOf(MountStore.list(context)) }
-    val mountLabels = remember(mounts) { mounts.associateWith { mountLabelOf(context, it) } }
+    var mountLabels by remember { mutableStateOf<Map<Uri, String>>(emptyMap()) }
+    LaunchedEffect(mounts) {
+        mountLabels = withContext(Dispatchers.IO) {
+            mounts.associateWith { uri ->
+                runCatching { mountLabelOf(context, uri) }.getOrDefault("Storage")
+            }
+        }
+    }
     var split by remember { mutableStateOf(false) }
     var activeIndex by remember { mutableStateOf(0) }
     val paneA = remember { PaneState(root) }
@@ -1452,12 +1485,16 @@ fun FileManagerScreen(
 
     val mountLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            if (SafTree.persist(context, uri)) {
-                MountStore.add(context, uri)
-                mounts = MountStore.list(context)
-                openMount(uri)
-            } else {
-                message = "Could not obtain permission for this storage."
+            runCatching {
+                if (SafTree.persist(context, uri)) {
+                    MountStore.add(context, uri)
+                    mounts = MountStore.list(context)
+                    openMount(uri)
+                } else {
+                    message = "Could not obtain permission for this storage."
+                }
+            }.onFailure { err ->
+                message = err.message ?: "Could not mount this storage."
             }
         }
     }
@@ -2163,7 +2200,9 @@ fun FileManagerScreen(
             },
             onAddStorage = {
                 showBrowserMenu = false
-                mountLauncher.launch(null)
+                runCatching { mountLauncher.launch(null) }.onFailure {
+                    message = "No system storage picker is available on this device."
+                }
             },
             onRemoveStorage = {
                 showBrowserMenu = false
@@ -2691,7 +2730,7 @@ private fun PaneView(
                         if (isMediaGrid) {
                             val cols = if (compact) 2 else 3
                             val rows = data.entries.chunked(cols)
-                            itemsIndexed(rows, key = { _, row -> row.first().path }) { _, row ->
+                            itemsIndexed(rows, key = { rowIndex, row -> "${row.first().path}#$rowIndex" }) { _, row ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2766,7 +2805,7 @@ private fun PaneView(
                                     }
                                 }
                             }
-                        } else itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
+                        } else itemsIndexed(data.entries, key = { index, item -> "${item.path}#$index" }) { index, item ->
                             EntryRow(
                                 modifier = Modifier.animateItem(),
                                 item = item,
@@ -3195,7 +3234,7 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(chips, key = { it.text }) { chip ->
+                itemsIndexed(chips, key = { index, chip -> "${index}_${chip.text}" }) { _, chip ->
                     StorageSwitcherSegment(
                         chip = chip,
                         showOwnPill = true,
