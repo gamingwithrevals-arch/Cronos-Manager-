@@ -107,9 +107,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -130,6 +132,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronosmanager.app.data.AppPrefs
+import dev.chrisbanes.haze.hazeChild
+import dev.chrisbanes.haze.haze
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeState
+import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.data.ArchiveProtection
 import com.cronosmanager.app.data.BatchExtractor
 import com.cronosmanager.app.data.BatchItem
@@ -171,6 +179,7 @@ import com.cronosmanager.app.ui.components.bounceCombinedClick
 import com.cronosmanager.app.ui.components.cronosDockEnter
 import com.cronosmanager.app.ui.components.cronosDockExit
 import com.cronosmanager.app.ui.theme.CronosBlue
+import com.cronosmanager.app.ui.theme.CronosBlueDeep
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.GlassWhite
@@ -205,6 +214,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import com.cronosmanager.app.ui.components.MotionPrefs
+import com.cronosmanager.app.ui.components.onAccentColor
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.scaleIn
@@ -2063,13 +2073,16 @@ fun FileManagerScreen(
     } else {
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 12.dp)
     }
+    val fabHazeState = remember { HazeState() }
     Box(Modifier.fillMaxSize()) {
-        Column(rootPadMod) {
-            header()
-            panes()
-            val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
-            if (hasBottomBar) {
-                Spacer(Modifier.navigationBarsPadding().height(if (isCompactHeight) 66.dp else 82.dp))
+        Box(Modifier.fillMaxSize().haze(state = fabHazeState)) {
+            Column(rootPadMod) {
+                header()
+                panes()
+                val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
+                if (hasBottomBar) {
+                    Spacer(Modifier.navigationBarsPadding().height(if (isCompactHeight) 66.dp else 82.dp))
+                }
             }
         }
         val showFab = granted &&
@@ -2078,6 +2091,60 @@ fun FileManagerScreen(
             sel.clipboard == null &&
             activeTransfer == null &&
             !searchOpen
+        val fabSize = if (isWideLayout && isCompactHeight) 50.dp else 56.dp
+        val fabHazeStyle = when {
+            AppPrefs.themeMode == ThemeMode.PureMaterial -> HazeStyle(
+                backgroundColor = CronosBlue,
+                tints = listOf(HazeTint(CronosBlue.copy(alpha = 0.86f))),
+                blurRadius = 20.dp,
+            )
+            IsLightTheme -> HazeStyle(
+                backgroundColor = Color(0xFFF2F5FA),
+                tints = listOf(
+                    HazeTint(Color.White.copy(alpha = 0.36f)),
+                    HazeTint(CronosBlue.copy(alpha = 0.30f)),
+                ),
+                blurRadius = 20.dp,
+            )
+            else -> HazeStyle(
+                backgroundColor = CronosBlueDeep,
+                tints = listOf(
+                    HazeTint(CronosBlue.copy(alpha = 0.42f)),
+                    HazeTint(Color.Black.copy(alpha = 0.22f)),
+                ),
+                blurRadius = 20.dp,
+            )
+        }
+        val fabBorderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+            Brush.verticalGradient(
+                listOf(
+                    CronosCyan.copy(alpha = 0.48f),
+                    CronosBlue.copy(alpha = 0.22f),
+                    CronosCyan.copy(alpha = 0.34f),
+                ),
+            )
+        } else if (IsLightTheme) {
+            Brush.verticalGradient(
+                listOf(
+                    CronosBlue.copy(alpha = 0.52f),
+                    CronosBlue.copy(alpha = 0.20f),
+                    CronosBlue.copy(alpha = 0.44f),
+                ),
+            )
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    CronosCyan.copy(alpha = 0.62f),
+                    CronosBlue.copy(alpha = 0.18f),
+                    CronosCyan.copy(alpha = 0.40f),
+                ),
+            )
+        }
+        val fabIconTint = when {
+            AppPrefs.themeMode == ThemeMode.PureMaterial -> onAccentColor()
+            IsLightTheme -> TextPrimary
+            else -> Color.White
+        }
         AnimatedVisibility(
             visible = showFab,
             modifier = Modifier
@@ -2097,17 +2164,22 @@ fun FileManagerScreen(
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(fabSize)
+                    .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
                     .clip(CircleShape)
-                    .background(CronosCyan)
+                    .hazeChild(
+                        state = fabHazeState,
+                        style = fabHazeStyle,
+                    )
+                    .border(1.dp, fabBorderBrush, CircleShape)
                     .bounceClick(pressedScale = 0.90f) { showQuickCreateSheet = true },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "New folder or file",
-                    tint = Color(0xFF061018),
-                    modifier = Modifier.size(26.dp),
+                    tint = fabIconTint,
+                    modifier = Modifier.size(if (isWideLayout && isCompactHeight) 24.dp else 26.dp),
                 )
             }
         }
