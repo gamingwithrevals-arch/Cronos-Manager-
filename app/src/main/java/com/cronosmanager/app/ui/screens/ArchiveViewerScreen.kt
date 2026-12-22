@@ -21,10 +21,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -32,6 +41,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,9 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
 import com.cronosmanager.app.data.EntryData
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.components.CronosBottomSheet
@@ -61,6 +74,7 @@ import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.TextPrimary
+import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.prettyFormat
@@ -152,6 +166,7 @@ fun ArchiveViewerScreen(
     val blockedInPlace = activeCheck?.inPlaceRefusal != null && !options.keepArchive
     val canStart = activeCheck != null && activeCheck.plan.fits && !blockedInPlace && !viewModel.isChecking && !running
     var currentDir by remember(path) { mutableStateOf("") }
+    var showFullscreenContents by remember(path) { mutableStateOf(false) }
     val folderNodes = remember(entries, currentDir) {
         buildArchiveFolderNodes(entries, currentDir)
     }
@@ -380,6 +395,18 @@ fun ArchiveViewerScreen(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
+                    IconButton(
+                        onClick = { showFullscreenContents = true },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.OpenInFull,
+                            contentDescription = "Fullscreen archive browser",
+                            tint = CronosCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
                     val chevronDeg by animateFloatAsState(
                         targetValue = if (expanded) 180f else 0f,
                         animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.78f, stiffness = 420f) else tween(0),
@@ -542,6 +569,16 @@ fun ArchiveViewerScreen(
         Spacer(Modifier.height(10.dp))
     }
 
+    if (showFullscreenContents) {
+        FullscreenArchiveBrowserDialog(
+            archiveName = File(path).name,
+            entries = entries,
+            currentDir = currentDir,
+            onDirChange = { currentDir = it },
+            onDismiss = { showFullscreenContents = false },
+        )
+    }
+
     if (showConflictDialog) {
         CronosBottomSheet(onDismissRequest = { showConflictDialog = false }, glow = Warning) {
             Text(
@@ -662,18 +699,15 @@ private fun ArchiveTreeRow(
         modifier = rowMod,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val (entryIcon, entryTint) = if (node.isDir) {
+            Icons.Rounded.Folder to CronosCyan
+        } else {
+            archiveFileVisual(node.name, node.isNestedArchive)
+        }
         Icon(
-            imageVector = when {
-                node.isDir -> Icons.Rounded.Folder
-                node.isNestedArchive -> Icons.Rounded.Archive
-                else -> Icons.Rounded.Description
-            },
+            imageVector = entryIcon,
             contentDescription = null,
-            tint = when {
-                node.isDir -> CronosCyan
-                node.isNestedArchive -> Warning
-                else -> Color(0xFF9CC7FF)
-            },
+            tint = entryTint,
             modifier = Modifier.size(19.dp),
         )
         Spacer(Modifier.width(10.dp))
@@ -704,6 +738,153 @@ private fun ArchiveTreeRow(
                 tint = TextSecondary,
                 modifier = Modifier.size(16.dp),
             )
+        }
+    }
+}
+
+private fun archiveFileVisual(name: String, isNestedArchive: Boolean): Pair<ImageVector, Color> {
+    if (isNestedArchive) return Icons.Rounded.Archive to Warning
+    return when (name.substringAfterLast('.', "").lowercase()) {
+        "apk", "xapk", "apks", "apkm" -> Icons.Rounded.Android to Success
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "svg" -> Icons.Rounded.Image to Color(0xFF38BDF8)
+        "mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v" -> Icons.Rounded.Movie to Color(0xFFA78BFA)
+        "mp3", "flac", "wav", "ogg", "m4a", "aac", "opus" -> Icons.Rounded.MusicNote to Color(0xFFF472B6)
+        "pdf" -> Icons.Rounded.PictureAsPdf to Color(0xFFF87171)
+        "json", "xml", "kt", "java", "rs", "py", "js", "ts", "html", "css", "ini", "cfg", "yaml", "yml", "sh" ->
+            Icons.Rounded.Code to CronosCyan
+        else -> Icons.Rounded.Description to Color(0xFF9CC7FF)
+    }
+}
+
+@Composable
+private fun FullscreenArchiveBrowserDialog(
+    archiveName: String,
+    entries: List<EntryData>,
+    currentDir: String,
+    onDirChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    val nodes = remember(entries, currentDir) { buildArchiveFolderNodes(entries, currentDir) }
+    val searchMatches = remember(entries, search) {
+        if (search.isBlank()) {
+            emptyList()
+        } else {
+            entries
+                .filter { it.path.contains(search, ignoreCase = true) }
+                .sortedWith(compareBy<EntryData>({ it.kind != "dir" }, { it.path.lowercase() }))
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0B0F1A))
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = archiveName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (currentDir.isEmpty()) "/ · ${nodes.size} items" else "/$currentDir · ${nodes.size} items",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CronosCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close fullscreen browser",
+                        tint = TextPrimary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search inside archive…", color = TextSecondary) },
+                singleLine = true,
+            )
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (search.isBlank()) {
+                    if (currentDir.isNotEmpty()) {
+                        item(key = "..up..") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .bounceClick(pressedScale = 0.98f) {
+                                        onDirChange(currentDir.substringBeforeLast('/', ""))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowUpward,
+                                    contentDescription = "Up one folder",
+                                    tint = CronosCyan,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = ".. Up one folder",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                    items(nodes, key = { it.fullPath }) { node ->
+                        ArchiveTreeRow(
+                            node = node,
+                            onOpenDir = { onDirChange(node.fullPath) },
+                        )
+                    }
+                } else {
+                    items(searchMatches, key = { it.path }) { entry ->
+                        val isDir = entry.kind == "dir"
+                        val name = entry.path.substringAfterLast('/').ifEmpty { entry.path }
+                        ArchiveTreeRow(
+                            node = ArchiveTreeNode(
+                                name = entry.path,
+                                fullPath = entry.path.trim('/'),
+                                isDir = isDir,
+                                size = entry.size,
+                                isNestedArchive = !isDir && isArchive(name),
+                            ),
+                            onOpenDir = {
+                                search = ""
+                                onDirChange(entry.path.trim('/'))
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }

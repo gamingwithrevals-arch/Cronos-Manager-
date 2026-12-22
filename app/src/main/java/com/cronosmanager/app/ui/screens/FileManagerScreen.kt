@@ -202,11 +202,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import com.cronosmanager.app.ui.components.MotionPrefs
 import androidx.compose.animation.AnimatedContent
@@ -975,8 +973,8 @@ fun FileManagerScreen(
 
     LaunchedEffect(Unit) { refreshAccess() }
 
-    val activePane = if (split && activeIndex == 1) paneB else paneA
-    val activeData = if (split && activeIndex == 1) dataB else dataA
+    val activePane = if (activeIndex == 1) paneB else paneA
+    val activeData = if (activeIndex == 1) dataB else dataA
     val destPane = if (activeIndex == 0) paneB else paneA
     val currentTreeId = treeIdOf(Uri.parse(activePane.path))
     val activeMount: Uri? = if (activePane.category == null && currentTreeId != null) {
@@ -1831,46 +1829,25 @@ fun FileManagerScreen(
                             pagerState.animateScrollToPage(target)
                         }
                     }
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        HorizontalPager(
-                            state = pagerState,
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        ) { page ->
-                            val isSecond = page == 1
-                            val p = if (isSecond) paneB else paneA
-                            val d = if (isSecond) dataB else dataA
-                            val upTarget = if (isSecond) upB else upA
-                            PaneView(
-                                p, d, sel, sortMode, descending, cycleSort, { descending = !descending },
-                                compact = false, highlighted = false, paneIndex = page, hasUp = upTarget != null,
-                                onActivate = { activeIndex = page }, onNavigate = { navigate(p, it) }, onUp = { up(p) },
-                                onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
-                                onShare = { sharePaths(listOf(it.path)) },
-                                onInstallBundle = ::handleInstallBundle,
-                                onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
-                                onClipboard = ::setClipboard, onDelete = ::deletePaths,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp, bottom = 2.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            repeat(2) { idx ->
-                                val active = pagerState.currentPage == idx
-                                Box(
-                                    modifier = Modifier
-                                        .padding(horizontal = 4.dp)
-                                        .size(width = if (active) 18.dp else 6.dp, height = 6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (active) CronosCyan else TextSecondary.copy(alpha = 0.35f))
-                                        .bounceClick(pressedScale = 0.85f) { activeIndex = idx },
-                                )
-                            }
-                        }
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        val isSecond = page == 1
+                        val p = if (isSecond) paneB else paneA
+                        val d = if (isSecond) dataB else dataA
+                        val upTarget = if (isSecond) upB else upA
+                        PaneView(
+                            p, d, sel, sortMode, descending, cycleSort, { descending = !descending },
+                            compact = false, highlighted = false, paneIndex = page, hasUp = upTarget != null,
+                            onActivate = { activeIndex = page }, onNavigate = { navigate(p, it) }, onUp = { up(p) },
+                            onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
+                            onShare = { sharePaths(listOf(it.path)) },
+                            onInstallBundle = ::handleInstallBundle,
+                            onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                            onClipboard = ::setClipboard, onDelete = ::deletePaths,
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
             }
@@ -4372,40 +4349,7 @@ private fun EntryRow(
         }
     }
 
-    val swipeModifier = if (!compact && !selecting) {
-        Modifier.pointerInput(item.path, revealPx) {
-            detectHorizontalDragGestures(
-                onHorizontalDrag = { change, dragAmount ->
-                    val next = (offsetX.value + dragAmount).coerceIn(-revealPx * 1.12f, 0f)
-                    if (next != offsetX.value) {
-                        change.consume()
-                        scope.launch { offsetX.snapTo(next) }
-                    }
-                },
-                onDragEnd = {
-                    if (offsetX.value <= -revealPx * 0.42f) {
-                        onSwipeOpenChange(true)
-                        scope.launch {
-                            offsetX.animateTo(-revealPx, spring(dampingRatio = 0.78f, stiffness = 460f))
-                        }
-                    } else {
-                        onSwipeOpenChange(false)
-                        scope.launch {
-                            offsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 460f))
-                        }
-                    }
-                },
-                onDragCancel = {
-                    val target = if (swipedOpen) -revealPx else 0f
-                    scope.launch {
-                        offsetX.animateTo(target, spring(dampingRatio = 0.78f, stiffness = 460f))
-                    }
-                },
-            )
-        }
-    } else {
-        Modifier
-    }
+    val swipeModifier = Modifier
 
     Column(modifier.fillMaxWidth()) {
         Box(
