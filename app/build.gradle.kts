@@ -15,7 +15,7 @@ val hasReleaseSigning = releaseKeystorePath != null &&
     releaseKeyPassword != null
 
 val resolvedVersionName = System.getenv("CRONOSZIP_VERSION_NAME")
-    ?.takeIf { it.isNotBlank() } ?: "1.1.5"
+    ?.takeIf { it.isNotBlank() } ?: "1.1.6"
 val resolvedVersionCode = System.getenv("CRONOSZIP_VERSION_CODE")?.toIntOrNull() ?: run {
     val parts = resolvedVersionName
         .removePrefix("v")
