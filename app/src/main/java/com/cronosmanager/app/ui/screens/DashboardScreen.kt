@@ -248,6 +248,11 @@ fun DashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(Modifier.staggeredEntrance(0, offsetDp = 10f)) { DashHeader() }
+
+                DashSearchPill(
+                    onClick = { showSearch = true },
+                    modifier = Modifier.staggeredEntrance(1, offsetDp = 10f),
+                )
                     if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
                     GlassCard(
                         modifier = Modifier
@@ -395,10 +400,7 @@ fun DashboardScreen(
                 }
             }
 
-            DashSearchPill(
-                onClick = { showSearch = true },
-                modifier = Modifier.staggeredEntrance(7, offsetDp = 12f).padding(top = 4.dp, bottom = 6.dp),
-            )
+
         }
         }
 
