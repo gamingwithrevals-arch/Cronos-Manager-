@@ -329,7 +329,7 @@ fun DashboardScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(top = 4.dp, bottom = 6.dp),
+                    .padding(top = 4.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Box(Modifier.staggeredEntrance(0, offsetDp = 10f)) { DashHeader() }

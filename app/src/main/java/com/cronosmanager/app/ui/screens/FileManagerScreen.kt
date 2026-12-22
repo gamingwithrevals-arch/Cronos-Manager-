@@ -975,6 +975,7 @@ fun FileManagerScreen(
 
     val activePane = if (activeIndex == 1) paneB else paneA
     val activeData = if (activeIndex == 1) dataB else dataA
+    fun currentActivePane(): PaneState = if (activeIndex == 1) paneB else paneA
     val destPane = if (activeIndex == 0) paneB else paneA
     val currentTreeId = treeIdOf(Uri.parse(activePane.path))
     val activeMount: Uri? = if (activePane.category == null && currentTreeId != null) {
@@ -995,9 +996,10 @@ fun FileManagerScreen(
 
     fun jumpToPath(target: String) {
         openedFromCategory = false
-        activePane.history.clear()
-        activePane.category = null
-        activePane.path = target
+        val targetPane = currentActivePane()
+        targetPane.history.clear()
+        targetPane.category = null
+        targetPane.path = target
         query = ""
         searchOpen = false
         message = null
@@ -1009,9 +1011,10 @@ fun FileManagerScreen(
 
     fun jump(category: Category?, fromShortcut: Boolean = false) {
         openedFromCategory = fromShortcut && category != null
-        activePane.history.clear()
-        activePane.category = category
-        activePane.path = root
+        val targetPane = currentActivePane()
+        targetPane.history.clear()
+        targetPane.category = category
+        targetPane.path = root
         if (category == Category.Downloads) {
             sortMode = SortMode.Date
             descending = true
@@ -1230,9 +1233,10 @@ fun FileManagerScreen(
 
     fun openMount(uri: Uri) {
         openedFromCategory = false
-        activePane.history.clear()
-        activePane.category = null
-        activePane.path = SafTree.rootDocumentUri(uri).toString()
+        val targetPane = currentActivePane()
+        targetPane.history.clear()
+        targetPane.category = null
+        targetPane.path = SafTree.rootDocumentUri(uri).toString()
         query = ""
         searchOpen = false
         message = null
@@ -1432,7 +1436,8 @@ fun FileManagerScreen(
 
     fun pasteClipboard() {
         val clip = sel.clipboard ?: return
-        val targetPane = resolveSplitDestPane(clip.paths, activePane)
+        val livePane = currentActivePane()
+        val targetPane = if (split) resolveSplitDestPane(clip.paths, livePane) else livePane
         if (targetPane.category != null) {
             message = "Open a folder to paste into."
             return
@@ -1685,6 +1690,21 @@ fun FileManagerScreen(
                 title = activePane.category?.label ?: "Files",
                 itemCount = if (granted) activeData.entries.size else null,
                 split = split,
+                searchOpen = searchOpen,
+                onToggleSearch = {
+                    if (searchOpen) {
+                        query = ""
+                        searchOpen = false
+                    } else {
+                        searchOpen = true
+                    }
+                },
+                onToggleSplit = {
+                    split = !split
+                    activeIndex = 0
+                },
+                onSort = { showSortSheet = true },
+                onMore = { showBrowserMenu = true },
                 modifier = Modifier.cronosReveal(delayMillis = 0),
             )
             AnimatedVisibility(
@@ -1883,7 +1903,7 @@ fun FileManagerScreen(
                         cut = clip.cut,
                         destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
                         canPaste = activePane.category == null,
-                        onPaste = ::pasteClipboard,
+                        onPaste = { pasteClipboard() },
                         onRemovePath = ::removeFromClipboard,
                         onCancel = {
                             sel.clipboard = null
@@ -2090,47 +2110,58 @@ fun FileManagerScreen(
                 }
             }
 
-            AnimatedVisibility(
-                visible = showCommandDock,
-                enter = cronosDockEnter(),
-                exit = cronosDockExit(),
-            ) {
-                Column {
-                    Spacer(Modifier.height(6.dp))
-                    BrowserCommandDock(
-                        split = split,
-                        searchOpen = searchOpen,
-                        canCreate = activePane.category == null,
-                        onToggleSearch = {
-                            if (searchOpen) {
-                                query = ""
-                                searchOpen = false
-                            } else {
-                                searchOpen = true
-                            }
-                        },
-                        onToggleSplit = {
-                            split = !split
-                            activeIndex = 0
-                        },
-                        onCreate = { showQuickCreateSheet = true },
-                        onSort = { showSortSheet = true },
-                        onMore = { showBrowserMenu = true },
-                    )
-                }
-            }
+
         }
         Spacer(Modifier.height(4.dp))
     }
 
+    val isPhonePortrait = configuration.screenWidthDp < 600 && !landscape
     val rootPadMod = if (configuration.screenWidthDp >= 600) {
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 6.dp, end = 12.dp)
     } else {
-        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp)
+        Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 12.dp)
     }
-    Column(rootPadMod) {
-        header()
-        panes()
+    Box(Modifier.fillMaxSize()) {
+        Column(rootPadMod) {
+            header()
+            panes()
+            val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null || (!AppPrefs.pathBarAtTop && granted && !searchOpen)
+            if (isPhonePortrait && hasBottomBar) {
+                Spacer(Modifier.navigationBarsPadding().height(84.dp))
+            }
+        }
+        val showFab = isPhonePortrait &&
+            granted &&
+            activePane.category == null &&
+            !sel.selecting &&
+            sel.clipboard == null &&
+            activeTransfer == null &&
+            !searchOpen
+        AnimatedVisibility(
+            visible = showFab,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 92.dp),
+            enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.82f),
+            exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(CronosCyan)
+                    .bounceClick(pressedScale = 0.90f) { showQuickCreateSheet = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "New folder or file",
+                    tint = Color(0xFF061018),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
     }
 
     editingTextItem?.let { target ->
@@ -2611,13 +2642,20 @@ private fun PaneView(
 
     Column(
         modifier = modifier
-            .glassSurface(if (compact) 18.dp else 20.dp)
             .then(
-                if (highlighted && compact) Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                else Modifier,
-            )
-            .bounceClick(enabled = compact, pressedScale = 0.985f) { onActivate() }
-            .padding(if (compact) 6.dp else 9.dp),
+                if (compact) {
+                    Modifier
+                        .glassSurface(18.dp)
+                        .then(
+                            if (highlighted) Modifier.border(1.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                            else Modifier,
+                        )
+                        .bounceClick(pressedScale = 0.985f) { onActivate() }
+                        .padding(6.dp)
+                } else {
+                    Modifier
+                },
+            ),
     ) {
         if (compact) {
             Row(
@@ -2736,7 +2774,7 @@ private fun PaneView(
                                 alpha = 0.25f + 0.75f * p
                                 translationX = (1f - p) * 26f * navDir
                             },
-                        contentPadding = PaddingValues(vertical = 4.dp),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = if (compact) 12.dp else 112.dp),
                     ) {
                         if (hasUp && category == null) {
                             item(key = "..up..") {
@@ -3530,59 +3568,97 @@ private fun TopBar(
     title: String,
     itemCount: Int?,
     split: Boolean,
+    searchOpen: Boolean,
+    onToggleSearch: () -> Unit,
+    onToggleSplit: () -> Unit,
+    onSort: () -> Unit,
+    onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AnimatedContent(
-            targetState = title,
-            transitionSpec = {
-                (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                    (fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 3 })
-            },
-            modifier = Modifier.weight(1f),
-            label = "topBarTitle",
-        ) { targetTitle ->
-            Text(
-                text = targetTitle,
-                style = MaterialTheme.typography.headlineSmall,
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        val badgeText = when {
-            split -> "Dual pane"
-            itemCount != null -> pluralItems(itemCount)
-            else -> null
-        }
-        AnimatedContent(
-            targetState = badgeText,
-            transitionSpec = {
-                (fadeIn(tween(170)) + scaleIn(tween(200), initialScale = 0.88f)) togetherWith
-                    (fadeOut(tween(110)) + scaleOut(tween(130), targetScale = 0.88f))
-            },
-            label = "topBarBadge",
-        ) { label ->
-            if (label != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (split) CronosBlue.copy(alpha = 0.22f) else CronosCyan.copy(alpha = 0.14f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CronosCyan,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+        Column(modifier = Modifier.weight(1f)) {
+            AnimatedContent(
+                targetState = title,
+                transitionSpec = {
+                    (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                        (fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 3 })
+                },
+                label = "topBarTitle",
+            ) { targetTitle ->
+                Text(
+                    text = targetTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val subText = when {
+                split -> "Dual pane"
+                itemCount != null -> pluralItems(itemCount)
+                else -> null
+            }
+            if (subText != null) {
+                Text(
+                    text = subText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (split) CronosCyan else TextSecondary,
+                    maxLines = 1,
+                )
             }
         }
+        TopBarIconAction(
+            icon = Icons.Rounded.Search,
+            description = "Search",
+            active = searchOpen,
+            onClick = onToggleSearch,
+        )
+        TopBarIconAction(
+            icon = if (split) Icons.Rounded.ViewAgenda else Icons.Rounded.ViewColumn,
+            description = if (split) "Single pane" else "Dual pane",
+            active = split,
+            onClick = onToggleSplit,
+        )
+        TopBarIconAction(
+            icon = Icons.AutoMirrored.Rounded.Sort,
+            description = "Sort",
+            active = false,
+            onClick = onSort,
+        )
+        TopBarIconAction(
+            icon = Icons.Rounded.MoreVert,
+            description = "More options",
+            active = false,
+            onClick = onMore,
+        )
+    }
+}
+
+@Composable
+private fun TopBarIconAction(
+    icon: ImageVector,
+    description: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .background(if (active) CronosCyan.copy(alpha = 0.16f) else Color.Transparent)
+            .bounceClick(pressedScale = 0.88f, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = if (active) CronosCyan else TextPrimary,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
