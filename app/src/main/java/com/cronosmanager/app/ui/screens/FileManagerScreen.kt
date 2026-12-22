@@ -1645,66 +1645,37 @@ fun FileManagerScreen(
         sortMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
     }
     val configuration = LocalConfiguration.current
-    val landscape = configuration.screenWidthDp > configuration.screenHeightDp
-
+    val isWideLayout = configuration.screenWidthDp >= 600 || configuration.screenWidthDp > configuration.screenHeightDp
+    val hasBottomNavDock = configuration.screenWidthDp < 600
 
     val header: @Composable ColumnScope.() -> Unit = {
-        if (landscape) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = activePane.category?.label ?: "Files",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-                if (unifiedLocationChips.size > 1) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        FilesChipStrip(unifiedLocationChips)
-                    }
+        TopBar(
+            title = activePane.category?.label ?: "Files",
+            itemCount = if (granted) activeData.entries.size else null,
+            split = split,
+            searchOpen = searchOpen,
+            onToggleSearch = {
+                if (searchOpen) {
+                    query = ""
+                    searchOpen = false
                 } else {
-                    Spacer(Modifier.weight(1f))
+                    searchOpen = true
                 }
-                val badge = if (split) "Dual pane" else if (granted) pluralItems(activeData.entries.size) else null
-                if (badge != null) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CronosCyan,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(CronosBlue.copy(alpha = 0.16f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
-            }
-        } else {
-            TopBar(
-                title = activePane.category?.label ?: "Files",
-                itemCount = if (granted) activeData.entries.size else null,
-                split = split,
-                searchOpen = searchOpen,
-                onToggleSearch = {
-                    if (searchOpen) {
-                        query = ""
-                        searchOpen = false
-                    } else {
-                        searchOpen = true
-                    }
-                },
-                onToggleSplit = {
-                    split = !split
-                    activeIndex = 0
-                },
-                onSort = { showSortSheet = true },
-                onMore = { showBrowserMenu = true },
-                modifier = Modifier.cronosReveal(delayMillis = 0),
-            )
+            },
+            onToggleSplit = {
+                split = !split
+                activeIndex = 0
+            },
+            onSort = { showSortSheet = true },
+            onMore = { showBrowserMenu = true },
+            inlineCenter = if (isWideLayout && unifiedLocationChips.size > 1) {
+                { FilesChipStrip(unifiedLocationChips) }
+            } else {
+                null
+            },
+            modifier = Modifier.cronosReveal(delayMillis = 0),
+        )
+        if (!isWideLayout) {
             AnimatedVisibility(
                 visible = unifiedLocationChips.size > 1,
                 enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
@@ -1715,8 +1686,8 @@ fun FileManagerScreen(
                     FilesChipStrip(unifiedLocationChips)
                 }
             }
-            Spacer(Modifier.height(6.dp))
         }
+        Spacer(Modifier.height(6.dp))
         val showTopBreadcrumb = granted && !searchOpen && activeTransfer == null
         AnimatedVisibility(
             visible = showTopBreadcrumb,
@@ -2044,37 +2015,11 @@ fun FileManagerScreen(
             }
         }
 
-        val showCommandDock = granted && activeTransfer == null && sel.clipboard == null && !sel.selecting
-
-        if (landscape && showCommandDock) {
-            Spacer(Modifier.height(5.dp))
-            BrowserCommandDock(
-                split = split,
-                searchOpen = searchOpen,
-                canCreate = activePane.category == null,
-                onToggleSearch = {
-                    if (searchOpen) {
-                        query = ""
-                        searchOpen = false
-                    } else {
-                        searchOpen = true
-                    }
-                },
-                onToggleSplit = {
-                    split = !split
-                    activeIndex = 0
-                },
-                onCreate = { showQuickCreateSheet = true },
-                onSort = { showSortSheet = true },
-                onMore = { showBrowserMenu = true },
-            )
-        }
         Spacer(Modifier.height(4.dp))
     }
 
-    val isPhonePortrait = configuration.screenWidthDp < 600 && !landscape
-    val rootPadMod = if (configuration.screenWidthDp >= 600) {
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 6.dp, end = 12.dp)
+    val rootPadMod = if (!hasBottomNavDock) {
+        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 4.dp, end = 14.dp)
     } else {
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 12.dp)
     }
@@ -2083,12 +2028,11 @@ fun FileManagerScreen(
             header()
             panes()
             val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
-            if (isPhonePortrait && hasBottomBar) {
+            if (hasBottomNavDock && hasBottomBar) {
                 Spacer(Modifier.navigationBarsPadding().height(84.dp))
             }
         }
-        val showFab = isPhonePortrait &&
-            granted &&
+        val showFab = granted &&
             activePane.category == null &&
             !sel.selecting &&
             sel.clipboard == null &&
@@ -2099,7 +2043,7 @@ fun FileManagerScreen(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = 92.dp),
+                .padding(end = 18.dp, bottom = if (hasBottomNavDock) 92.dp else 20.dp),
             enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.82f),
             exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
         ) {
@@ -2730,7 +2674,7 @@ private fun PaneView(
                                 alpha = 0.25f + 0.75f * p
                                 translationX = (1f - p) * 26f * navDir
                             },
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = if (LocalConfiguration.current.screenWidthDp < 600) 112.dp else 88.dp),
                     ) {
                         if (hasUp && category == null) {
                             item(key = "..up..") {
@@ -3496,13 +3440,15 @@ private fun TopBar(
     onToggleSplit: () -> Unit,
     onSort: () -> Unit,
     onMore: () -> Unit,
+    inlineCenter: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (inlineCenter != null) 10.dp else 0.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = if (inlineCenter != null) Modifier else Modifier.weight(1f)) {
             AnimatedContent(
                 targetState = title,
                 transitionSpec = {
@@ -3532,6 +3478,11 @@ private fun TopBar(
                     color = if (split) CronosCyan else TextSecondary,
                     maxLines = 1,
                 )
+            }
+        }
+        if (inlineCenter != null) {
+            Box(modifier = Modifier.weight(1f)) {
+                inlineCenter()
             }
         }
         TopBarIconAction(
@@ -3581,118 +3532,6 @@ private fun TopBarIconAction(
             contentDescription = description,
             tint = if (active) CronosCyan else TextPrimary,
             modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun BrowserCommandDock(
-    split: Boolean,
-    searchOpen: Boolean,
-    canCreate: Boolean,
-    onToggleSearch: () -> Unit,
-    onToggleSplit: () -> Unit,
-    onCreate: () -> Unit,
-    onSort: () -> Unit,
-    onMore: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glassSurface(20.dp)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        DockBarButton(
-            icon = Icons.Rounded.Search,
-            label = "Search",
-            active = searchOpen,
-            modifier = Modifier.weight(1f),
-            onClick = onToggleSearch,
-        )
-        DockBarButton(
-            icon = if (split) Icons.Rounded.ViewAgenda else Icons.Rounded.ViewColumn,
-            label = if (split) "Single" else "Dual",
-            active = split,
-            modifier = Modifier.weight(1f),
-            onClick = onToggleSplit,
-        )
-        if (canCreate) {
-            DockBarButton(
-                icon = Icons.Rounded.Add,
-                label = "New",
-                modifier = Modifier.weight(1f),
-                onClick = onCreate,
-            )
-        }
-        DockBarButton(
-            icon = Icons.Rounded.Sort,
-            label = "Sort",
-            modifier = Modifier.weight(1f),
-            onClick = onSort,
-        )
-        DockBarButton(
-            icon = Icons.Rounded.MoreHoriz,
-            label = "More",
-            modifier = Modifier.weight(1f),
-            onClick = onMore,
-        )
-    }
-}
-
-@Composable
-private fun DockBarButton(
-    icon: ImageVector,
-    label: String,
-    active: Boolean = false,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(14.dp)
-    val bgColor by animateColorAsState(
-        targetValue = if (active) CronosBlue.copy(alpha = 0.24f) else Color.Transparent,
-        animationSpec = tween(170),
-        label = "dockBg",
-    )
-    val tintColor by animateColorAsState(
-        targetValue = if (active) CronosCyan else TextPrimary,
-        animationSpec = tween(170),
-        label = "dockTint",
-    )
-    val iconScale by animateFloatAsState(
-        targetValue = if (active) 1.14f else 1f,
-        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.65f, stiffness = 480f) else tween(0),
-        label = "dockScale",
-    )
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(bgColor)
-            .bounceClick(pressedScale = 0.89f, onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tintColor,
-            modifier = Modifier
-                .size(19.dp)
-                .graphicsLayer {
-                    scaleX = iconScale
-                    scaleY = iconScale
-                },
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) TextPrimary else TextSecondary,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            fontSize = 10.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }

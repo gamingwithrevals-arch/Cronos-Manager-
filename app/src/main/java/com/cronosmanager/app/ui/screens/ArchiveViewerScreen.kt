@@ -1,6 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import android.view.WindowManager
+import android.graphics.drawable.ColorDrawable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -47,6 +49,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,10 +65,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Dialog
 import com.cronosmanager.app.data.EntryData
+import com.cronosmanager.app.data.ThemeMode
+import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.components.CronosBottomSheet
+import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.ScreenHeader
 import com.cronosmanager.app.ui.components.SecondaryButton
@@ -72,6 +80,7 @@ import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.ui.theme.CronosCyan
+import com.cronosmanager.app.ui.theme.GlassWhite
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.Success
@@ -441,7 +450,7 @@ fun ArchiveViewerScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.06f))
+                                        .background(GlassWhite.copy(alpha = 0.06f))
                                         .bounceClick(pressedScale = 0.98f) {
                                             currentDir = currentDir.substringBeforeLast('/', "")
                                         }
@@ -779,15 +788,35 @@ private fun FullscreenArchiveBrowserDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF0B0F1A))
-                .safeDrawingPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-        ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
+            if (window != null) {
+                window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                window.setDimAmount(0f)
+                window.setLayout(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                )
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            when {
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
+                else -> LiquidBackground(animate = false)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -885,6 +914,7 @@ private fun FullscreenArchiveBrowserDialog(
                         )
                     }
                 }
+            }
             }
         }
     }
