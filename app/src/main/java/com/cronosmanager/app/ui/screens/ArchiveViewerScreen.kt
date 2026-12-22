@@ -51,6 +51,7 @@ import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.ui.theme.CronosCyan
+import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.theme.Warning
@@ -259,27 +260,57 @@ fun ArchiveViewerScreen(
 
             if (started) {
                 Spacer(Modifier.height(12.dp))
-                ArchiveProgressCard(
-                    status = when {
-                        running -> "Extracting · ${etaText(extraction.done, extraction.total, extraction.speed)}"
-                        paused -> "Paused"
-                        finished -> "Extraction complete"
-                        failure != null -> failure
-                        else -> "Ready"
-                    },
-                    fraction = extraction.fraction,
-                    done = extraction.done,
-                    total = extraction.total,
-                    speed = extraction.speed,
-                    latest = latestExtracted ?: extraction.currentFile,
-                    count = maxOf(
-                        extracted.size,
-                        extraction.extractedCount,
-                        if (finished && entries.isNotEmpty()) entries.size
-                        else if (entries.isNotEmpty() && extraction.fraction > 0f) (entries.size * extraction.fraction).toInt().coerceAtLeast(1)
-                        else 0,
-                    ),
-                )
+                if (failure != null && !running) {
+                    val isUntracked = failure.contains("has no record of starting it", ignoreCase = true)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(24.dp, glow = Danger)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (isUntracked) "Previous Extraction Detected" else "Extraction Stopped",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Danger,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = failure,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                        )
+                        if (isUntracked) {
+                            Spacer(Modifier.height(4.dp))
+                            PrimaryButton(
+                                text = "Trust & Resume Extraction",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = { viewModel.adoptUntrackedAndResume(path) },
+                            )
+                        }
+                    }
+                } else {
+                    ArchiveProgressCard(
+                        status = when {
+                            running -> "Extracting · ${etaText(extraction.done, extraction.total, extraction.speed)}"
+                            paused -> "Paused"
+                            finished -> "Extraction complete"
+                            else -> "Ready"
+                        },
+                        fraction = extraction.fraction,
+                        done = extraction.done,
+                        total = extraction.total,
+                        speed = extraction.speed,
+                        latest = latestExtracted ?: extraction.currentFile,
+                        count = maxOf(
+                            extracted.size,
+                            extraction.extractedCount,
+                            if (finished && entries.isNotEmpty()) entries.size
+                            else if (entries.isNotEmpty() && extraction.fraction > 0f) (entries.size * extraction.fraction).toInt().coerceAtLeast(1)
+                            else 0,
+                        ),
+                    )
+                }
             }
 
             Spacer(Modifier.height(12.dp))
