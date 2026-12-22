@@ -32,7 +32,9 @@ object SafTree {
         context.contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
 
     fun rootDocumentUri(treeUri: Uri): Uri =
-        DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+        runCatching {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+        }.getOrDefault(treeUri)
 
     fun treeUriOf(docUri: Uri): Uri? {
         val segments = docUri.pathSegments
@@ -53,7 +55,10 @@ object SafTree {
             )
         }.getOrNull() ?: return false
         return cursor.use { c ->
-            c.moveToFirst() && c.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR
+            if (!c.moveToFirst()) return@use false
+            val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val idx = if (mimeIdx >= 0) mimeIdx else 0
+            runCatching { c.getString(idx) }.getOrNull() == DocumentsContract.Document.MIME_TYPE_DIR
         }
     }
 
@@ -117,18 +122,39 @@ object SafTree {
         val cursor = context.contentResolver.query(childrenUri, columns, null, null, null)
             ?: throw IllegalStateException("The storage did not answer the listing request.")
         val items = cursor.use { c ->
+            val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID).let { if (it >= 0) it else 0 }
+            val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME).let { if (it >= 0) it else 1 }
+            val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE).let { if (it >= 0) it else 2 }
+            val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
             val out = ArrayList<FileItem>(c.count.coerceAtLeast(0))
+            val seenPaths = HashSet<String>()
             while (c.moveToNext()) {
-                val id = c.getString(0) ?: continue
-                val name = c.getString(1) ?: continue
-                val directory = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR
+                val id = runCatching { c.getString(idIdx) }.getOrNull()?.takeIf { it.isNotBlank() } ?: continue
+                val name = runCatching { c.getString(nameIdx) }.getOrNull()?.takeIf { it.isNotBlank() } ?: continue
+                val mime = runCatching { c.getString(mimeIdx) }.getOrNull().orEmpty()
+                val directory = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                val docPath = runCatching {
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString()
+                }.getOrNull() ?: continue
+                if (!seenPaths.add(docPath)) continue
+                val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                    runCatching { c.getLong(sizeIdx) }.getOrDefault(0L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val modified = if (modIdx >= 0 && !c.isNull(modIdx)) {
+                    runCatching { c.getLong(modIdx) }.getOrDefault(0L).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
                 out.add(
                     FileItem(
                         name = name,
-                        path = DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString(),
+                        path = docPath,
                         directory = directory,
-                        size = if (c.isNull(3)) 0L else c.getLong(3),
-                        modified = if (c.isNull(4)) 0L else c.getLong(4),
+                        size = size,
+                        modified = modified,
                         archive = !directory && isArchive(name),
                         documentId = id,
                     ),
@@ -161,8 +187,14 @@ object SafTree {
         }.getOrNull() ?: return 0L
         val (isDir, size) = cursor.use { c ->
             if (!c.moveToFirst()) return 0L
-            val dir = c.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR
-            val bytes = if (c.isNull(1)) 0L else c.getLong(1).coerceAtLeast(0L)
+            val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE).let { if (it >= 0) it else 0 }
+            val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val dir = runCatching { c.getString(mimeIdx) }.getOrNull() == DocumentsContract.Document.MIME_TYPE_DIR
+            val bytes = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                runCatching { c.getLong(sizeIdx) }.getOrDefault(0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
             dir to bytes
         }
         if (!isDir) return size
