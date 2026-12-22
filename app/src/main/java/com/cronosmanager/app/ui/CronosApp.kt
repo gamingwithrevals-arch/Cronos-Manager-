@@ -18,6 +18,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,7 +58,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
@@ -77,14 +80,18 @@ import com.cronosmanager.app.service.ExtractionService
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.BottomNav
-import com.cronosmanager.app.ui.components.LocalHazeState
+import com.cronosmanager.app.ui.components.SheetOverlayHost
+import com.cronosmanager.app.ui.components.LocalSheetOverlayHost
+import com.cronosmanager.app.ui.components.LocalContentHazeState
 import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
 import com.cronosmanager.app.ui.components.CronosBottomSheet
+import com.cronosmanager.app.ui.components.CronosBottomSheetSurface
 import com.cronosmanager.app.ui.components.GlassModalCard
 import com.cronosmanager.app.ui.components.MainTab
 import com.cronosmanager.app.ui.components.cronosOverlayEnter
+import com.cronosmanager.app.ui.components.dialogPopIn
 import com.cronosmanager.app.ui.components.cronosOverlayExit
 import com.cronosmanager.app.ui.components.cronosPopEnter
 import com.cronosmanager.app.ui.components.cronosPopExit
@@ -109,6 +116,7 @@ import com.cronosmanager.app.ui.screens.SettingsScreen
 import com.cronosmanager.app.ui.screens.TasksScreen
 import com.cronosmanager.app.ui.screens.ThemeScreen
 import com.cronosmanager.app.ui.theme.CronosBlue
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.TextPrimary
@@ -313,16 +321,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         }
     }
 
-    val bgHazeState = remember { HazeState() }
-    CompositionLocalProvider(LocalHazeState provides bgHazeState) {
+    val contentHazeState = remember { HazeState() }
+    val sheetHost = remember { SheetOverlayHost() }
+    CompositionLocalProvider(
+        LocalContentHazeState provides contentHazeState,
+        LocalSheetOverlayHost provides sheetHost,
+    ) {
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().haze(state = bgHazeState)) {
-            when {
-                AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-                AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
-                else -> LiquidBackground(animate = animateNav)
-            }
-        }
 
         val configuration = LocalConfiguration.current
         val useNavRail = configuration.screenWidthDp >= 600
@@ -439,77 +444,48 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             }
         }
 
-        if (useNavRail) {
-            Row(Modifier.fillMaxSize()) {
-                AnimatedVisibility(visible = currentTab != null) {
-                    CronosNavRail(
-                        selected = currentTab ?: lastTab,
-                        onSelect = { navigateTab(nav, it) },
-                        hasActiveTasks = hasActiveTasks,
-                    )
-                }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
-                    navHostContent(Modifier.fillMaxSize())
-                }
+        // Haze source layer: ambient background + active screen (NavHost)
+        Box(Modifier.fillMaxSize().haze(state = contentHazeState)) {
+            when {
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
+                else -> LiquidBackground(animate = animateNav)
             }
-        } else {
-            val hazeState = remember { HazeState() }
-            Box(Modifier.fillMaxSize()) {
-                navHostContent(Modifier.fillMaxSize().haze(state = hazeState))
-                AnimatedVisibility(
-                    visible = currentTab != null,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
-                    exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
-                ) {
-                    BottomNav(
-                        selected = currentTab ?: lastTab,
-                        onSelect = { navigateTab(nav, it) },
-                        hasActiveTasks = hasActiveTasks,
-                        hazeState = hazeState,
-                    )
+
+            if (useNavRail) {
+                Row(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(visible = currentTab != null) {
+                        CronosNavRail(
+                            selected = currentTab ?: lastTab,
+                            onSelect = { navigateTab(nav, it) },
+                            hasActiveTasks = hasActiveTasks,
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        navHostContent(Modifier.fillMaxSize())
+                    }
                 }
+            } else {
+                navHostContent(Modifier.fillMaxSize())
             }
         }
-            val activeSheetArchive = archiveSheetPath
-            if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
-                CronosBottomSheet(
-                    onDismissRequest = { archiveSheetPath = null },
-                    glow = CronosCyan,
-                ) {
-                    ArchiveViewerScreen(
-                        viewModel = viewModel,
-                        path = activeSheetArchive,
-                        onBack = { archiveSheetPath = null },
-                        onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
-                        onDone = {
-                            val outDir = viewModel.extraction.value.output.takeIf { it.isNotBlank() }
-                            if (outDir != null) {
-                                BrowseRequests.pending = BrowseRequest(folder = outDir)
-                            }
-                            archiveSheetPath = null
-                            openFilesTab(nav)
-                        },
-                        asPopup = true,
-                    )
-                }
+
+        // Floating smoked-blur dock (sibling above Haze source; hides cleanly while a sheet is open)
+        if (!useNavRail) {
+            AnimatedVisibility(
+                visible = currentTab != null && sheetHost.entries.isEmpty(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
+                exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
+            ) {
+                BottomNav(
+                    selected = currentTab ?: lastTab,
+                    onSelect = { navigateTab(nav, it) },
+                    hasActiveTasks = hasActiveTasks,
+                    hazeState = contentHazeState,
+                )
             }
-            if (batchSheetOpen) {
-                CronosBottomSheet(
-                    onDismissRequest = { batchSheetOpen = false },
-                    glow = CronosCyan,
-                ) {
-                    BatchExtractScreen(
-                        viewModel = viewModel,
-                        onBack = { batchSheetOpen = false },
-                        onDone = {
-                            batchSheetOpen = false
-                            openFilesTab(nav)
-                        },
-                        asPopup = true,
-                    )
-                }
-            }
+        }
 
         val snackbarBottom = if (currentTab != null) 104.dp else 16.dp
         SnackbarHost(
@@ -519,6 +495,17 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 .safeDrawingPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom),
         )
+
+        // All CronosBottomSheet popups rendered in-window with real GPU smoked-black Haze blur
+        sheetHost.entries.forEach { entry ->
+            key(entry.key) {
+                CronosBottomSheetSurface(
+                    entry = entry,
+                    hazeState = contentHazeState,
+                )
+            }
+        }
+
         AnimatedVisibility(
             visible = viewModel.isChecking,
             enter = cronosOverlayEnter(),
@@ -526,43 +513,104 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         ) {
             CheckingOverlay()
         }
-    }
-    }
 
-    if (xapkState.active || xapkState.done || xapkState.error != null) {
-        Dialog(onDismissRequest = { if (!xapkState.active) XapkInstaller.dismiss() }) {
-            GlassModalCard(glow = if (xapkState.error != null) Danger else CronosCyan) {
-                Text(
-                    text = xapkState.title.ifBlank { "Installing app bundle" },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = xapkState.error ?: xapkState.stage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (xapkState.error != null) Danger else TextSecondary,
-                )
-                if (xapkState.active) {
-                    Spacer(Modifier.height(12.dp))
-                    LinearProgressIndicator(
-                        progress = { xapkState.progress.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.08f),
+        if (xapkState.active || xapkState.done || xapkState.error != null) {
+            BackHandler(enabled = true) {
+                if (!xapkState.active) XapkInstaller.dismiss()
+            }
+            val xapkScrimInteraction = remember { MutableInteractionSource() }
+            val xapkCardInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (IsLightTheme) 0.28f else 0.48f))
+                    .clickable(interactionSource = xapkScrimInteraction, indication = null) {
+                        if (!xapkState.active) XapkInstaller.dismiss()
+                    }
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassModalCard(
+                    modifier = Modifier
+                        .widthIn(max = 380.dp)
+                        .fillMaxWidth()
+                        .dialogPopIn()
+                        .clickable(interactionSource = xapkCardInteraction, indication = null, onClick = {}),
+                    glow = if (xapkState.error != null) Danger else CronosCyan,
+                    useHaze = true,
+                ) {
+                    Text(
+                        text = xapkState.title.ifBlank { "Installing app bundle" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                } else {
-                    Spacer(Modifier.height(16.dp))
-                    PrimaryButton(
-                        text = if (xapkState.done) "Done" else "Close",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { XapkInstaller.dismiss() },
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = xapkState.error ?: xapkState.stage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (xapkState.error != null) Danger else TextSecondary,
                     )
+                    if (xapkState.active) {
+                        Spacer(Modifier.height(12.dp))
+                        LinearProgressIndicator(
+                            progress = { xapkState.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = CronosCyan,
+                            trackColor = Color.White.copy(alpha = 0.08f),
+                        )
+                    } else {
+                        Spacer(Modifier.height(16.dp))
+                        PrimaryButton(
+                            text = if (xapkState.done) "Done" else "Close",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { XapkInstaller.dismiss() },
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    val activeSheetArchive = archiveSheetPath
+    if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
+        CronosBottomSheet(
+            onDismissRequest = { archiveSheetPath = null },
+            glow = CronosCyan,
+        ) {
+            ArchiveViewerScreen(
+                viewModel = viewModel,
+                path = activeSheetArchive,
+                onBack = { archiveSheetPath = null },
+                onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
+                onDone = {
+                    val outDir = viewModel.extraction.value.output.takeIf { it.isNotBlank() }
+                    if (outDir != null) {
+                        BrowseRequests.pending = BrowseRequest(folder = outDir)
+                    }
+                    archiveSheetPath = null
+                    openFilesTab(nav)
+                },
+                asPopup = true,
+            )
+        }
+    }
+    if (batchSheetOpen) {
+        CronosBottomSheet(
+            onDismissRequest = { batchSheetOpen = false },
+            glow = CronosCyan,
+        ) {
+            BatchExtractScreen(
+                viewModel = viewModel,
+                onBack = { batchSheetOpen = false },
+                onDone = {
+                    batchSheetOpen = false
+                    openFilesTab(nav)
+                },
+                asPopup = true,
+            )
         }
     }
 
@@ -650,6 +698,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             info = updateInfo,
             onDismiss = { availableUpdate = null },
         )
+    }
     }
 }
 
