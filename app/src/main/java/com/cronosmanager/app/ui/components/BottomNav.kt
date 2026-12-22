@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -189,7 +191,7 @@ fun BottomNav(
                             selected = tab == selected,
                             showBadge = tab == MainTab.Tasks && hasActiveTasks,
                             onClick = { onSelect(tab) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).height(48.dp),
                         )
                     }
                 }
@@ -225,14 +227,14 @@ private fun BottomNavItem(
 
     Column(
         modifier = modifier
-            .height(48.dp)
             .clip(RoundedCornerShape(24.dp))
             .bounceClick(pressedScale = 0.92f) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(vertical = 6.dp),
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Box {
             Icon(
@@ -289,65 +291,136 @@ private fun ActiveTaskDot(modifier: Modifier = Modifier) {
     )
 }
 
-/** Vertical navigation rail for landscape phones, foldables, and tablets (screenWidthDp >= 600). */
+/** Floating smoked-blur vertical dock for landscape phones, foldables, and tablets (screenWidthDp >= 600). */
 @Composable
 fun CronosNavRail(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
     hasActiveTasks: Boolean = false,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(28.dp)
-    val bgColor = when {
+    val shape = RoundedCornerShape(30.dp)
+    val blurBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color.White
-        AppPrefs.amoled -> Color(0xFF0E1016)
-        else -> Color(0xFF121723)
+        IsLightTheme -> Color(0xFFF2F5FA)
+        else -> Color.Black
     }
-    val borderColor = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurfaceRim
-        IsLightTheme -> Color(0xFF0F172A).copy(alpha = 0.09f)
-        else -> Color.White.copy(alpha = 0.11f)
+    val blurTintColor = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.92f)
+        IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.72f)
+        else -> Color.Black.copy(alpha = 0.44f)
+    }
+    val fallbackBg = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.95f)
+        IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.92f)
+        else -> Color(0xFF0A0A0D).copy(alpha = 0.84f)
+    }
+    val borderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
+    } else if (IsLightTheme) {
+        Brush.verticalGradient(
+            listOf(
+                Color(0xFF0F172A).copy(alpha = 0.18f),
+                Color(0xFF0F172A).copy(alpha = 0.08f),
+                Color(0xFF0F172A).copy(alpha = 0.20f),
+            ),
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                Color.White.copy(alpha = 0.36f),
+                Color.White.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.24f),
+            ),
+        )
     }
     val tabs = MainTab.entries
+    val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
+    val animatedIndex by animateFloatAsState(
+        targetValue = selectedIndex.toFloat(),
+        animationSpec = if (MotionPrefs.enabled) {
+            spring(dampingRatio = 0.74f, stiffness = 420f)
+        } else {
+            tween(0)
+        },
+        label = "railIndicator",
+    )
 
-    Column(
+    val railSurfaceMod = if (hazeState != null) {
+        Modifier
+            .width(74.dp)
+            .heightIn(max = 336.dp)
+            .fillMaxHeight()
+            .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
+            .clip(shape)
+            .hazeChild(
+                state = hazeState,
+                style = HazeStyle(
+                    backgroundColor = blurBg,
+                    tints = listOf(HazeTint(blurTintColor)),
+                    blurRadius = 20.dp,
+                ),
+            )
+            .border(1.dp, borderBrush, shape)
+    } else {
+        Modifier
+            .width(74.dp)
+            .heightIn(max = 336.dp)
+            .fillMaxHeight()
+            .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
+            .clip(shape)
+            .background(fallbackBg)
+            .border(1.dp, borderBrush, shape)
+    }
+
+    Box(
         modifier = modifier
             .fillMaxHeight()
+            .displayCutoutPadding()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
-            .width(76.dp)
-            .clip(shape)
-            .background(bgColor)
-            .border(0.8.dp, borderColor, shape)
-            .padding(vertical = 8.dp, horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceEvenly,
+            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        tabs.forEach { tab ->
-            val active = tab == selected
-            val pillShape = RoundedCornerShape(18.dp)
-            Box(
+        Box(modifier = railSurfaceMod) {
+            BoxWithConstraints(
                 modifier = Modifier
+                    .fillMaxHeight()
                     .fillMaxWidth()
-                    .clip(pillShape)
-                    .background(if (active) CronosBlue.copy(alpha = 0.22f) else Color.Transparent)
-                    .border(
-                        width = if (active) 0.8.dp else 0.dp,
-                        color = if (active) CronosCyan.copy(alpha = 0.32f) else Color.Transparent,
-                        shape = pillShape,
-                    )
-                    .padding(vertical = 2.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(horizontal = 5.dp, vertical = 6.dp),
             ) {
-                BottomNavItem(
-                    tab = tab,
-                    selected = active,
-                    showBadge = tab == MainTab.Tasks && hasActiveTasks,
-                    onClick = { onSelect(tab) },
-                    modifier = Modifier.fillMaxWidth(),
+                val slotHeight = maxHeight / tabs.size
+                val slotPx = with(LocalDensity.current) { slotHeight.toPx() }
+                val pillShape = RoundedCornerShape(22.dp)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(slotHeight)
+                        .graphicsLayer {
+                            translationY = animatedIndex * slotPx
+                        }
+                        .padding(vertical = 2.dp)
+                        .clip(pillShape)
+                        .background(CronosBlue.copy(alpha = 0.24f))
+                        .border(0.8.dp, CronosCyan.copy(alpha = 0.34f), pillShape),
                 )
+
+                Column(
+                    modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    tabs.forEach { tab ->
+                        BottomNavItem(
+                            tab = tab,
+                            selected = tab == selected,
+                            showBadge = tab == MainTab.Tasks && hasActiveTasks,
+                            onClick = { onSelect(tab) },
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
+                }
             }
         }
     }

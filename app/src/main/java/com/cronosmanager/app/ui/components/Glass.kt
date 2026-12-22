@@ -8,12 +8,17 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +51,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +60,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,21 +71,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.cronosmanager.app.data.AppPrefs
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.HazeStyle
@@ -367,17 +386,23 @@ fun CronosBottomSheetSurface(
     entry: SheetOverlayEntry,
     hazeState: HazeState?,
 ) {
-    BackHandler(enabled = true) {
-        entry.dismissState.value.invoke()
-    }
-
     val sheetShape = RoundedCornerShape(28.dp)
     val cfg = LocalConfiguration.current
     val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
     val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.82f).dp
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val dismissThresholdPx = with(density) { 104.dp.toPx() }
+    val dismissVelocityPx = with(density) { 820.dp.toPx() }
+
     val scrimInteraction = remember { MutableInteractionSource() }
     val sheetInteraction = remember { MutableInteractionSource() }
     val scrimProgress = remember { Animatable(if (MotionPrefs.enabled) 0f else 1f) }
+    var dragPx by remember { mutableFloatStateOf(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    var dismissing by remember { mutableStateOf(false) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
     LaunchedEffect(Unit) {
         if (MotionPrefs.enabled) {
             scrimProgress.animateTo(1f, tween(180))
@@ -386,13 +411,115 @@ fun CronosBottomSheetSurface(
         }
     }
 
+    fun applyDragDelta(delta: Float): Float {
+        if (dismissing) return 0f
+        settleJob?.cancel()
+        settleJob = null
+        val prev = dragPx
+        val next = (prev + delta).coerceAtLeast(0f)
+        dragPx = next
+        return next - prev
+    }
+
+    fun animateToDismiss() {
+        if (dismissing) return
+        dismissing = true
+        settleJob?.cancel()
+        val start = dragPx
+        val target = (sheetHeightPx.takeIf { it > 0f } ?: 680f) + 72f
+        settleJob = scope.launch {
+            if (MotionPrefs.enabled) {
+                animate(
+                    initialValue = start,
+                    targetValue = target,
+                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                ) { value, _ -> dragPx = value }
+            } else {
+                dragPx = target
+            }
+            entry.dismissState.value.invoke()
+            // If the caller declined dismissal (e.g. an active busy operation), spring back cleanly
+            delay(60)
+            dismissing = false
+            animate(
+                initialValue = dragPx,
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+            ) { value, _ -> dragPx = value }
+        }
+    }
+
+    fun settleDrag(velocityY: Float) {
+        if (dismissing || dragPx <= 0f) return
+        val threshold = if (sheetHeightPx > 0f) {
+            minOf(dismissThresholdPx, sheetHeightPx * 0.28f)
+        } else {
+            dismissThresholdPx
+        }
+        if (velocityY > dismissVelocityPx || dragPx > threshold) {
+            animateToDismiss()
+        } else {
+            settleJob?.cancel()
+            val start = dragPx
+            settleJob = scope.launch {
+                if (MotionPrefs.enabled) {
+                    animate(
+                        initialValue = start,
+                        targetValue = 0f,
+                        initialVelocity = velocityY,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+                    ) { value, _ -> dragPx = value }
+                } else {
+                    dragPx = 0f
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = true) {
+        animateToDismiss()
+    }
+
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (dragPx > 0f && available.y < 0f) {
+                    val consumedY = applyDragDelta(available.y)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                    val consumedY = applyDragDelta(available.y)
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dragPx > 0f) {
+                    settleDrag(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val dragState = rememberDraggableState { delta ->
+        applyDragDelta(delta)
+    }
+
+    val dragFraction = if (sheetHeightPx > 0f) (dragPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
     val targetScrim = if (IsLightTheme) 0.28f else 0.48f
     val sheetBorderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
     } else {
         cronosSpecularBorder(IsLightTheme)
     }
-    val handleColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.28f)
+    val handleColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.30f)
     val surfaceMod = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
             .shadow(elevation = 16.dp, shape = sheetShape, clip = false)
@@ -419,11 +546,11 @@ fun CronosBottomSheetSurface(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = targetScrim * scrimProgress.value))
+            .background(Color.Black.copy(alpha = targetScrim * scrimProgress.value * (1f - dragFraction)))
             .clickable(
                 interactionSource = scrimInteraction,
                 indication = null,
-                onClick = { entry.dismissState.value.invoke() },
+                onClick = { animateToDismiss() },
             ),
         contentAlignment = Alignment.BottomCenter,
     ) {
@@ -441,7 +568,15 @@ fun CronosBottomSheetSurface(
                     .widthIn(max = 540.dp)
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
+                    .onSizeChanged { sheetHeightPx = it.height.toFloat() }
                     .sheetSlideIn()
+                    .graphicsLayer { translationY = dragPx }
+                    .nestedScroll(nestedScrollConnection)
+                    .draggable(
+                        state = dragState,
+                        orientation = Orientation.Vertical,
+                        onDragStopped = { velocity -> settleDrag(velocity) },
+                    )
                     .then(surfaceMod)
                     .clickable(
                         interactionSource = sheetInteraction,
@@ -455,13 +590,18 @@ fun CronosBottomSheetSurface(
             ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 12.dp)
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(handleColor),
-                )
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(handleColor),
+                    )
+                }
                 entry.slotState.value.draw(this)
             }
         }
