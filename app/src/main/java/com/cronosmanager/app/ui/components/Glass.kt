@@ -66,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -142,8 +143,15 @@ class SheetOverlayHost {
     }
 }
 
+class FloatingFabSlot(val draw: @Composable BoxScope.(HazeState?) -> Unit)
+
+class FloatingFabHost {
+    var slot by mutableStateOf<FloatingFabSlot?>(null)
+}
+
 val LocalContentHazeState = compositionLocalOf<HazeState?> { null }
 val LocalSheetOverlayHost = compositionLocalOf<SheetOverlayHost?> { null }
+val LocalFloatingFabHost = compositionLocalOf<FloatingFabHost?> { null }
 
 fun cronosSpecularBorder(isLight: Boolean): Brush = if (isLight) {
     Brush.verticalGradient(
@@ -218,7 +226,6 @@ fun GlassCard(
 
     Column(
         modifier = modifier
-            .dialogPopIn()
             .then(surfaceModifier)
             .padding(contentPadding),
         content = content,
@@ -514,7 +521,6 @@ fun CronosBottomSheetSurface(
         applyDragDelta(delta)
     }
 
-    val dragFraction = if (sheetHeightPx > 0f) (dragPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
     val targetScrim = if (IsLightTheme) 0.28f else 0.48f
     val sheetBorderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
@@ -548,7 +554,13 @@ fun CronosBottomSheetSurface(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = targetScrim * scrimProgress.value * (1f - dragFraction)))
+            .drawBehind {
+                val dragFrac = if (sheetHeightPx > 0f) (dragPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
+                val scrimAlpha = (targetScrim * scrimProgress.value * (1f - dragFrac)).coerceIn(0f, 1f)
+                if (scrimAlpha > 0.002f) {
+                    drawRect(Color.Black.copy(alpha = scrimAlpha))
+                }
+            }
             .clickable(
                 interactionSource = scrimInteraction,
                 indication = null,

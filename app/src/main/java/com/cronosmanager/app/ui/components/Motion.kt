@@ -53,25 +53,21 @@ fun Modifier.bounceClick(
     val pressed by interactionSource.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
     val active = pressed && enabled && MotionPrefs.enabled
-    val scale by animateFloatAsState(
-        targetValue = if (active) pressedScale else 1f,
+    val pressProgress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
         animationSpec = spring(
             dampingRatio = 0.68f,
             stiffness = 520f,
         ),
-        label = "bounceScale",
-    )
-    val pressAlpha by animateFloatAsState(
-        targetValue = if (active) 0.88f else 1f,
-        animationSpec = tween(durationMillis = 90),
-        label = "bounceAlpha",
+        label = "bouncePress",
     )
 
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            alpha = pressAlpha
+            val s = 1f - (1f - pressedScale) * pressProgress
+            scaleX = s
+            scaleY = s
+            alpha = 1f - 0.12f * pressProgress
         }
         .clickable(
             interactionSource = interactionSource,
@@ -98,25 +94,21 @@ fun Modifier.bounceCombinedClick(
     val pressed by interactionSource.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
     val active = pressed && enabled && MotionPrefs.enabled
-    val scale by animateFloatAsState(
-        targetValue = if (active) pressedScale else 1f,
+    val pressProgress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
         animationSpec = spring(
             dampingRatio = 0.72f,
             stiffness = 540f,
         ),
-        label = "rowBounceScale",
-    )
-    val pressAlpha by animateFloatAsState(
-        targetValue = if (active) 0.86f else 1f,
-        animationSpec = tween(durationMillis = 85),
-        label = "rowBounceAlpha",
+        label = "rowBouncePress",
     )
 
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            alpha = pressAlpha
+            val s = 1f - (1f - pressedScale) * pressProgress
+            scaleX = s
+            scaleY = s
+            alpha = 1f - 0.14f * pressProgress
         }
         .combinedClickable(
             interactionSource = interactionSource,

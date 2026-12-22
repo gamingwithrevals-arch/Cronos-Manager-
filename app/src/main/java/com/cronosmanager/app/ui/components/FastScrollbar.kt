@@ -1,6 +1,5 @@
 package com.cronosmanager.app.ui.components
 
-import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -26,17 +25,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -53,9 +54,10 @@ fun FastScrollbar(
     val density = LocalDensity.current
     var dragging by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val dragFractionState = remember { mutableFloatStateOf(0f) }
+    var scrollJob by remember { mutableStateOf<Job?>(null) }
 
-    val isScrolling = listState.isScrollInProgress
+    val isScrolling by remember(listState) { derivedStateOf { listState.isScrollInProgress } }
     LaunchedEffect(isScrolling, dragging) {
         if (isScrolling || dragging) {
             visible = true
@@ -65,13 +67,13 @@ fun FastScrollbar(
         }
     }
 
-    val alpha by animateFloatAsState(
+    val alphaState = animateFloatAsState(
         targetValue = if (visible || dragging) 1f else 0f,
         animationSpec = tween(durationMillis = 220),
         label = "scrollbarAlpha",
     )
 
-    val scrollFraction by remember(totalItems) {
+    val scrollFractionState = remember(listState, totalItems) {
         derivedStateOf {
             val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
             val maxFirst = (totalItems - visibleCount).coerceAtLeast(1)
@@ -79,50 +81,57 @@ fun FastScrollbar(
         }
     }
 
-    if (alpha <= 0.01f) return
+    if (!visible && !dragging && alphaState.value <= 0.01f) return
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
             .width(26.dp)
-            .alpha(alpha)
+            .graphicsLayer { alpha = alphaState.value }
             .padding(vertical = 6.dp),
         contentAlignment = Alignment.TopEnd,
     ) {
         val thumbHeight = 46.dp
         val trackHeightPx = with(density) { (maxHeight - thumbHeight).toPx().coerceAtLeast(1f) }
-        val activeFraction = if (dragging) dragFraction else scrollFraction
-        val thumbOffsetPx = (activeFraction * trackHeightPx).roundToInt()
+        val thumbBrush = remember(dragging, CronosCyan, CronosBlue) {
+            Brush.verticalGradient(
+                listOf(
+                    CronosCyan.copy(alpha = if (dragging) 0.95f else 0.78f),
+                    CronosBlue.copy(alpha = if (dragging) 0.95f else 0.78f),
+                ),
+            )
+        }
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(0, thumbOffsetPx) }
+                .offset {
+                    val activeFraction = if (dragging) dragFractionState.floatValue else scrollFractionState.value
+                    IntOffset(0, (activeFraction * trackHeightPx).roundToInt())
+                }
                 .width(if (dragging) 10.dp else 7.dp)
                 .height(thumbHeight)
                 .clip(RoundedCornerShape(50))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            CronosCyan.copy(alpha = if (dragging) 0.95f else 0.78f),
-                            CronosBlue.copy(alpha = if (dragging) 0.95f else 0.78f),
-                        ),
-                    ),
+                .background(thumbBrush)
+                .border(
+                    1.dp,
+                    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.26f) else Color.White.copy(alpha = 0.45f),
+                    RoundedCornerShape(50),
                 )
-                .border(1.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.26f) else Color.White.copy(alpha = 0.45f), RoundedCornerShape(50))
                 .pointerInput(totalItems, trackHeightPx) {
                     detectVerticalDragGestures(
                         onDragStart = {
                             dragging = true
-                            dragFraction = scrollFraction
+                            dragFractionState.floatValue = scrollFractionState.value
                         },
                         onDragEnd = { dragging = false },
                         onDragCancel = { dragging = false },
                         onVerticalDrag = { change, dragAmount ->
                             change.consume()
-                            val next = (dragFraction + dragAmount / trackHeightPx).coerceIn(0f, 1f)
-                            dragFraction = next
+                            val next = (dragFractionState.floatValue + dragAmount / trackHeightPx).coerceIn(0f, 1f)
+                            dragFractionState.floatValue = next
                             val targetIndex = (next * (totalItems - 1)).roundToInt().coerceIn(0, totalItems - 1)
-                            scope.launch { listState.scrollToItem(targetIndex) }
+                            scrollJob?.cancel()
+                            scrollJob = scope.launch { listState.scrollToItem(targetIndex) }
                         },
                     )
                 },
