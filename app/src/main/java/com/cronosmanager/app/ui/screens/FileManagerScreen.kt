@@ -3624,7 +3624,7 @@ private fun TopBar(
             onClick = onToggleSplit,
         )
         TopBarIconAction(
-            icon = Icons.AutoMirrored.Rounded.Sort,
+            icon = Icons.Rounded.Sort,
             description = "Sort",
             active = false,
             onClick = onSort,
