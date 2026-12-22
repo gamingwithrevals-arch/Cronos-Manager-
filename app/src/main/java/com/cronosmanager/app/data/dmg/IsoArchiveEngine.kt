@@ -147,62 +147,73 @@ object IsoArchiveEngine {
             val entries = ArrayList<IsoEntry>()
             val visitedDirs = HashSet<Long>()
 
+            val chunkBuf = ByteArray(64 * 1024) // 32 ISO sectors (records never cross sector boundaries)
+
             fun walkDir(dirLba: Long, dirLen: Long, prefix: String, depth: Int) {
                 if (depth > 64 || !visitedDirs.add(dirLba)) return
                 val startPos = dirLba * SECTOR_SIZE
-                if (startPos >= fileLen) return
-                val readLen = minOf(dirLen, fileLen - startPos, 32L * 1024L * 1024L).toInt()
-                if (readLen <= 0) return
-                val buf = ByteArray(readLen)
-                raf.seek(startPos)
-                raf.readFully(buf)
+                if (startPos < 0L || startPos >= fileLen || dirLen <= 0L) return
+                if (startPos + dirLen > fileLen) {
+                    throw IllegalStateException("ISO directory '${prefix.ifEmpty { "/" }}' extends past end of image.")
+                }
 
                 // Coalesce multi-extent (>4 GiB) files in this directory
                 val pendingExtents = LinkedHashMap<String, ArrayList<IsoExtent>>()
                 val subDirs = ArrayList<Triple<Long, Long, String>>()
 
-                var off = 0
-                while (off < buf.size) {
-                    val recLen = buf[off].toInt() and 0xFF
-                    if (recLen == 0) {
-                        val nextSec = ((off / SECTOR_SIZE.toInt()) + 1) * SECTOR_SIZE.toInt()
-                        if (nextSec <= off) break
-                        off = nextSec
-                        continue
-                    }
-                    if (off + recLen > buf.size || recLen < 34) break
-                    val extentLba = le32(buf, off + 2)
-                    val dataLen = le32(buf, off + 10)
-                    val flags = buf[off + 25].toInt() and 0xFF
-                    val nameLen = buf[off + 32].toInt() and 0xFF
-                    if (nameLen > 0 && off + 33 + nameLen <= off + recLen) {
-                        val isDot = nameLen == 1 && (buf[off + 33] == 0.toByte() || buf[off + 33] == 1.toByte())
-                        if (!isDot) {
-                            val rawName = if (useJoliet) {
-                                String(buf, off + 33, nameLen, StandardCharsets.UTF_16BE)
-                            } else {
-                                String(buf, off + 33, nameLen, StandardCharsets.ISO_8859_1)
-                            }
-                            val cleanName = rawName.substringBefore(';').trimEnd('.')
-                            if (cleanName.isNotEmpty()) {
-                                val fullPath = if (prefix.isEmpty()) cleanName else "$prefix/$cleanName"
-                                val isDir = (flags and 0x02) != 0
-                                if (isDir) {
-                                    entries.add(IsoEntry(fullPath, true, emptyList()))
-                                    subDirs.add(Triple(extentLba, dataLen, fullPath))
+                var remaining = dirLen
+                var chunkPos = startPos
+                val sectorInt = SECTOR_SIZE.toInt()
+                while (remaining > 0L) {
+                    val toRead = minOf(remaining, chunkBuf.size.toLong()).toInt()
+                    raf.seek(chunkPos)
+                    raf.readFully(chunkBuf, 0, toRead)
+
+                    var off = 0
+                    while (off < toRead) {
+                        val recLen = chunkBuf[off].toInt() and 0xFF
+                        if (recLen == 0) {
+                            val nextSec = ((off / sectorInt) + 1) * sectorInt
+                            if (nextSec <= off) break
+                            off = nextSec
+                            continue
+                        }
+                        if (off + recLen > toRead || recLen < 34) break
+                        val extentLba = le32(chunkBuf, off + 2)
+                        val dataLen = le32(chunkBuf, off + 10)
+                        val flags = chunkBuf[off + 25].toInt() and 0xFF
+                        val nameLen = chunkBuf[off + 32].toInt() and 0xFF
+                        if (nameLen > 0 && off + 33 + nameLen <= off + recLen) {
+                            val isDot = nameLen == 1 && (chunkBuf[off + 33] == 0.toByte() || chunkBuf[off + 33] == 1.toByte())
+                            if (!isDot) {
+                                val rawName = if (useJoliet) {
+                                    String(chunkBuf, off + 33, nameLen, StandardCharsets.UTF_16BE)
                                 } else {
-                                    val list = pendingExtents.getOrPut(fullPath) { ArrayList(1) }
-                                    list.add(IsoExtent(extentLba * SECTOR_SIZE, dataLen))
-                                    val isMultiExtent = (flags and 0x80) != 0
-                                    if (!isMultiExtent) {
-                                        entries.add(IsoEntry(fullPath, false, list))
-                                        pendingExtents.remove(fullPath)
+                                    String(chunkBuf, off + 33, nameLen, StandardCharsets.ISO_8859_1)
+                                }
+                                val cleanName = rawName.substringBefore(';').trimEnd('.')
+                                if (cleanName.isNotEmpty()) {
+                                    val fullPath = if (prefix.isEmpty()) cleanName else "$prefix/$cleanName"
+                                    val isDir = (flags and 0x02) != 0
+                                    if (isDir) {
+                                        entries.add(IsoEntry(fullPath, true, emptyList()))
+                                        subDirs.add(Triple(extentLba, dataLen, fullPath))
+                                    } else {
+                                        val list = pendingExtents.getOrPut(fullPath) { ArrayList(1) }
+                                        list.add(IsoExtent(extentLba * SECTOR_SIZE, dataLen))
+                                        val isMultiExtent = (flags and 0x80) != 0
+                                        if (!isMultiExtent) {
+                                            entries.add(IsoEntry(fullPath, false, list))
+                                            pendingExtents.remove(fullPath)
+                                        }
                                     }
                                 }
                             }
                         }
+                        off += recLen
                     }
-                    off += recLen
+                    chunkPos += toRead
+                    remaining -= toRead
                 }
                 for ((fullPath, list) in pendingExtents) {
                     entries.add(IsoEntry(fullPath, false, list))
