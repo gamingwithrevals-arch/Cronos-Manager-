@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -389,7 +390,8 @@ fun CronosBottomSheetSurface(
     val sheetShape = RoundedCornerShape(28.dp)
     val cfg = LocalConfiguration.current
     val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
-    val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.82f).dp
+    val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.92f else 0.82f).dp
+    val maxSheetWidth = if (isLandscape || cfg.screenWidthDp >= 600) 680.dp else 540.dp
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val dismissThresholdPx = with(density) { 104.dp.toPx() }
@@ -557,6 +559,7 @@ fun CronosBottomSheetSurface(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .displayCutoutPadding()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
@@ -565,7 +568,7 @@ fun CronosBottomSheetSurface(
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 540.dp)
+                    .widthIn(max = maxSheetWidth)
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
                     .onSizeChanged { sheetHeightPx = it.height.toFloat() }
