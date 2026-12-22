@@ -83,7 +83,6 @@ import com.cronosmanager.app.ui.components.CheckingOverlay
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.GlassModalCard
 import com.cronosmanager.app.ui.components.MainTab
-import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.cronosOverlayEnter
 import com.cronosmanager.app.ui.components.cronosOverlayExit
 import com.cronosmanager.app.ui.components.cronosPopEnter
@@ -162,8 +161,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val cacheProgress by CacheCleaner.progress.collectAsState()
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
-    val animateNav = viewModel.settings.animations
-    LaunchedEffect(animateNav) { MotionPrefs.enabled = animateNav }
+    val animateNav = true
 
     var wasRunning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
