@@ -343,17 +343,22 @@ object ApkInspector {
         }
     }
 
-    private fun signApkWithTestKey(context: Context, inputApk: File, outputApk: File) {
+    private fun loadSigningCredentials(context: Context): SigningCredentials {
+        runCatching { DeviceSigningKey.loadOrCreate(context) }.getOrNull()?.let { return it }
         val ks = KeyStore.getInstance("PKCS12")
         context.assets.open(TESTKEY_ASSET).use { stream ->
             ks.load(stream, TESTKEY_PASS.toCharArray())
         }
         val key = ks.getKey(TESTKEY_ALIAS, TESTKEY_PASS.toCharArray()) as? PrivateKey
-            ?: throw IllegalStateException("Built-in signing key could not be loaded.")
+            ?: throw IllegalStateException("Fallback signing key could not be loaded.")
         val cert = ks.getCertificate(TESTKEY_ALIAS) as? X509Certificate
-            ?: throw IllegalStateException("Built-in signing certificate could not be loaded.")
+            ?: throw IllegalStateException("Fallback signing certificate could not be loaded.")
+        return SigningCredentials(key, cert, isDeviceKey = false)
+    }
 
-        val signerConfig = ApkSigner.SignerConfig.Builder("CRONOS", key, listOf(cert)).build()
+    private fun signApkWithTestKey(context: Context, inputApk: File, outputApk: File) {
+        val creds = loadSigningCredentials(context)
+        val signerConfig = ApkSigner.SignerConfig.Builder("CRONOS", creds.privateKey, listOf(creds.certificate)).build()
 
         fun runSign(minSdkOverride: Int?) {
             val builder = ApkSigner.Builder(listOf(signerConfig))
