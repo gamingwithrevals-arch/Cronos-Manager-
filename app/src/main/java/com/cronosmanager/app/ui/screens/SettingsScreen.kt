@@ -289,7 +289,7 @@ fun SettingsScreen(
                     enabled = accessStatus.rootAvailable,
                     onCheckedChange = { AppPrefs.setRootAccessEnabled(context, it) },
                 )
-                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.07f)))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Shizuku service", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
@@ -336,7 +336,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
-                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.07f)))
                 val accConnected by CacheCleanerAccessibilityService.connected.collectAsState()
                 val accInSettings = remember(accessStatus, checkingAccess, accConnected) {
                     CacheCleanerAccessibilityService.isEnabledInSettings(context)
