@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import android.content.Context
 import android.os.Environment
 import com.cronosmanager.app.engine.NativeBridge
 import java.io.File
@@ -137,5 +138,43 @@ object HalfExtracted {
             }
             envelope.message.ifBlank { "Archive restored to its original state." }
         }
+    }
+
+    suspend fun adoptAndRestore(archivePath: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!NativeBridge.loaded) {
+                throw IllegalStateException("The extraction engine is not available in this build.")
+            }
+            val config = buildJsonObject { put("archive", archivePath) }.toString()
+            val json = Json { ignoreUnknownKeys = true }
+            val adoptEnv = json.decodeFromString<ApiEnvelope>(NativeBridge.nativeAdoptJournal(config))
+            if (!adoptEnv.ok) {
+                throw IllegalStateException(adoptEnv.message.ifBlank { "Could not trust extraction state." })
+            }
+            val restoreEnv = json.decodeFromString<ApiEnvelope>(NativeBridge.nativeRestore(config))
+            if (!restoreEnv.ok) {
+                throw IllegalStateException(restoreEnv.message.ifBlank { "Could not restore archive." })
+            }
+            restoreEnv.message.ifBlank { "Archive restored to its original state." }
+        }
+    }
+
+    fun externalRoots(context: Context): List<File> {
+        val primary = runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull()
+        val roots = LinkedHashMap<String, File>()
+        runCatching {
+            context.getExternalFilesDirs(null)?.forEach { dir ->
+                val path = dir?.absolutePath ?: return@forEach
+                val idx = path.indexOf("/Android/data/")
+                if (idx > 0) {
+                    val root = File(path.substring(0, idx))
+                    val canon = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+                    if (canon != primary && root.isDirectory && root.canRead()) {
+                        roots[canon] = root
+                    }
+                }
+            }
+        }
+        return roots.values.toList()
     }
 }
