@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -83,7 +82,6 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
@@ -1719,7 +1717,7 @@ fun FileManagerScreen(
             }
             Spacer(Modifier.height(6.dp))
         }
-        val showTopBreadcrumb = AppPrefs.pathBarAtTop && granted && !searchOpen && activeTransfer == null
+        val showTopBreadcrumb = granted && !searchOpen && activeTransfer == null
         AnimatedVisibility(
             visible = showTopBreadcrumb,
             enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
@@ -2046,71 +2044,30 @@ fun FileManagerScreen(
             }
         }
 
-        val showBreadcrumb = !AppPrefs.pathBarAtTop && granted && !searchOpen && activeTransfer == null
         val showCommandDock = granted && activeTransfer == null && sel.clipboard == null && !sel.selecting
 
-        if (landscape && showBreadcrumb && showCommandDock) {
+        if (landscape && showCommandDock) {
             Spacer(Modifier.height(5.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(modifier = Modifier.weight(0.38f)) {
-                    BreadcrumbBar(
-                        path = activePane.path,
-                        root = root,
-                        categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
-                        fallbackTitle = pathTitle(context, activePane.path),
-                        canGoUp = upTarget != null,
-                        onUp = { up(activePane) },
-                        onNavigate = { target -> navigate(activePane, target) },
-                    )
-                }
-                Box(modifier = Modifier.weight(0.62f)) {
-                    BrowserCommandDock(
-                        split = split,
-                        searchOpen = searchOpen,
-                        canCreate = activePane.category == null,
-                        onToggleSearch = {
-                            if (searchOpen) {
-                                query = ""
-                                searchOpen = false
-                            } else {
-                                searchOpen = true
-                            }
-                        },
-                        onToggleSplit = {
-                            split = !split
-                            activeIndex = 0
-                        },
-                        onCreate = { showQuickCreateSheet = true },
-                        onSort = { showSortSheet = true },
-                        onMore = { showBrowserMenu = true },
-                    )
-                }
-            }
-        } else {
-            AnimatedVisibility(
-                visible = showBreadcrumb,
-                enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
-            ) {
-                Column(modifier = Modifier.cronosReveal(delayMillis = 85)) {
-                    Spacer(Modifier.height(6.dp))
-                    BreadcrumbBar(
-                        path = activePane.path,
-                        root = root,
-                        categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
-                        fallbackTitle = pathTitle(context, activePane.path),
-                        canGoUp = upTarget != null,
-                        onUp = { up(activePane) },
-                        onNavigate = { target -> navigate(activePane, target) },
-                    )
-                }
-            }
-
-
+            BrowserCommandDock(
+                split = split,
+                searchOpen = searchOpen,
+                canCreate = activePane.category == null,
+                onToggleSearch = {
+                    if (searchOpen) {
+                        query = ""
+                        searchOpen = false
+                    } else {
+                        searchOpen = true
+                    }
+                },
+                onToggleSplit = {
+                    split = !split
+                    activeIndex = 0
+                },
+                onCreate = { showQuickCreateSheet = true },
+                onSort = { showSortSheet = true },
+                onMore = { showBrowserMenu = true },
+            )
         }
         Spacer(Modifier.height(4.dp))
     }
@@ -2125,7 +2082,7 @@ fun FileManagerScreen(
         Column(rootPadMod) {
             header()
             panes()
-            val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null || (!AppPrefs.pathBarAtTop && granted && !searchOpen)
+            val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
             if (isPhonePortrait && hasBottomBar) {
                 Spacer(Modifier.navigationBarsPadding().height(84.dp))
             }
@@ -4297,30 +4254,6 @@ private fun BrowserActionsDialog(
                         Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                     Switch(checked = showHidden, onCheckedChange = onToggleHidden)
-                }
-
-                val sheetContext = LocalContext.current
-                val pathBarTop = AppPrefs.pathBarAtTop
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(GlassWhite.copy(alpha = 0.05f))
-                        .bounceClick(pressedScale = 0.97f) { AppPrefs.setPathBarAtTop(sheetContext, !pathBarTop) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Rounded.SwapVert, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("File path bar at top", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                        Text("Place the folder path bar under storage tabs", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                    }
-                    Switch(
-                        checked = pathBarTop,
-                        onCheckedChange = { AppPrefs.setPathBarAtTop(sheetContext, it) },
-                    )
                 }
 
                 BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
