@@ -45,7 +45,17 @@ object InstalledApps {
     private const val OUTPUT_FOLDER = "Cronos Apps"
     private const val BUFFER_SIZE = 1024 * 1024
     private const val CACHE_TTL_MS = 30_000L
-    private val iconCache = object : LruCache<String, Bitmap>(128) {}
+    private val iconCacheLimit: Int =
+        if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 64 else 128
+    private val iconCache = object : LruCache<String, Bitmap>(iconCacheLimit) {}
+
+    fun trimIconCache(evictAll: Boolean) {
+        if (evictAll) {
+            iconCache.evictAll()
+        } else {
+            iconCache.trimToSize(iconCacheLimit / 2)
+        }
+    }
 
     @Volatile
     private var cachedList: List<InstalledApp>? = null
