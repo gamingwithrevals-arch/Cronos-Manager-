@@ -1,6 +1,7 @@
 package com.cronosmanager.app.ui.components
 
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.animateColorAsState
@@ -101,28 +102,28 @@ fun GlassCard(
 
         IsLightTheme -> Modifier
             .clip(shape)
-            .background(Color.White)
+            .background(Color.White.copy(alpha = 0.82f))
             .border(
                 width = 0.9.dp,
-                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.09f) else glow.copy(alpha = 0.30f),
+                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.11f) else glow.copy(alpha = 0.30f),
                 shape = shape,
             )
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF0C0E13))
+            .background(Color(0xFF16161A).copy(alpha = 0.72f))
             .border(
                 width = 0.8.dp,
-                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.09f) else glow.copy(alpha = 0.24f),
+                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.14f) else glow.copy(alpha = 0.26f),
                 shape = shape,
             )
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF111622))
+            .background(Color(0xFF1C1C22).copy(alpha = 0.68f))
             .border(
                 width = 0.8.dp,
-                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.10f) else glow.copy(alpha = 0.24f),
+                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.15f) else glow.copy(alpha = 0.26f),
                 shape = shape,
             )
     }
@@ -152,18 +153,18 @@ fun GlassModalCard(
 
         IsLightTheme -> Modifier
             .clip(shape)
-            .background(Color.White)
+            .background(Color.White.copy(alpha = 0.88f))
             .border(0.9.dp, glow.copy(alpha = 0.28f), shape)
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF111319))
-            .border(1.dp, glow.copy(alpha = 0.26f), shape)
+            .background(Color(0xFF18181C).copy(alpha = 0.84f))
+            .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF151B28))
-            .border(1.dp, glow.copy(alpha = 0.28f), shape)
+            .background(Color(0xFF1E1E24).copy(alpha = 0.82f))
+            .border(1.dp, Color.White.copy(alpha = 0.18f), shape)
     }
 
     Column(
@@ -187,14 +188,16 @@ fun CronosBottomSheet(
     val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.80f).dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color.White
-        AppPrefs.amoled -> Color(0xFF101218)
-        else -> Color(0xFF141A26)
+        IsLightTheme -> Color(0xFFF6F7FB).copy(alpha = 0.90f)
+        AppPrefs.amoled -> Color(0xFF16161A).copy(alpha = 0.84f)
+        else -> Color(0xFF1C1C22).copy(alpha = 0.84f)
     }
     val sheetRim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         SolidSurfaceRim
+    } else if (IsLightTheme) {
+        Color(0xFF0F172A).copy(alpha = 0.14f)
     } else {
-        glow.copy(alpha = 0.24f)
+        Color.White.copy(alpha = 0.20f)
     }
 
     Dialog(
@@ -211,7 +214,13 @@ fun CronosBottomSheet(
             val window = (view.parent as? DialogWindowProvider)?.window
             if (window != null) {
                 window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-                window.setDimAmount(0.62f)
+                window.setDimAmount(0.42f)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.attributes = window.attributes.apply {
+                        blurBehindRadius = 48
+                    }
+                }
                 window.setGravity(Gravity.BOTTOM)
                 window.setLayout(
                     WindowManager.LayoutParams.MATCH_PARENT,

@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.components
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
@@ -7,10 +9,13 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.ThemeMode
@@ -26,16 +31,28 @@ fun SolidDialogCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(26.dp)
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.attributes = window.attributes.apply {
+                blurBehindRadius = 44
+            }
+        }
+    }
     val bg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color.White
-        AppPrefs.amoled -> Color(0xFF111319)
-        else -> Color(0xFF151B28)
+        IsLightTheme -> Color(0xFFF6F7FB).copy(alpha = 0.90f)
+        AppPrefs.amoled -> Color(0xFF16161A).copy(alpha = 0.84f)
+        else -> Color(0xFF1C1C22).copy(alpha = 0.84f)
     }
     val rim = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         SolidSurfaceRim
+    } else if (IsLightTheme) {
+        Color(0xFF0F172A).copy(alpha = 0.14f)
     } else {
-        glow.copy(alpha = 0.28f)
+        Color.White.copy(alpha = 0.20f)
     }
     Column(
         modifier = modifier

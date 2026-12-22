@@ -82,15 +82,20 @@ fun BottomNav(
     val shape = RoundedCornerShape(32.dp)
     val blurTint = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFE4ECF7)
-        AppPrefs.amoled -> Color(0xFF0C0E14)
-        else -> Color(0xFF121826)
+        IsLightTheme -> Color(0xFFF2F4F8)
+        AppPrefs.amoled -> Color(0xFF16161A)
+        else -> Color(0xFF1C1C20)
+    }
+    val frostVeil = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> Color.Transparent
+        IsLightTheme -> Color.White.copy(alpha = 0.45f)
+        else -> Color.White.copy(alpha = 0.08f)
     }
     val fallbackBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.95f)
-        IsLightTheme -> Color(0xFFE6EDF8).copy(alpha = 0.92f)
-        AppPrefs.amoled -> Color(0xFF0E1016).copy(alpha = 0.90f)
-        else -> Color(0xFF121723).copy(alpha = 0.90f)
+        IsLightTheme -> Color(0xFFF2F4F8).copy(alpha = 0.92f)
+        AppPrefs.amoled -> Color(0xFF16161A).copy(alpha = 0.88f)
+        else -> Color(0xFF1C1C20).copy(alpha = 0.88f)
     }
     val borderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
@@ -120,9 +125,10 @@ fun BottomNav(
                 state = hazeState,
                 style = HazeDefaults.style(
                     backgroundColor = blurTint,
-                    blurRadius = 24.dp,
+                    blurRadius = 26.dp,
                 ),
             )
+            .background(frostVeil)
             .border(1.dp, borderBrush, shape)
     } else {
         Modifier
