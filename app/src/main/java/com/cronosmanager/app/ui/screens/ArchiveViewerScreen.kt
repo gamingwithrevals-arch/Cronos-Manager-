@@ -231,6 +231,14 @@ fun ArchiveViewerScreen(
                 var salvageNote by remember(path) { mutableStateOf<String?>(null) }
                 Spacer(Modifier.height(10.dp))
                 Text(text = errText, style = MaterialTheme.typography.bodySmall, color = Warning)
+                if (errText.contains("has no record of starting it", ignoreCase = true)) {
+                    Spacer(Modifier.height(10.dp))
+                    PrimaryButton(
+                        text = "Trust & Resume Extraction",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { viewModel.adoptUntrackedAndResume(path) },
+                    )
+                }
                 if (path.lowercase().endsWith(".zip")) {
                     Spacer(Modifier.height(10.dp))
                     SecondaryButton(

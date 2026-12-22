@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -93,12 +94,17 @@ fun TasksScreen(
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
     var interrupted by remember { mutableStateOf<List<InterruptedArchive>>(emptyList()) }
+    val context = LocalContext.current
     var recoveryBusy by remember { mutableStateOf<String?>(null) }
     var recoveryNotice by remember { mutableStateOf<String?>(null) }
+    var untrackedRestorePath by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(extraction.running, history.size) {
         if (!extraction.running) {
-            interrupted = HalfExtracted.scan(history.map { it.path })
+            interrupted = HalfExtracted.scan(
+                knownPaths = history.map { it.path },
+                extraRoots = HalfExtracted.externalRoots(context),
+            )
         }
     }
 
@@ -178,11 +184,47 @@ fun TasksScreen(
                                 scope.launch {
                                     val res = HalfExtracted.restore(broken.archivePath)
                                     recoveryBusy = null
+                                    res.fold(
+                                        onSuccess = { msg ->
+                                            untrackedRestorePath = null
+                                            recoveryNotice = msg
+                                        },
+                                        onFailure = { err ->
+                                            val msg = err.message ?: "Restore failed."
+                                            recoveryNotice = msg
+                                            if (msg.contains("has no record of starting it", ignoreCase = true)) {
+                                                untrackedRestorePath = broken.archivePath
+                                            }
+                                        },
+                                    )
+                                    interrupted = HalfExtracted.scan(
+                                        knownPaths = history.map { it.path },
+                                        extraRoots = HalfExtracted.externalRoots(context),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    if (untrackedRestorePath == broken.archivePath) {
+                        Spacer(Modifier.height(8.dp))
+                        PrimaryButton(
+                            text = if (isBusy) "Restoring…" else "Trust & Restore Original",
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isBusy,
+                            onClick = {
+                                recoveryBusy = broken.archivePath
+                                scope.launch {
+                                    val res = HalfExtracted.adoptAndRestore(broken.archivePath)
+                                    recoveryBusy = null
+                                    untrackedRestorePath = null
                                     recoveryNotice = res.fold(
                                         onSuccess = { it },
                                         onFailure = { it.message ?: "Restore failed." },
                                     )
-                                    interrupted = HalfExtracted.scan(history.map { it.path })
+                                    interrupted = HalfExtracted.scan(
+                                        knownPaths = history.map { it.path },
+                                        extraRoots = HalfExtracted.externalRoots(context),
+                                    )
                                 }
                             },
                         )
