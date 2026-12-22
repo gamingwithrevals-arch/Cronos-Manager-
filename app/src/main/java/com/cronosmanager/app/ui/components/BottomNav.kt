@@ -39,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
@@ -49,6 +48,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.data.AppPrefs
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeDefaults
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.IsLightTheme
@@ -74,33 +76,28 @@ fun BottomNav(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
     hasActiveTasks: Boolean = false,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(32.dp)
-    val scrimBase = when {
+    val blurTint = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFF4F6FB)
-        AppPrefs.amoled -> Color.Black
-        else -> Color(0xFF0A0D16)
+        IsLightTheme -> Color(0xFFE4ECF7)
+        AppPrefs.amoled -> Color(0xFF0C0E14)
+        else -> Color(0xFF121826)
     }
-    val frostTop = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.96f)
-        IsLightTheme -> Color.White.copy(alpha = 0.96f)
-        AppPrefs.amoled -> Color(0xFF141720).copy(alpha = 0.95f)
-        else -> Color(0xFF1A2030).copy(alpha = 0.95f)
-    }
-    val frostBottom = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.98f)
-        IsLightTheme -> Color(0xFFF6F8FC).copy(alpha = 0.98f)
-        AppPrefs.amoled -> Color(0xFF0B0D13).copy(alpha = 0.97f)
-        else -> Color(0xFF101522).copy(alpha = 0.97f)
+    val fallbackBg = when {
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.95f)
+        IsLightTheme -> Color(0xFFE6EDF8).copy(alpha = 0.92f)
+        AppPrefs.amoled -> Color(0xFF0E1016).copy(alpha = 0.90f)
+        else -> Color(0xFF121723).copy(alpha = 0.90f)
     }
     val borderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
     } else if (IsLightTheme) {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.9f), Color(0xFF0F172A).copy(alpha = 0.12f)))
+        Brush.verticalGradient(listOf(Color(0xFF0F172A).copy(alpha = 0.16f), Color(0xFF0F172A).copy(alpha = 0.24f)))
     } else {
-        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f)))
+        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.08f)))
     }
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
@@ -114,45 +111,35 @@ fun BottomNav(
         label = "navIndicator",
     )
 
+    val dockSurfaceMod = if (hazeState != null) {
+        Modifier
+            .fillMaxWidth()
+            .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
+            .clip(shape)
+            .hazeEffect(
+                state = hazeState,
+                style = HazeDefaults.style(
+                    backgroundColor = blurTint,
+                    blurRadius = 24.dp,
+                ),
+            )
+            .border(1.dp, borderBrush, shape)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
+            .clip(shape)
+            .background(fallbackBg)
+            .border(1.dp, borderBrush, shape)
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        scrimBase.copy(alpha = 0.62f),
-                        scrimBase.copy(alpha = 0.92f),
-                    ),
-                ),
-            )
             .navigationBarsPadding()
             .padding(horizontal = 18.dp, vertical = 8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(elevation = 18.dp, shape = shape, clip = false)
-                .clip(shape)
-                .background(Brush.verticalGradient(listOf(frostTop, frostBottom)))
-                .border(0.9.dp, borderBrush, shape),
-        ) {
-            // Soft blurred ambient sheen inside the frosted dock (iOS-style depth)
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .blur(20.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                CronosBlue.copy(alpha = if (IsLightTheme) 0.06f else 0.10f),
-                                Color.Transparent,
-                                CronosCyan.copy(alpha = if (IsLightTheme) 0.06f else 0.10f),
-                            ),
-                        ),
-                    ),
-            )
-
+        Box(modifier = dockSurfaceMod) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
