@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -75,15 +76,17 @@ fun BottomNav(
 ) {
     val shape = RoundedCornerShape(32.dp)
     val bgColor = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color.White
-        AppPrefs.amoled -> Color(0xFF0E1016)
-        else -> Color(0xFF121723)
+        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.94f)
+        IsLightTheme -> Color.White.copy(alpha = 0.94f)
+        AppPrefs.amoled -> Color(0xFF0E1016).copy(alpha = 0.88f)
+        else -> Color(0xFF121723).copy(alpha = 0.88f)
     }
     val borderColor = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         SolidSurfaceRim
+    } else if (IsLightTheme) {
+        Color(0xFF0F172A).copy(alpha = 0.10f)
     } else {
-        Color.White.copy(alpha = 0.11f)
+        Color.White.copy(alpha = 0.14f)
     }
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
@@ -102,6 +105,7 @@ fun BottomNav(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 18.dp, vertical = 8.dp)
+            .shadow(elevation = 16.dp, shape = shape, clip = false)
             .clip(shape)
             .background(bgColor)
             .border(0.8.dp, borderColor, shape)
