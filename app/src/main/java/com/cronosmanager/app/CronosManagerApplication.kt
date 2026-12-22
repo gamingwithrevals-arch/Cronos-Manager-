@@ -1,7 +1,10 @@
 package com.cronosmanager.app
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.system.Os
+import com.cronosmanager.app.ui.screens.trimFileThumbCache
+import com.cronosmanager.app.data.InstalledApps
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -11,6 +14,21 @@ class CronosManagerApplication : Application() {
         val stateDir = File(filesDir, "hatchzip-state").apply { mkdirs() }
         runCatching { Os.setenv("HATCHZIP_STATE_DIR", stateDir.absolutePath, true) }
         sweepOrphanedTempFiles()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            val evictAll = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            trimFileThumbCache(evictAll)
+            InstalledApps.trimIconCache(evictAll)
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimFileThumbCache(evictAll = true)
+        InstalledApps.trimIconCache(evictAll = true)
     }
 
     private fun sweepOrphanedTempFiles() {
