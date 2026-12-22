@@ -40,7 +40,21 @@ object FileScan {
     private const val MOUNTS_PREFS = "cronoszip.mounts"
     private const val MOUNTS_KEY = "trees"
 
-    private val skippedInsideAndroid = setOf("data", "obb")
+    private val skippedInsideAndroid = setOf("data", "obb", "obj", "sandbox")
+
+    private val skippedCategoryDirs = setOf(
+        "games", "emulator stuff", "winlator", "bannerlator", "gamehub", "mobox", "exagear",
+        "retroarch", "ppsspp", "dolphin-emu", "aethersx2", "nethersx2", "yuzu", "sudachi",
+        "citra", "duckstation", "flycast", "vita3k", "roms", "steamapps",
+        "cache", "caches", "temp", "tmp", "logs", "log", "crashdumps",
+        "thumbnails", "thumb", "thumbs", "shader_cache", "shaders",
+        "stickers", "whatsapp stickers", "whatsapp animated gifs", "whatsapp voice notes",
+        "whatsapp audio", "sent", "private", "statuses", "profile photos", "wallpaper",
+        "backups", "databases", "lost.dir",
+    )
+
+    private fun isSymlinkSafe(file: File): Boolean =
+        runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
 
     fun mountedTreeUris(context: Context): List<Uri> {
         val prefs = context.applicationContext.getSharedPreferences(MOUNTS_PREFS, Context.MODE_PRIVATE)
@@ -131,11 +145,71 @@ object FileScan {
                 val name = child.name
                 if (name.startsWith(".")) continue
                 if (child.isDirectory) {
-                    if (!(isAndroidDir && name in skippedInsideAndroid) && !Files.isSymbolicLink(child.toPath())) {
+                    if (!(isAndroidDir && name in skippedInsideAndroid) && !isSymlinkSafe(child)) {
                         queue.addLast(child)
                     }
                 }
                 if (match(child)) {
+                    found.add(toItem(child))
+                    if (found.size >= MAX_RESULTS) break
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (found.size > lastEmittedSize && now - lastEmit >= EMIT_EVERY_MS) {
+                emit(found.toList())
+                lastEmit = now
+                lastEmittedSize = found.size
+            }
+            if (found.size >= MAX_RESULTS) break
+        }
+        emit(found.toList())
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * Clean category scan for Quick Access (Images, Movies, Music, Documents, etc.).
+     * When [filterJunk] is true, respects `.nomedia` markers and skips game/emulator/app-cache
+     * and messaging-sticker directories so user media and documents stay clutter-free.
+     */
+    fun findCategory(
+        root: File,
+        filterJunk: Boolean,
+        match: (File) -> Boolean,
+    ): Flow<List<FileItem>> = flow {
+        val found = ArrayList<FileItem>()
+        var lastEmit = System.currentTimeMillis()
+        var lastEmittedSize = 0
+        val queue = ArrayDeque<File>()
+        queue.addLast(root)
+        while (queue.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val dir = queue.removeFirst()
+            val isRoot = dir == root
+            val isAndroidDir = dir.name.equals("Android", ignoreCase = true)
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+
+            if (filterJunk && !isRoot) {
+                var hasNoMediaOrPcBinaries = false
+                for (child in children) {
+                    val lower = child.name.lowercase()
+                    if (lower == ".nomedia" || (child.isFile && (lower.endsWith(".exe") || lower.endsWith(".dll")))) {
+                        hasNoMediaOrPcBinaries = true
+                        break
+                    }
+                }
+                if (hasNoMediaOrPcBinaries) continue
+            }
+
+            for (child in children) {
+                val name = child.name
+                if (name.startsWith(".")) continue
+                val lower = name.lowercase()
+                if (child.isDirectory) {
+                    if (isAndroidDir && lower in skippedInsideAndroid) continue
+                    if (filterJunk && lower in skippedCategoryDirs) continue
+                    if (!isSymlinkSafe(child)) {
+                        queue.addLast(child)
+                    }
+                } else if (match(child)) {
                     found.add(toItem(child))
                     if (found.size >= MAX_RESULTS) break
                 }
@@ -215,7 +289,7 @@ object FileScan {
                     val name = child.name
                     if (!AppPrefs.showHidden && name.startsWith(".")) continue
                     if (child.isDirectory) {
-                        if (!(isAndroidDir && name in skippedInsideAndroid) && !Files.isSymbolicLink(child.toPath())) {
+                        if (!(isAndroidDir && name in skippedInsideAndroid) && !isSymlinkSafe(child)) {
                             queue.addLast(child)
                         }
                     }
