@@ -302,7 +302,8 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
     )
 
     val decoded by produceState<kotlin.Result<ImageBitmap>?>(initialValue = null, current) {
-        value = withContext(Dispatchers.IO) { runCatching { decodeForScreen(current, 2048) } }
+        val maxSide = if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 1600 else 2048
+        value = withContext(Dispatchers.IO) { runCatching { decodeForScreen(current, maxSide) } }
     }
 
     Column(
@@ -452,9 +453,19 @@ private fun decodeForScreen(path: String, maxSide: Int): ImageBitmap {
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    val raw = BitmapFactory.decodeFile(path, options)
-        ?: throw IllegalStateException("This image can't be shown.")
-    val oriented = applyViewerExifOrientation(path, raw)
+    val raw = try {
+        BitmapFactory.decodeFile(path, options)
+    } catch (_: OutOfMemoryError) {
+        options.inSampleSize = sample * 2
+        options.inPreferredConfig = Bitmap.Config.RGB_565
+        BitmapFactory.decodeFile(path, options)
+    } ?: throw IllegalStateException("This image can't be shown.")
+    val ext = path.substringAfterLast('.', "").lowercase()
+    val oriented = if (ext == "jpg" || ext == "jpeg" || ext == "heic" || ext == "webp") {
+        applyViewerExifOrientation(path, raw)
+    } else {
+        raw
+    }
     return oriented.asImageBitmap()
 }
 

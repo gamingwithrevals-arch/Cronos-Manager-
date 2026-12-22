@@ -67,6 +67,7 @@ import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,9 +102,11 @@ private class PdfSession(
     val renderer: PdfRenderer,
     val pageCount: Int,
 ) {
-    val cache = LruCache<Int, RenderedPage>(6)
+    val closed = AtomicBoolean(false)
+    val cache = LruCache<Int, RenderedPage>(if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 4 else 6)
 
     fun close() {
+        if (!closed.compareAndSet(false, true)) return
         cache.evictAll()
         runCatching { renderer.close() }
         runCatching { pfd.close() }
@@ -113,7 +116,8 @@ private class PdfSession(
 @Composable
 private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
     val file = remember(path) { File(path) }
-    val renderDispatcher = remember { Executors.newSingleThreadExecutor().asCoroutineDispatcher() }
+    val renderExecutor = remember(path) { Executors.newSingleThreadExecutor() }
+    val renderDispatcher = remember(renderExecutor) { renderExecutor.asCoroutineDispatcher() }
     var session by remember(path) { mutableStateOf<PdfSession?>(null) }
     var error by remember(path) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -128,8 +132,16 @@ private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
 
     DisposableEffect(path) {
         onDispose {
-            session?.close()
-            renderDispatcher.close()
+            val active = session
+            active?.closed?.set(true)
+            runCatching {
+                renderExecutor.execute {
+                    active?.cache?.evictAll()
+                    runCatching { active?.renderer?.close() }
+                    runCatching { active?.pfd?.close() }
+                }
+            }
+            renderExecutor.shutdown()
         }
     }
 
@@ -279,17 +291,25 @@ private fun PdfPageView(
     LaunchedEffect(session, pageIndex) {
         if (rendered != null) return@LaunchedEffect
         val loaded = withContext(renderDispatcher) {
-            session.cache.get(pageIndex) ?: runCatching {
+            if (session.closed.get()) return@withContext null
+            session.cache.get(pageIndex) ?: try {
                 session.renderer.openPage(pageIndex).use { page ->
-                    val targetWidth = 1200
-                    val ratio = page.width.toFloat() / page.height.toFloat().coerceAtLeast(1f)
-                    val targetHeight = (targetWidth / ratio).toInt().coerceAtLeast(1)
+                    val baseWidth = if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 960 else 1200
+                    val ratio = (page.width.toFloat() / page.height.toFloat().coerceAtLeast(1f)).coerceIn(0.2f, 5f)
+                    var targetWidth = baseWidth
+                    var targetHeight = (targetWidth / ratio).toInt().coerceAtLeast(1)
+                    if (targetHeight > 2600) {
+                        targetHeight = 2600
+                        targetWidth = (targetHeight * ratio).toInt().coerceAtLeast(1)
+                    }
                     val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
                     Canvas(bmp).drawColor(android.graphics.Color.WHITE)
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     RenderedPage(bmp.asImageBitmap(), ratio).also { session.cache.put(pageIndex, it) }
                 }
-            }.getOrNull()
+            } catch (_: Throwable) {
+                null
+            }
         }
         if (loaded != null) rendered = loaded
     }
