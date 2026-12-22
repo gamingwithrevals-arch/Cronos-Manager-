@@ -25,7 +25,7 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
 
         IsLightTheme -> this
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.82f))
+            .background(Color.White.copy(alpha = 0.94f))
             .border(
                 width = 0.9.dp,
                 color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.11f) else glow.copy(alpha = 0.30f),
@@ -34,7 +34,7 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
 
         AppPrefs.amoled -> this
             .clip(shape)
-            .background(Color(0xFF16161A).copy(alpha = 0.72f))
+            .background(Color(0xFF0F1014).copy(alpha = 0.92f))
             .border(
                 width = 0.8.dp,
                 color = if (glow == CronosBlue) Color.White.copy(alpha = 0.14f) else glow.copy(alpha = 0.26f),
@@ -43,7 +43,7 @@ fun Modifier.liquidGlass(radius: Dp = 22.dp, glow: Color = CronosBlue): Modifier
 
         else -> this
             .clip(shape)
-            .background(Color(0xFF1C1C22).copy(alpha = 0.68f))
+            .background(Color(0xFF13151B).copy(alpha = 0.92f))
             .border(
                 width = 0.8.dp,
                 color = if (glow == CronosBlue) Color.White.copy(alpha = 0.15f) else glow.copy(alpha = 0.26f),
