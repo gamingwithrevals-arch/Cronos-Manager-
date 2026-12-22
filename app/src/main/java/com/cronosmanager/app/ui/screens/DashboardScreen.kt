@@ -33,8 +33,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -234,62 +236,70 @@ fun DashboardScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (isWide) {
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    .displayCutoutPadding()
+                    .statusBarsPadding(),
+                contentAlignment = Alignment.TopCenter,
             ) {
-                Column(
+                Row(
                     modifier = Modifier
-                        .weight(0.44f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .widthIn(max = 1080.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Box(Modifier.staggeredEntrance(0, offsetDp = 10f)) { DashHeader() }
-                    DashSearchPill(
-                        onClick = { showSearch = true },
-                        modifier = Modifier.staggeredEntrance(1, offsetDp = 10f),
-                    )
-                    if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
-                    GlassCard(
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .staggeredEntrance(2)
-                            .bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            .weight(0.42f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .navigationBarsPadding()
+                            .padding(bottom = 84.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        DashStorageSummary(space = space, compact = false)
-                    }
-                    pausedArchives.firstOrNull()?.let { paused ->
-                        ResumeBannerCard(
-                            archive = paused,
-                            extraCount = (pausedArchives.size - 1).coerceAtLeast(0),
-                            onClick = { onOpenArchive(paused.archivePath) },
+                        Box(Modifier.staggeredEntrance(0, offsetDp = 10f)) { DashHeader() }
+                        DashSearchPill(
+                            onClick = { showSearch = true },
+                            modifier = Modifier.staggeredEntrance(1, offsetDp = 10f),
                         )
-                    }
-                    if (externalDrives.isNotEmpty()) {
-                        SectionLabel("External Storage", trailing = externalDrives.size.toString())
-                        externalDrives.forEach { drive ->
-                            ExternalDriveCard(drive = drive) {
-                                drive.path?.let { onOpenBrowse(null, it) }
+                        if (!granted) DashPermissionCard(onAllow = { requestAllFilesAccess(context) })
+                        GlassCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .staggeredEntrance(2)
+                                .bounceClick(pressedScale = 0.98f) { showStorageAnalyzer = true },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        ) {
+                            DashStorageSummary(space = space, compact = false)
+                        }
+                        pausedArchives.firstOrNull()?.let { paused ->
+                            ResumeBannerCard(
+                                archive = paused,
+                                extraCount = (pausedArchives.size - 1).coerceAtLeast(0),
+                                onClick = { onOpenArchive(paused.archivePath) },
+                            )
+                        }
+                        if (externalDrives.isNotEmpty()) {
+                            SectionLabel("External Storage", trailing = externalDrives.size.toString())
+                            externalDrives.forEach { drive ->
+                                ExternalDriveCard(drive = drive) {
+                                    drive.path?.let { onOpenBrowse(null, it) }
+                                }
                             }
                         }
                     }
-                }
 
-                Column(
-                    modifier = Modifier
-                        .weight(0.56f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.58f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .navigationBarsPadding()
+                            .padding(bottom = 84.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     SectionLabel("Quick Access", modifier = Modifier.staggeredEntrance(2, offsetDp = 8f))
                     quickAccessCards.chunked(2).forEachIndexed { rowIdx, pair ->
                         Row(
@@ -318,6 +328,7 @@ fun DashboardScreen(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
+                    }
                 }
             }
         } else {

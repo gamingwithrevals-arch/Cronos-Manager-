@@ -227,6 +227,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.displayCutoutPadding
 
 private object ExtractionHint {
     var applied: String? = null
@@ -1645,15 +1646,18 @@ fun FileManagerScreen(
         sortMode = modes[(modes.indexOf(sortMode) + 1) % modes.size]
     }
     val configuration = LocalConfiguration.current
-    val isWideLayout = configuration.screenWidthDp >= 600 || configuration.screenWidthDp > configuration.screenHeightDp
-    val hasBottomNavDock = configuration.screenWidthDp < 600
+    val isWideLayout = configuration.screenWidthDp >= 600
+    val isCompactHeight = configuration.screenHeightDp < 480
 
     val header: @Composable ColumnScope.() -> Unit = {
+        val showTopBreadcrumb = granted && !searchOpen && activeTransfer == null
+        val singleStorageWide = isWideLayout && unifiedLocationChips.size <= 1
         TopBar(
             title = activePane.category?.label ?: "Files",
             itemCount = if (granted) activeData.entries.size else null,
             split = split,
             searchOpen = searchOpen,
+            compact = isWideLayout,
             onToggleSearch = {
                 if (searchOpen) {
                     query = ""
@@ -1668,14 +1672,51 @@ fun FileManagerScreen(
             },
             onSort = { showSortSheet = true },
             onMore = { showBrowserMenu = true },
-            inlineCenter = if (isWideLayout && unifiedLocationChips.size > 1) {
-                { FilesChipStrip(unifiedLocationChips) }
+            inlineCenter = if (singleStorageWide && showTopBreadcrumb) {
+                {
+                    BreadcrumbBar(
+                        path = activePane.path,
+                        root = root,
+                        categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                        fallbackTitle = pathTitle(context, activePane.path),
+                        canGoUp = upTarget != null,
+                        onUp = { up(activePane) },
+                        onNavigate = { target -> navigate(activePane, target) },
+                    )
+                }
             } else {
                 null
             },
             modifier = Modifier.cronosReveal(delayMillis = 0),
         )
-        if (!isWideLayout) {
+        if (isWideLayout) {
+            if (unifiedLocationChips.size > 1) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().cronosReveal(delayMillis = 35),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.weight(0.46f)) {
+                        FilesChipStrip(unifiedLocationChips)
+                    }
+                    if (showTopBreadcrumb) {
+                        Box(modifier = Modifier.weight(0.54f)) {
+                            BreadcrumbBar(
+                                path = activePane.path,
+                                root = root,
+                                categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                                fallbackTitle = pathTitle(context, activePane.path),
+                                canGoUp = upTarget != null,
+                                onUp = { up(activePane) },
+                                onNavigate = { target -> navigate(activePane, target) },
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        } else {
             AnimatedVisibility(
                 visible = unifiedLocationChips.size > 1,
                 enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
@@ -1686,25 +1727,24 @@ fun FileManagerScreen(
                     FilesChipStrip(unifiedLocationChips)
                 }
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        val showTopBreadcrumb = granted && !searchOpen && activeTransfer == null
-        AnimatedVisibility(
-            visible = showTopBreadcrumb,
-            enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
-            exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
-        ) {
-            Column {
-                BreadcrumbBar(
-                    path = activePane.path,
-                    root = root,
-                    categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
-                    fallbackTitle = pathTitle(context, activePane.path),
-                    canGoUp = upTarget != null,
-                    onUp = { up(activePane) },
-                    onNavigate = { target -> navigate(activePane, target) },
-                )
-                Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(6.dp))
+            AnimatedVisibility(
+                visible = showTopBreadcrumb,
+                enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+            ) {
+                Column {
+                    BreadcrumbBar(
+                        path = activePane.path,
+                        root = root,
+                        categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
+                        fallbackTitle = pathTitle(context, activePane.path),
+                        canGoUp = upTarget != null,
+                        onUp = { up(activePane) },
+                        onNavigate = { target -> navigate(activePane, target) },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
             }
         }
         AnimatedVisibility(
@@ -2018,8 +2058,8 @@ fun FileManagerScreen(
         Spacer(Modifier.height(4.dp))
     }
 
-    val rootPadMod = if (!hasBottomNavDock) {
-        Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(start = 4.dp, end = 14.dp)
+    val rootPadMod = if (isWideLayout) {
+        Modifier.fillMaxSize().displayCutoutPadding().statusBarsPadding().padding(horizontal = 16.dp)
     } else {
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 12.dp)
     }
@@ -2028,8 +2068,8 @@ fun FileManagerScreen(
             header()
             panes()
             val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
-            if (hasBottomNavDock && hasBottomBar) {
-                Spacer(Modifier.navigationBarsPadding().height(84.dp))
+            if (hasBottomBar) {
+                Spacer(Modifier.navigationBarsPadding().height(if (isCompactHeight) 66.dp else 82.dp))
             }
         }
         val showFab = granted &&
@@ -2042,8 +2082,16 @@ fun FileManagerScreen(
             visible = showFab,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .displayCutoutPadding()
                 .navigationBarsPadding()
-                .padding(end = 18.dp, bottom = if (hasBottomNavDock) 92.dp else 20.dp),
+                .padding(
+                    end = if (isWideLayout) 22.dp else 18.dp,
+                    bottom = when {
+                        isWideLayout && isCompactHeight -> 10.dp
+                        isWideLayout -> 14.dp
+                        else -> 92.dp
+                    },
+                ),
             enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.82f),
             exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
         ) {
@@ -3436,6 +3484,7 @@ private fun TopBar(
     itemCount: Int?,
     split: Boolean,
     searchOpen: Boolean,
+    compact: Boolean = false,
     onToggleSearch: () -> Unit,
     onToggleSplit: () -> Unit,
     onSort: () -> Unit,
@@ -3443,41 +3492,71 @@ private fun TopBar(
     inlineCenter: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val subText = when {
+        split -> "Dual pane"
+        itemCount != null -> pluralItems(itemCount)
+        else -> null
+    }
     Row(
-        modifier = modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp, end = 2.dp),
+        modifier = modifier.fillMaxWidth().padding(top = if (compact) 2.dp else 4.dp, start = 2.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (inlineCenter != null) 10.dp else 0.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (inlineCenter != null) 10.dp else 2.dp),
     ) {
-        Column(modifier = if (inlineCenter != null) Modifier else Modifier.weight(1f)) {
-            AnimatedContent(
-                targetState = title,
-                transitionSpec = {
-                    (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                        (fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 3 })
-                },
-                label = "topBarTitle",
-            ) { targetTitle ->
+        if (compact) {
+            Row(
+                modifier = if (inlineCenter != null) Modifier else Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
-                    text = targetTitle,
-                    style = MaterialTheme.typography.headlineSmall,
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (subText != null) {
+                    Text(
+                        text = subText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (split) CronosCyan else TextSecondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (split) CronosCyan.copy(alpha = 0.14f) else GlassWhite.copy(alpha = 0.07f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                    )
+                }
             }
-            val subText = when {
-                split -> "Dual pane"
-                itemCount != null -> pluralItems(itemCount)
-                else -> null
-            }
-            if (subText != null) {
-                Text(
-                    text = subText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (split) CronosCyan else TextSecondary,
-                    maxLines = 1,
-                )
+        } else {
+            Column(modifier = if (inlineCenter != null) Modifier else Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = title,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                            (fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 3 })
+                    },
+                    label = "topBarTitle",
+                ) { targetTitle ->
+                    Text(
+                        text = targetTitle,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (subText != null) {
+                    Text(
+                        text = subText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (split) CronosCyan else TextSecondary,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         if (inlineCenter != null) {

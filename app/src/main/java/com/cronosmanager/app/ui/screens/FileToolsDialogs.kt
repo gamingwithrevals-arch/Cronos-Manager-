@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -581,74 +582,114 @@ fun StorageAnalyzerDialog(
             }
             Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StorageUsageRing(fraction = displayFraction, size = 94.dp, strokeWidth = 10.dp)
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Internal Storage",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (displayTotal > 0L) "${formatBytes(displayUsed)} / ${formatBytes(displayTotal)}" else "Storage info unavailable",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                    Spacer(Modifier.height(9.dp))
-                    CategoryStackedBar(
-                        categories = report?.categories.orEmpty(),
-                        usedBytes = displayUsed,
-                        totalBytes = displayTotal,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
+            val analyzerCfg = LocalConfiguration.current
+            val isLandscapeSheet = analyzerCfg.screenWidthDp >= 600 && analyzerCfg.screenHeightDp < 540
+
+            val summaryBlock: @Composable (Boolean) -> Unit = { stacked ->
+                if (stacked) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(CronosBlue))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Used", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
-                        Text(formatBytes(displayUsed), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                        StorageUsageRing(fraction = displayFraction, size = 82.dp, strokeWidth = 9.dp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Internal Storage",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (displayTotal > 0L) "${formatBytes(displayUsed)} / ${formatBytes(displayTotal)}" else "Storage info unavailable",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        CategoryStackedBar(
+                            categories = report?.categories.orEmpty(),
+                            usedBytes = displayUsed,
+                            totalBytes = displayTotal,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(CronosBlue))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Used", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                            Text(formatBytes(displayUsed), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Free", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                            Text(formatBytes(displayFree), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                        }
                     }
-                    Spacer(Modifier.height(2.dp))
+                } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Free", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
-                        Text(formatBytes(displayFree), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                        StorageUsageRing(fraction = displayFraction, size = 94.dp, strokeWidth = 10.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Internal Storage",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (displayTotal > 0L) "${formatBytes(displayUsed)} / ${formatBytes(displayTotal)}" else "Storage info unavailable",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                            Spacer(Modifier.height(9.dp))
+                            CategoryStackedBar(
+                                categories = report?.categories.orEmpty(),
+                                usedBytes = displayUsed,
+                                totalBytes = displayTotal,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(CronosBlue))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Used", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                                Text(formatBytes(displayUsed), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Free", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
+                                Text(formatBytes(displayFree), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                AnalyzerTabPill("Overview", selected = tab == 0) { tab = 0 }
-                AnalyzerTabPill("Cache", selected = tab == 5) { tab = 5 }
-                AnalyzerTabPill("Map", selected = tab == 4) { tab = 4 }
-                AnalyzerTabPill("Folders", selected = tab == 1) { tab = 1 }
-                AnalyzerTabPill("Large", selected = tab == 2) { tab = 2 }
-                AnalyzerTabPill("Duplicates", selected = tab == 3) { tab = 3 }
+            val tabsStrip: @Composable () -> Unit = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AnalyzerTabPill("Overview", selected = tab == 0) { tab = 0 }
+                    AnalyzerTabPill("Cache", selected = tab == 5) { tab = 5 }
+                    AnalyzerTabPill("Map", selected = tab == 4) { tab = 4 }
+                    AnalyzerTabPill("Folders", selected = tab == 1) { tab = 1 }
+                    AnalyzerTabPill("Large", selected = tab == 2) { tab = 2 }
+                    AnalyzerTabPill("Duplicates", selected = tab == 3) { tab = 3 }
+                }
             }
-            Spacer(Modifier.height(10.dp))
 
             val data = report
             val tabOrder = listOf(0, 5, 4, 1, 2, 3)
-            Box(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 160.dp, max = 360.dp)) {
+            val tabContent: @Composable () -> Unit = {
+            Box(modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = if (isLandscapeSheet) 240.dp else 360.dp)) {
                 AnimatedContent(
                     targetState = if (data == null) -1 else tab,
                     transitionSpec = {
@@ -1236,8 +1277,36 @@ fun StorageAnalyzerDialog(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-            SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+            }
+
+            if (isLandscapeSheet) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(0.40f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        summaryBlock(true)
+                        SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+                    }
+                    Column(modifier = Modifier.weight(0.60f)) {
+                        tabsStrip()
+                        Spacer(Modifier.height(8.dp))
+                        tabContent()
+                    }
+                }
+            } else {
+                summaryBlock(false)
+                Spacer(Modifier.height(12.dp))
+                tabsStrip()
+                Spacer(Modifier.height(10.dp))
+                tabContent()
+                Spacer(Modifier.height(14.dp))
+                SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+            }
     }
 }
 
