@@ -80,6 +80,8 @@ import com.cronosmanager.app.service.ExtractionService
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.BottomNav
+import com.cronosmanager.app.ui.components.LocalFloatingFabHost
+import com.cronosmanager.app.ui.components.FloatingFabHost
 import com.cronosmanager.app.ui.components.SheetOverlayHost
 import com.cronosmanager.app.ui.components.LocalSheetOverlayHost
 import com.cronosmanager.app.ui.components.LocalContentHazeState
@@ -321,9 +323,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
     val contentHazeState = remember { HazeState() }
     val sheetHost = remember { SheetOverlayHost() }
+    val fabHost = remember { FloatingFabHost() }
     CompositionLocalProvider(
         LocalContentHazeState provides contentHazeState,
         LocalSheetOverlayHost provides sheetHost,
+        LocalFloatingFabHost provides fabHost,
     ) {
     Box(Modifier.fillMaxSize()) {
 
@@ -466,6 +470,12 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 hasActiveTasks = hasActiveTasks,
                 hazeState = contentHazeState,
             )
+        }
+
+        // Screen-provided smoked-blur FAB rendered outside Haze source (single GPU blur pass)
+        val activeFabSlot = fabHost.slot
+        if (sheetHost.entries.isEmpty() && activeFabSlot != null) {
+            activeFabSlot.draw(this, contentHazeState)
         }
 
         val snackbarBottom = when {
