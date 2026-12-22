@@ -2687,7 +2687,86 @@ private fun PaneView(
                         }
                         val selectedSet = sel.selected.toHashSet()
                         val highlightSet = RecentHighlightStore.paths.toHashSet()
-                        itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
+                        val isMediaGrid = category == Category.Images || category == Category.Movies
+                        if (isMediaGrid) {
+                            val cols = if (compact) 2 else 3
+                            val rows = data.entries.chunked(cols)
+                            itemsIndexed(rows, key = { _, row -> row.first().path }) { _, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    for (item in row) {
+                                        val isChecked = item.path in selectedSet
+                                        val isVideo = category == Category.Movies
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(if (isChecked) CronosCyan.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f))
+                                                .border(
+                                                    width = if (isChecked) 1.5.dp else 0.7.dp,
+                                                    color = if (isChecked) CronosCyan else GlassWhite.copy(alpha = 0.10f),
+                                                    shape = RoundedCornerShape(14.dp),
+                                                )
+                                                .bounceClick(pressedScale = 0.96f) {
+                                                    RecentHighlightStore.clear(item.path)
+                                                    if (compact) onActivate()
+                                                    if (sel.selecting) {
+                                                        toggleSelect(sel, item.path)
+                                                        sel.sourcePaneIndex = if (sel.selected.isEmpty()) null else paneIndex
+                                                    } else {
+                                                        onOpenFile(item)
+                                                    }
+                                                }
+                                                .padding(6.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(if (compact) 84.dp else 102.dp)
+                                                    .clip(RoundedCornerShape(10.dp)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                FileThumb(
+                                                    item = item,
+                                                    size = if (compact) 84.dp else 102.dp,
+                                                )
+                                                if (isVideo) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .padding(4.dp)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(Color.Black.copy(alpha = 0.65f))
+                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = formatBytes(item.size),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color.White,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(5.dp))
+                                            Text(
+                                                text = item.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    repeat(cols - row.size) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        } else itemsIndexed(data.entries, key = { _, item -> item.path }) { index, item ->
                             EntryRow(
                                 modifier = Modifier.animateItem(),
                                 item = item,

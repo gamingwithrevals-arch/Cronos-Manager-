@@ -249,7 +249,7 @@ fun ThemeScreen(
             }
         }
 
-        SectionLabel("Surface & Motion")
+        SectionLabel("Surface")
         GlassCard(modifier = Modifier.staggeredEntrance(2), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -280,21 +280,7 @@ fun ThemeScreen(
                     onCheckedChange = { AppPrefs.setAmoled(context, it) },
                 )
             }
-            Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Smooth animations", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                    Text("Spring transitions across tabs, cards and sheets.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                }
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = settings.animations,
-                    onCheckedChange = { viewModel.updateSettings(settings.copy(animations = it)) },
-                )
-            }
+
         }
     }
 }

@@ -151,7 +151,7 @@ fun SettingsScreen(
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
             ScreenHeader(
@@ -289,7 +289,7 @@ fun SettingsScreen(
                     enabled = accessStatus.rootAvailable,
                     onCheckedChange = { AppPrefs.setRootAccessEnabled(context, it) },
                 )
-                Spacer(Modifier.height(10.dp))
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Shizuku service", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
@@ -336,7 +336,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     Text(it, style = MaterialTheme.typography.bodySmall, color = Danger)
                 }
-                Spacer(Modifier.height(14.dp))
+                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))
                 val accConnected by CacheCleanerAccessibilityService.connected.collectAsState()
                 val accInSettings = remember(accessStatus, checkingAccess, accConnected) {
                     CacheCleanerAccessibilityService.isEnabledInSettings(context)
