@@ -1,7 +1,12 @@
 package com.cronosmanager.app.ui.viewer
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,10 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.RotateRight
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -287,6 +294,12 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
     val current = siblings.getOrElse(index) { path }
     var scale by remember(current) { mutableStateOf(1f) }
     var offset by remember(current) { mutableStateOf(Offset.Zero) }
+    var rotationDeg by remember(current) { mutableStateOf(0f) }
+    val animatedRotation by animateFloatAsState(
+        targetValue = rotationDeg,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "imgRotate",
+    )
 
     val decoded by produceState<kotlin.Result<ImageBitmap>?>(initialValue = null, current) {
         value = withContext(Dispatchers.IO) { runCatching { decodeForScreen(current, 2048) } }
@@ -315,6 +328,13 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                     color = TextSecondary,
                 )
             }
+            IconButton(onClick = { rotationDeg += 90f }) {
+                Icon(
+                    imageVector = Icons.Rounded.RotateRight,
+                    contentDescription = "Rotate image",
+                    tint = TextPrimary,
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
 
@@ -340,6 +360,7 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale
+                            rotationZ = animatedRotation
                             translationX = offset.x
                             translationY = offset.y
                         }
@@ -431,7 +452,30 @@ private fun decodeForScreen(path: String, maxSide: Int): ImageBitmap {
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    val bitmap = BitmapFactory.decodeFile(path, options)
+    val raw = BitmapFactory.decodeFile(path, options)
         ?: throw IllegalStateException("This image can't be shown.")
-    return bitmap.asImageBitmap()
+    val oriented = applyViewerExifOrientation(path, raw)
+    return oriented.asImageBitmap()
+}
+
+private fun applyViewerExifOrientation(path: String, bitmap: Bitmap): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.preScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.preScale(-1f, 1f) }
+        else -> return bitmap
+    }
+    return runCatching {
+        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        if (rotated != bitmap) bitmap.recycle()
+        rotated
+    }.getOrDefault(bitmap)
 }
