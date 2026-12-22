@@ -63,6 +63,7 @@ private class FastSocketFactory : SocketFactory() {
 class FtpRemote(
     private val host: String,
     private val port: Int,
+    private val password: String = "",
 ) : Closeable {
     private var client: FTPClient = newClient()
 
@@ -86,12 +87,21 @@ class FtpRemote(
                 if (!FTPReply.isPositiveCompletion(client.replyCode)) {
                     throw IOException("The other device did not answer. Check the IP and port.")
                 }
-                if (!client.login("anonymous", "")) {
-                    throw IOException("The other device refused the connection.")
+                val user = if (password.isEmpty()) "anonymous" else "cronos"
+                if (!client.login(user, password)) {
+                    val msg = if (client.replyCode == 530) {
+                        "Incorrect session PIN or password. Check the code shown on the sharing device."
+                    } else {
+                        "The other device refused the connection."
+                    }
+                    runCatching { client.disconnect() }
+                    throw AuthRejectedException(msg)
                 }
                 client.enterLocalPassiveMode()
                 client.setFileType(FTP.BINARY_FILE_TYPE)
                 return
+            } catch (e: AuthRejectedException) {
+                throw e
             } catch (e: IOException) {
                 lastError = e
                 runCatching { client.disconnect() }
@@ -249,3 +259,5 @@ class FtpRemote(
         runCatching { client.disconnect() }
     }
 }
+
+private class AuthRejectedException(message: String) : IOException(message)

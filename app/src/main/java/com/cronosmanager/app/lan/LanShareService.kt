@@ -20,6 +20,7 @@ import java.net.BindException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
+import java.security.SecureRandom
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +33,8 @@ object LanShare {
         val running: Boolean = false,
         val addresses: List<String> = emptyList(),
         val port: Int = DEFAULT_PORT,
+        val password: String? = null,
+        val readOnly: Boolean = false,
         val error: String? = null,
     )
 
@@ -46,6 +49,8 @@ object LanShare {
 class LanServerService : Service() {
     private var server: FtpServer? = null
     private var activePort: Int = LanShare.DEFAULT_PORT
+    private var activePassword: String? = null
+    private var activeReadOnly: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -57,11 +62,21 @@ class LanServerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        val requirePassword = intent?.getBooleanExtra(EXTRA_REQUIRE_PASSWORD, true) ?: true
+        val readOnly = intent?.getBooleanExtra(EXTRA_READ_ONLY, false) ?: false
         if (server == null) {
-            startSharing()
+            startSharing(requirePassword = requirePassword, readOnly = readOnly)
         } else {
             val addresses = localAddresses()
-            LanShare.publish(LanShare.Status(running = true, addresses = addresses, port = activePort))
+            LanShare.publish(
+                LanShare.Status(
+                    running = true,
+                    addresses = addresses,
+                    port = activePort,
+                    password = activePassword,
+                    readOnly = activeReadOnly,
+                ),
+            )
         }
         return START_STICKY
     }
@@ -76,7 +91,7 @@ class LanServerService : Service() {
         super.onDestroy()
     }
 
-    private fun startSharing() {
+    private fun startSharing(requirePassword: Boolean, readOnly: Boolean) {
         ensureChannel()
         promoteToForeground(notification("Starting…"))
 
@@ -93,12 +108,18 @@ class LanServerService : Service() {
 
         val addresses = localAddresses()
         val root = Environment.getExternalStorageDirectory()
+        val sessionPin = if (requirePassword) generateSessionPin() else null
         var boundPort = -1
         var lastError: Exception? = null
 
         for (candidate in LanShare.DEFAULT_PORT..(LanShare.DEFAULT_PORT + 8)) {
             try {
-                val ftp = FtpServer(root, candidate)
+                val ftp = FtpServer(
+                    root = root,
+                    port = candidate,
+                    password = sessionPin,
+                    readOnly = readOnly,
+                )
                 ftp.start()
                 server = ftp
                 boundPort = candidate
@@ -121,10 +142,29 @@ class LanServerService : Service() {
         }
 
         activePort = boundPort
+        activePassword = sessionPin
+        activeReadOnly = readOnly
         acquireLocks()
-        val label = addresses.firstOrNull()?.let { "ftp://$it:$boundPort" } ?: "Port $boundPort (no Wi-Fi)"
+        val modeTag = buildString {
+            append(if (sessionPin != null) "PIN protected" else "Open access")
+            if (readOnly) append(" · Read-only")
+        }
+        val label = addresses.firstOrNull()?.let { "ftp://$it:$boundPort · $modeTag" } ?: "Port $boundPort · $modeTag"
         promoteToForeground(notification(label))
-        LanShare.publish(LanShare.Status(running = true, addresses = addresses, port = boundPort))
+        LanShare.publish(
+            LanShare.Status(
+                running = true,
+                addresses = addresses,
+                port = boundPort,
+                password = sessionPin,
+                readOnly = readOnly,
+            ),
+        )
+    }
+
+    private fun generateSessionPin(): String {
+        val rng = SecureRandom()
+        return String.format(Locale.US, "%06d", rng.nextInt(1_000_000))
     }
 
     private fun stopSharing() {
@@ -135,6 +175,8 @@ class LanServerService : Service() {
     private fun release() {
         runCatching { server?.close() }
         server = null
+        activePassword = null
+        activeReadOnly = false
         runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
         wakeLock = null
         runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
@@ -229,8 +271,19 @@ class LanServerService : Service() {
         private const val NOTIFICATION_ID = 4201
         private const val WAKELOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
 
-        fun start(context: Context) {
-            runCatching { ContextCompat.startForegroundService(context, Intent(context, LanServerService::class.java)) }
+        private const val EXTRA_REQUIRE_PASSWORD = "extra_require_password"
+        private const val EXTRA_READ_ONLY = "extra_read_only"
+
+        fun start(
+            context: Context,
+            requirePassword: Boolean = true,
+            readOnly: Boolean = false,
+        ) {
+            val intent = Intent(context, LanServerService::class.java).apply {
+                putExtra(EXTRA_REQUIRE_PASSWORD, requirePassword)
+                putExtra(EXTRA_READ_ONLY, readOnly)
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun stop(context: Context) {

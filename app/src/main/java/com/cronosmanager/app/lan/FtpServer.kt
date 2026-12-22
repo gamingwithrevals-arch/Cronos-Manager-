@@ -14,6 +14,7 @@ import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -21,24 +22,36 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 const val TRANSFER_BUFFER = 1024 * 1024
 const val SOCKET_BUFFER = 4 * 1024 * 1024
+const val DEFAULT_MAX_FTP_CONNECTIONS = 8
 
 class FtpServer(
     private val root: File,
     private val port: Int,
+    private val password: String? = null,
+    private val readOnly: Boolean = false,
+    maxConnections: Int = DEFAULT_MAX_FTP_CONNECTIONS,
 ) : Closeable {
+    private val connectionLimit = maxConnections.coerceIn(1, 32)
     private val running = AtomicBoolean(false)
+    private val activeConnections = AtomicInteger(0)
     private var listener: ServerSocket? = null
     private var workers: ExecutorService? = null
+
+    val boundPort: Int
+        get() = listener?.localPort ?: port
 
     fun start() {
         check(running.compareAndSet(false, true)) { "Server is already running" }
         val server = ServerSocket()
         server.reuseAddress = true
         server.bind(InetSocketAddress(port))
-        val pool = Executors.newCachedThreadPool()
+        val pool = Executors.newFixedThreadPool(connectionLimit) { runnable ->
+            Thread(runnable, "ftp-worker").apply { isDaemon = true }
+        }
         listener = server
         workers = pool
         Thread({ acceptLoop(server, pool) }, "ftp-accept").apply {
@@ -54,7 +67,34 @@ class FtpServer(
             } catch (_: Exception) {
                 break
             }
-            pool.execute { FtpSession(client, root).run() }
+            val current = activeConnections.incrementAndGet()
+            if (current > connectionLimit) {
+                activeConnections.decrementAndGet()
+                runCatching {
+                    client.getOutputStream().write("421 Too many active connections. Try again later.
+".toByteArray(Charsets.UTF_8))
+                    client.getOutputStream().flush()
+                }
+                runCatching { client.close() }
+                continue
+            }
+            try {
+                pool.execute {
+                    try {
+                        FtpSession(
+                            control = client,
+                            root = root,
+                            requiredPassword = password?.takeIf { it.isNotEmpty() },
+                            readOnly = readOnly,
+                        ).run()
+                    } finally {
+                        activeConnections.decrementAndGet()
+                    }
+                }
+            } catch (_: Exception) {
+                activeConnections.decrementAndGet()
+                runCatching { client.close() }
+            }
         }
     }
 
@@ -70,11 +110,14 @@ class FtpServer(
 private class FtpSession(
     private val control: Socket,
     private val root: File,
+    private val requiredPassword: String?,
+    private val readOnly: Boolean,
 ) {
     private val reader = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
     private val writer = BufferedWriter(OutputStreamWriter(control.getOutputStream(), Charsets.UTF_8))
     private val dateFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM dd HH:mm", Locale.US)
     private var loggedIn = false
+    private var failedAuthAttempts = 0
     private var cwd = "/"
     private var passive: ServerSocket? = null
     private var renameFrom: File? = null
@@ -102,17 +145,39 @@ private class FtpSession(
 
     private fun handle(command: String, argument: String): Boolean {
         when (command) {
-            "USER" -> reply(331, "Any password works")
+            "USER" -> {
+                if (requiredPassword == null) {
+                    reply(331, "Anonymous login allowed")
+                } else {
+                    reply(331, "Session PIN required")
+                }
+            }
             "PASS" -> {
-                loggedIn = true
-                reply(230, "Logged in")
+                if (requiredPassword == null || constantTimeEquals(argument, requiredPassword)) {
+                    loggedIn = true
+                    failedAuthAttempts = 0
+                    reply(230, "Logged in")
+                } else {
+                    loggedIn = false
+                    failedAuthAttempts += 1
+                    if (failedAuthAttempts >= MAX_FAILED_LOGINS) {
+                        reply(421, "Too many failed login attempts")
+                        return false
+                    }
+                    reply(530, "Incorrect session PIN or password")
+                }
             }
             "QUIT" -> {
                 reply(221, "Goodbye")
                 return false
             }
             "SYST" -> reply(215, "UNIX Type: L8")
-            "FEAT" -> send("211-Features\r\n UTF8\r\n SIZE\r\n REST STREAM\r\n211 End\r\n")
+            "FEAT" -> send("211-Features
+ UTF8
+ SIZE
+ REST STREAM
+211 End
+")
             "NOOP", "TYPE", "OPTS" -> reply(200, "OK")
             else -> if (!loggedIn) reply(530, "Please log in first") else authorised(command, argument)
         }
@@ -121,7 +186,7 @@ private class FtpSession(
 
     private fun authorised(command: String, argument: String) {
         when (command) {
-            "PWD", "XPWD" -> reply(257, "\"$cwd\" is the current folder")
+            "PWD", "XPWD" -> reply(257, ""$cwd" is the current folder")
             "CWD", "CDUP" -> {
                 val virtual = normalize(if (command == "CDUP") ".." else argument)
                 val dir = virtual?.let { target(it) }
@@ -144,38 +209,65 @@ private class FtpSession(
             }
             "LIST", "NLST" -> listFolder(namesOnly = command == "NLST", argument = argument)
             "RETR" -> retrieve(argument)
-            "STOR" -> store(argument)
+            "STOR" -> {
+                if (readOnly) {
+                    reply(550, "Read-only mode is enabled")
+                } else {
+                    store(argument)
+                }
+            }
             "DELE" -> {
-                val file = target(argument)
-                if (file != null && file.isFile && file.delete()) reply(250, "Deleted")
-                else reply(550, "Could not delete that file")
+                if (readOnly) {
+                    reply(550, "Read-only mode is enabled")
+                } else {
+                    val file = target(argument)
+                    if (file != null && file.isFile && file.delete()) reply(250, "Deleted")
+                    else reply(550, "Could not delete that file")
+                }
             }
             "MKD", "XMKD" -> {
-                val dir = target(argument)
-                if (dir != null && !dir.exists() && dir.mkdir()) reply(257, "\"$argument\" created")
-                else reply(550, "Could not create that folder")
+                if (readOnly) {
+                    reply(550, "Read-only mode is enabled")
+                } else {
+                    val dir = target(argument)
+                    if (dir != null && !dir.exists() && dir.mkdir()) reply(257, ""$argument" created")
+                    else reply(550, "Could not create that folder")
+                }
             }
             "RMD", "XRMD" -> {
-                val dir = target(argument)
-                val empty = dir != null && dir.isDirectory && dir.list()?.isEmpty() == true
-                if (dir != null && empty && dir.delete()) reply(250, "Folder removed")
-                else reply(550, "Could not remove the folder (it must be empty)")
+                if (readOnly) {
+                    reply(550, "Read-only mode is enabled")
+                } else {
+                    val dir = target(argument)
+                    val empty = dir != null && dir.isDirectory && dir.list()?.isEmpty() == true
+                    if (dir != null && empty && dir.delete()) reply(250, "Folder removed")
+                    else reply(550, "Could not remove the folder (it must be empty)")
+                }
             }
             "RNFR" -> {
-                val file = target(argument)
-                if (file != null && file.exists()) {
-                    renameFrom = file
-                    reply(350, "Ready for the new name")
+                if (readOnly) {
+                    reply(550, "Read-only mode is enabled")
                 } else {
-                    reply(550, "No such file or folder")
+                    val file = target(argument)
+                    if (file != null && file.exists()) {
+                        renameFrom = file
+                        reply(350, "Ready for the new name")
+                    } else {
+                        reply(550, "No such file or folder")
+                    }
                 }
             }
             "RNTO" -> {
-                val from = renameFrom
-                val to = target(argument)
-                renameFrom = null
-                if (from != null && to != null && !to.exists() && from.renameTo(to)) reply(250, "Renamed")
-                else reply(553, "Could not rename")
+                if (readOnly) {
+                    renameFrom = null
+                    reply(550, "Read-only mode is enabled")
+                } else {
+                    val from = renameFrom
+                    val to = target(argument)
+                    renameFrom = null
+                    if (from != null && to != null && !to.exists() && from.renameTo(to)) reply(250, "Renamed")
+                    else reply(553, "Could not rename")
+                }
             }
             "SIZE" -> {
                 val file = target(argument)
@@ -201,8 +293,11 @@ private class FtpSession(
         val sorted = children.sortedBy { it.name.lowercase(Locale.ROOT) }
         val text = StringBuilder(sorted.size * 72).apply {
             for (child in sorted) {
-                if (child.name.endsWith(".cronos-part")) continue
-                append(if (namesOnly) child.name else unixLine(child)).append("\r\n")
+                if (child.name.startsWith(".cronos-part-") || child.name.startsWith(".cronos-bak-") || child.name.endsWith(".cronos-part")) {
+                    continue
+                }
+                append(if (namesOnly) child.name else unixLine(child)).append("
+")
             }
         }.toString()
         data("Opening data connection for the listing", "Listing sent") { socket ->
@@ -266,11 +361,12 @@ private class FtpSession(
 
     private fun openPassive() {
         closePassive()
-        val server = ServerSocket(0)
+        val bindAddr = control.localAddress
+        val server = ServerSocket(0, 8, bindAddr)
         runCatching { server.receiveBufferSize = SOCKET_BUFFER }
         server.soTimeout = 15_000
         passive = server
-        val address = (control.localAddress as? Inet4Address)?.address ?: ByteArray(4)
+        val address = (bindAddr as? Inet4Address)?.address ?: ByteArray(4)
         val ip = address.joinToString(",") { (it.toInt() and 0xff).toString() }
         val port = server.localPort
         reply(227, "Entering Passive Mode ($ip,${port shr 8},${port and 0xff})")
@@ -347,16 +443,24 @@ private class FtpSession(
 
     private fun unixLine(file: File): String {
         val type = if (file.isDirectory) "d" else "-"
-        val perms = if (file.isDirectory) "rwxr-xr-x" else "rw-r--r--"
+        val perms = if (file.isDirectory) "rwxr-xr-x" else if (readOnly) "r--r--r--" else "rw-r--r--"
         val size = if (file.isDirectory) 4096L else file.length()
         val date = Instant.ofEpochMilli(file.lastModified()).atZone(ZoneId.systemDefault()).format(dateFormat)
         return "$type$perms 1 owner group ${size.toString().padStart(12)} $date ${file.name}"
     }
 
-    private fun reply(code: Int, message: String) = send("$code $message\r\n")
+    private fun reply(code: Int, message: String) = send("$code $message
+")
 
     private fun send(text: String) {
         writer.write(text)
         writer.flush()
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean =
+        MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+
+    companion object {
+        private const val MAX_FAILED_LOGINS = 5
     }
 }
