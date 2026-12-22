@@ -11,8 +11,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.ExitTransition
@@ -22,7 +20,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -79,6 +76,8 @@ import com.cronosmanager.app.service.ExtractionService
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.BottomNav
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.GlassModalCard
@@ -448,8 +447,9 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 }
             }
         } else {
+            val hazeState = remember { HazeState() }
             Box(Modifier.fillMaxSize()) {
-                navHostContent(Modifier.fillMaxSize())
+                navHostContent(Modifier.fillMaxSize().hazeSource(state = hazeState))
                 AnimatedVisibility(
                     visible = currentTab != null,
                     modifier = Modifier.align(Alignment.BottomCenter),
@@ -460,6 +460,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         selected = currentTab ?: lastTab,
                         onSelect = { navigateTab(nav, it) },
                         hasActiveTasks = hasActiveTasks,
+                        hazeState = hazeState,
                     )
                 }
             }
