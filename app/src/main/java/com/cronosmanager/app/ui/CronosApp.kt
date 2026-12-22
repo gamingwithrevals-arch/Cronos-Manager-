@@ -38,6 +38,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import com.cronosmanager.app.service.ExtractionService
 import com.cronosmanager.app.service.etaText
 import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.BottomNav
+import com.cronosmanager.app.ui.components.LocalHazeState
 import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
@@ -311,11 +313,15 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         }
     }
 
+    val bgHazeState = remember { HazeState() }
+    CompositionLocalProvider(LocalHazeState provides bgHazeState) {
     Box(Modifier.fillMaxSize()) {
-        when {
-            AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-            AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
-            else -> LiquidBackground(animate = animateNav)
+        Box(Modifier.fillMaxSize().haze(state = bgHazeState)) {
+            when {
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
+                else -> LiquidBackground(animate = animateNav)
+            }
         }
 
         val configuration = LocalConfiguration.current
@@ -520,6 +526,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         ) {
             CheckingOverlay()
         }
+    }
     }
 
     if (xapkState.active || xapkState.done || xapkState.error != null) {
