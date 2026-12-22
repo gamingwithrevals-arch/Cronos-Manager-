@@ -1312,6 +1312,30 @@ fn check_same_selection(journal: &Journal, given: &[PathBuf]) -> Result<()> {
 /// planted journal can name it as easily as the app does. Without the
 /// record the journal is never followed, whatever its format says: a
 /// planted one can claim to come from a release that kept no record.
+/// Explicitly trusts and records an existing untracked journal next to `archive`
+/// after the user confirms they started the extraction (e.g. in legacy Cronos Zip
+/// or before reinstalling). Refuses symlinks and system directories for safety.
+pub fn adopt_untracked_journal(archive: &Path) -> Result<PathBuf> {
+    let (primary, paths) = locate(archive)?;
+    let (journal, _) = Journal::load(&paths)?;
+    refuse_linked_default(&journal.output)?;
+    let out_str = journal.output.to_string_lossy();
+    if out_str.starts_with("/system")
+        || out_str.starts_with("/vendor")
+        || out_str.starts_with("/proc")
+        || out_str.starts_with("/sys")
+        || out_str.starts_with("/data/data")
+        || out_str.starts_with("/data/user")
+    {
+        bail!(
+            "Refused to adopt extraction targeting protected system path: {}",
+            journal.output.display()
+        );
+    }
+    crate::chosen::remember(&primary, &journal.output, None, None, Vec::new())?;
+    Ok(journal.output)
+}
+
 pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result<()> {
     let one_file = crate::archive::extracts_one_file(&journal.format);
     let default = default_output_for(primary, &journal.format);
@@ -1341,7 +1365,7 @@ pub fn check_output(journal: &Journal, primary: &Path, given: &Output) -> Result
     }
     let paths = Paths::for_archive(primary);
     bail!(
-        "{} has progress files next to it for an extraction to {}, but HatchZip on this computer \
+        "{} has progress files next to it for an extraction to {}, but Cronos Manager on this device \
          has no record of starting it, so they were not used. If you did not start this \
          extraction, delete {}. Nothing was modified",
         primary.display(),
