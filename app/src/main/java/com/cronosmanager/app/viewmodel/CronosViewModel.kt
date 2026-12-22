@@ -467,6 +467,20 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         repository.cancel()
     }
 
+    fun adoptUntrackedAndResume(archivePath: String) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repository.adoptJournal(archivePath) }
+                appendLog("Adopted existing extraction progress. Resuming safely…")
+                startExtraction()
+            } catch (error: EngineException) {
+                _effects.tryEmit(UiEffect.Message(error.message))
+            } catch (error: Exception) {
+                _effects.tryEmit(UiEffect.Message(error.message ?: "Could not adopt existing extraction."))
+            }
+        }
+    }
+
     fun restoreArchive() {
         val check = currentCheck ?: return
         val config = RestoreConfig(
