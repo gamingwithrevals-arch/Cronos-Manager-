@@ -92,8 +92,12 @@ object ExternalArchiveBridge {
  * and native hardware GPU blur (AOSP Cross-Window Blur on Pixel/Xiaomi/OnePlus + Samsung One UI
  * SemBlurInfo on Galaxy devices), with a Fullscreen button to jump into Cronos Manager.
  */
+private data class IncomingArchiveRequest(val uri: Uri, val seq: Long)
+
 class QuickExtractActivity : ComponentActivity() {
     private val blurTierState = mutableStateOf(WindowBlurTier.None)
+    private val activeRequestState = mutableStateOf<IncomingArchiveRequest?>(null)
+    private var requestSeq: Long = 0L
     private var unbindBlur: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,11 +116,12 @@ class QuickExtractActivity : ComponentActivity() {
             onTierChanged = { tier -> blurTierState.value = tier },
         )
 
-        val uri = extractUri(intent)
-        if (uri == null) {
-            finish()
+        val initialUri = extractUri(intent)
+        if (initialUri == null) {
+            closeActivity()
             return
         }
+        activeRequestState.value = IncomingArchiveRequest(initialUri, ++requestSeq)
 
         setContent {
             CronosManagerTheme {
@@ -125,6 +130,7 @@ class QuickExtractActivity : ComponentActivity() {
                 KeepScreenOn(active = extraction.running)
                 val sheetHost = remember { SheetOverlayHost() }
                 val activeBlurTier = blurTierState.value
+                val request = activeRequestState.value
                 var resolvedPath by remember { mutableStateOf<String?>(null) }
                 var resolveFailed by remember { mutableStateOf(false) }
                 var dismissed by remember { mutableStateOf(false) }
@@ -134,14 +140,29 @@ class QuickExtractActivity : ComponentActivity() {
                 fun dismissPopup() {
                     if (!dismissed) {
                         dismissed = true
-                        finish()
+                        closeActivity()
                     }
                 }
 
-                LaunchedEffect(uri) {
+                LaunchedEffect(request) {
+                    if (request == null) {
+                        dismissPopup()
+                        return@LaunchedEffect
+                    }
+                    if (vm.extraction.value.running) {
+                        return@LaunchedEffect
+                    }
+                    if (request.seq > 1L) {
+                        vm.resetExtraction()
+                    }
+                    resolvedPath = null
+                    resolveFailed = false
+                    dismissed = false
+                    passwordDialog = false
+                    wrongPassword = false
                     try {
                         val resolved = withContext(Dispatchers.IO) {
-                            UriResolver.resolveToLocalFile(this@QuickExtractActivity, uri)
+                            UriResolver.resolveToLocalFile(this@QuickExtractActivity, request.uri)
                         }
                         if (resolved != null) {
                             resolvedPath = resolved.absolutePath
@@ -302,6 +323,23 @@ class QuickExtractActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val nextUri = extractUri(intent)
+        if (nextUri != null) {
+            activeRequestState.value = IncomingArchiveRequest(nextUri, ++requestSeq)
+        }
+    }
+
+    private fun closeActivity() {
+        if (isTaskRoot) {
+            finishAndRemoveTask()
+        } else {
+            finish()
         }
     }
 
