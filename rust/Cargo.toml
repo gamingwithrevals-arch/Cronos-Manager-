@@ -3,7 +3,7 @@ resolver = "3"
 members = ["hatchzip-core", "cronoszip-jni"]
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
@@ -11,6 +11,34 @@ panic = "abort"
 
 [profile.release.build-override]
 strip = false
+
+# Keep hot compression, hashing, and encryption inner loops at full speed (-O3)
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.libz-rs-sys]
+opt-level = 3
+
+[profile.release.package.zstd]
+opt-level = 3
+
+[profile.release.package.bzip2]
+opt-level = 3
+
+[profile.release.package.lzma-rust2]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.blake2s_simd]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
 
 [profile.dev.package."*"]
 opt-level = 2
