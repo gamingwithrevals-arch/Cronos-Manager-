@@ -9,25 +9,22 @@ import java.util.Locale
 
 data class FileAttrSnapshot(
     val readOnly: Boolean,
-    val isSharedFuse: Boolean,
-    val supportsChmod: Boolean,
+    val canLockReadOnly: Boolean,
     val hasConfigBackup: Boolean,
     val backupTimestamp: Long,
 )
 
 sealed interface ReadOnlyResult {
     data class Applied(val readOnly: Boolean, val viaImmutable: Boolean = false) : ReadOnlyResult
-    data class FuseBlocked(val message: String) : ReadOnlyResult
     data class Failed(val message: String) : ReadOnlyResult
 }
 
 /**
- * Verified Read-Only attribute manager + 1-tap Config Backup/Restore for game .ini/.cfg files.
+ * Root-backed Read-Only / Immutable file lock + universal 1-tap Config Backup & Restore.
  *
- * Unlike naive chmod toggles, every write-bit change is immediately re-verified via Os.stat()
- * so Android 11+ FUSE shared storage (/storage/emulated/0) never fakes a read-only state.
- * Works natively on Linux/ext4 paths (Winlator/Bannerlator/GameHub Wine drive_c, Termux,
- * Android/data via Shizuku/Root) and supports optional Root `chattr +i` immutable locking.
+ * Android 11+ shared storage (FUSE) and SAF providers block non-root chmod, so the Read-only
+ * lock option is strictly gated on active Root access and targets the underlying ext4/f2fs
+ * backing path (`/data/media/0/...`) with `chmod a-w` + `chattr +i` for true enforcement.
  */
 object FileAttributes {
     private val CONFIG_EXTS = setOf(
@@ -39,89 +36,83 @@ object FileAttributes {
         if (sizeBytes > 4L * 1024L * 1024L) return false
         val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         if (ext in CONFIG_EXTS) return true
-        // Extensionless game config files (e.g. ENGINESETTINGS, settings, options)
         return !fileName.contains('.') && sizeBytes in 1L..(512L * 1024L)
     }
 
-    fun isSharedStoragePath(path: String): Boolean {
+    fun canUseReadOnlyLock(path: String): Boolean =
+        !SafStorage.isSaf(path) && AppPrefs.rootAccessEnabled && PrivilegedFileAccess.isRootActive()
+
+    /** Maps Android FUSE shared storage paths to their real ext4/f2fs backing path for Root chattr/chmod. */
+    private fun rootBackingPath(path: String): String {
         val norm = path.trim()
-        return norm.startsWith("/storage/emulated/") || norm.startsWith("/sdcard/")
+        return when {
+            norm.startsWith("/storage/emulated/") -> "/data/media/" + norm.removePrefix("/storage/emulated/")
+            norm == "/sdcard" -> "/data/media/0"
+            norm.startsWith("/sdcard/") -> "/data/media/0/" + norm.removePrefix("/sdcard/")
+            else -> norm
+        }
     }
 
-    fun isReadOnlyNow(path: String): Boolean = runCatching {
-        (Os.stat(path).st_mode and OsConstants.S_IWUSR) == 0
-    }.getOrElse {
-        val f = File(path)
-        f.exists() && !f.canWrite()
+    private fun isImmutableViaRoot(backingPath: String): Boolean {
+        if (!PrivilegedFileAccess.isRootActive()) return false
+        val quoted = "'" + backingPath.replace("'", "'\\''") + "'"
+        val out = PrivilegedFileAccess.runElevatedShell("lsattr -d $quoted 2>/dev/null").getOrNull().orEmpty().trim()
+        val attrs = out.substringBefore(' ', "")
+        return attrs.contains('i')
+    }
+
+    fun isReadOnlyNow(path: String): Boolean {
+        if (PrivilegedFileAccess.isRootActive()) {
+            val backing = rootBackingPath(path)
+            if (isImmutableViaRoot(backing)) return true
+            val quoted = "'" + backing.replace("'", "'\\''") + "'"
+            val modeOct = PrivilegedFileAccess.runElevatedShell("stat -c %a $quoted 2>/dev/null").getOrNull()?.trim()
+            val ownerDigit = modeOct?.takeIf { it.length >= 3 }?.let { it[it.length - 3].digitToIntOrNull() }
+            if (ownerDigit != null) return (ownerDigit and 2) == 0
+        }
+        return runCatching {
+            (Os.stat(path).st_mode and OsConstants.S_IWUSR) == 0
+        }.getOrElse {
+            val f = File(path)
+            f.exists() && !f.canWrite()
+        }
     }
 
     fun inspect(context: Context, path: String, isDirectory: Boolean): FileAttrSnapshot {
         val backupFile = if (!isDirectory) backupFileFor(context, path) else null
         val hasBackup = backupFile?.isFile == true
         val backupTs = if (hasBackup) backupFile?.lastModified() ?: 0L else 0L
-        val ro = isReadOnlyNow(path)
-        val fuse = isSharedStoragePath(path)
+        val canLock = canUseReadOnlyLock(path)
+        val ro = if (canLock) isReadOnlyNow(path) else false
         return FileAttrSnapshot(
             readOnly = ro,
-            isSharedFuse = fuse,
-            supportsChmod = !SafStorage.isSaf(path),
+            canLockReadOnly = canLock,
             hasConfigBackup = hasBackup,
             backupTimestamp = backupTs,
         )
     }
 
     fun setReadOnly(path: String, readOnly: Boolean): ReadOnlyResult {
-        if (SafStorage.isSaf(path)) {
-            return ReadOnlyResult.Failed("Mounted app storage does not expose POSIX write permissions.")
+        if (!canUseReadOnlyLock(path)) {
+            return ReadOnlyResult.Failed("Root access is required to lock files read-only.")
         }
-        val file = File(path)
-        // Step 1: Try direct POSIX Os.chmod (works natively in ext4/container/app-private storage)
-        val directTried = runCatching {
-            val mode = Os.stat(path).st_mode
-            val writeBits = OsConstants.S_IWUSR or OsConstants.S_IWGRP or OsConstants.S_IWOTH
-            val newMode = if (readOnly) mode and writeBits.inv() else mode or OsConstants.S_IWUSR
-            Os.chmod(path, newMode)
-            true
-        }.getOrElse {
-            runCatching { file.setWritable(!readOnly, true) }.getOrDefault(false)
-        }
-
-        if (directTried && isReadOnlyNow(path) == readOnly) {
-            return ReadOnlyResult.Applied(readOnly)
-        }
-
-        // Step 2: If Shizuku or Root is active, apply via elevated shell (+ chattr +i on Root when locking)
-        if (PrivilegedFileAccess.canUseElevatedAccess()) {
-            val quoted = "'" + path.replace("'", "'\\''") + "'"
-            val cmd = if (readOnly) {
-                if (PrivilegedFileAccess.isRootActive()) {
-                    "chmod a-w $quoted && (chattr +i $quoted 2>/dev/null || true)"
-                } else {
-                    "chmod a-w $quoted"
-                }
-            } else {
-                if (PrivilegedFileAccess.isRootActive()) {
-                    "(chattr -i $quoted 2>/dev/null || true) && chmod u+w $quoted"
-                } else {
-                    "chmod u+w $quoted"
-                }
-            }
-            val elevated = PrivilegedFileAccess.runElevatedShell(cmd)
-            if (elevated.isSuccess) {
-                val nowRo = isReadOnlyNow(path)
-                if (nowRo == readOnly) {
-                    return ReadOnlyResult.Applied(readOnly, viaImmutable = PrivilegedFileAccess.isRootActive() && readOnly)
-                }
-            }
-        }
-
-        // Step 3: Honest FUSE feedback — never fake an ON switch!
-        return if (isSharedStoragePath(path)) {
-            ReadOnlyResult.FuseBlocked(
-                "Android's shared storage (FUSE) blocks chmod without Root. Read-only works inside Linux/container folders — use Save Config Backup below to protect this file here.",
-            )
+        val backing = rootBackingPath(path)
+        val quoted = "'" + backing.replace("'", "'\\''") + "'"
+        val cmd = if (readOnly) {
+            "chmod a-w $quoted && (chattr +i $quoted 2>/dev/null || true)"
         } else {
-            ReadOnlyResult.Failed("Could not change Read-only permission on this file.")
+            "(chattr -i $quoted 2>/dev/null || true) && chmod u+w $quoted"
+        }
+        val res = PrivilegedFileAccess.runElevatedShell(cmd)
+        if (res.isFailure) {
+            return ReadOnlyResult.Failed(res.exceptionOrNull()?.message ?: "Could not update file lock via Root.")
+        }
+        val nowRo = isReadOnlyNow(path)
+        return if (nowRo == readOnly) {
+            val imm = readOnly && isImmutableViaRoot(backing)
+            ReadOnlyResult.Applied(readOnly = readOnly, viaImmutable = imm)
+        } else {
+            ReadOnlyResult.Failed("Filesystem refused the read-only attribute on this path.")
         }
     }
 
@@ -141,16 +132,12 @@ object FileAttributes {
         val bak = backupFileFor(context, path)
         if (!bak.isFile) throw IllegalStateException("No saved backup found for this file.")
         val dst = File(path)
-        if (isReadOnlyNow(path)) {
+        if (canUseReadOnlyLock(path) && isReadOnlyNow(path)) {
             setReadOnly(path, false)
         }
         bak.inputStream().use { input ->
             dst.outputStream().use { output -> input.copyTo(output, 32 * 1024) }
         }
-    }
-
-    fun deleteConfigBackup(context: Context, path: String) {
-        runCatching { backupFileFor(context, path).delete() }
     }
 
     private fun backupFileFor(context: Context, path: String): File {
