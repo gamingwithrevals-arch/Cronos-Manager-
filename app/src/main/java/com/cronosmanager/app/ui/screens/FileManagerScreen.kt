@@ -924,7 +924,6 @@ fun FileManagerScreen(
     onBackToHome: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val root = internalRoot()
@@ -3035,6 +3034,7 @@ private fun PaneView(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val category = pane.category
     val listState = rememberLazyListState()
