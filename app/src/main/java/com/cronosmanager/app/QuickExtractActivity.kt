@@ -2,6 +2,7 @@ package com.cronosmanager.app
 
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -103,6 +104,7 @@ class QuickExtractActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
 
+        window.setFormat(PixelFormat.TRANSLUCENT)
         unbindBlur = NativeWindowBlur.bindCrossWindowBlur(
             context = this,
             window = window,
@@ -192,26 +194,31 @@ class QuickExtractActivity : ComponentActivity() {
                             val cardBg = when {
                                 AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
                                 IsLightTheme -> androidx.compose.ui.graphics.Color(0xFFF2F5FA).copy(
-                                    alpha = if (loadingHasBlur) 0.76f else 0.97f,
+                                    alpha = if (loadingHasBlur) 0.66f else 0.97f,
                                 )
-                                loadingHasBlur -> androidx.compose.ui.graphics.Color(0xFF05070C).copy(alpha = 0.58f)
+                                loadingHasBlur -> androidx.compose.ui.graphics.Color(0xFF05070C).copy(alpha = 0.42f)
                                 else -> androidx.compose.ui.graphics.Color(0xFF0A0C12).copy(alpha = 0.97f)
+                            }
+                            val loadingCardMod = if (loadingHasBlur) {
+                                Modifier
+                                    .clip(cardShape)
+                                    .background(cardBg)
+                                    .border(1.dp, cardBorder, cardShape)
+                            } else {
+                                Modifier
+                                    .shadow(elevation = 20.dp, shape = cardShape, clip = false)
+                                    .clip(cardShape)
+                                    .background(cardBg)
+                                    .border(1.dp, cardBorder, cardShape)
                             }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = if (IsLightTheme) 0.24f else 0.44f))
+                                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = if (IsLightTheme) 0.20f else 0.36f))
                                     .padding(24.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .widthIn(max = 330.dp)
-                                        .shadow(elevation = 20.dp, shape = cardShape, clip = false)
-                                        .clip(cardShape)
-                                        .background(cardBg)
-                                        .border(1.dp, cardBorder, cardShape),
-                                ) {
+                                Box(modifier = Modifier.widthIn(max = 330.dp)) {
                                     if (loadingUseSem) {
                                         SamsungSemBlurBackdrop(
                                             enabled = true,
@@ -221,7 +228,7 @@ class QuickExtractActivity : ComponentActivity() {
                                         )
                                     }
                                     Row(
-                                        modifier = Modifier.padding(20.dp),
+                                        modifier = loadingCardMod.padding(20.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         CircularProgressIndicator(
