@@ -214,20 +214,23 @@ fun ArchivePlanCard(
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PlanLegendDot(
                     color = if (plan.fits) CronosCyan else Danger,
                     label = "Peak ${formatBytes(plan.needed)}",
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 PlanLegendDot(
                     color = Warning,
                     label = "Reserve ${formatBytes(plan.keepFree)}",
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 PlanLegendDot(
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = TextPrimary.copy(alpha = 0.72f),
                     label = "Free ${formatBytes(plan.free)}",
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
 
@@ -291,16 +294,25 @@ fun ArchivePlanCard(
 }
 
 @Composable
-private fun PlanLegendDot(color: Color, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
-        Spacer(Modifier.width(5.dp))
+private fun PlanLegendDot(
+    color: Color,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(4.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
-            fontSize = 10.sp,
+            fontSize = 9.5.sp,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

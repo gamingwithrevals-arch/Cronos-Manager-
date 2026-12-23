@@ -152,6 +152,7 @@ import com.cronosmanager.app.data.CompressionTaskState
 import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.ConflictPolicy
 import com.cronosmanager.app.data.FileDetails
+import com.cronosmanager.app.data.FolderMeasure
 import com.cronosmanager.app.data.FileItem
 import com.cronosmanager.app.data.FileListing
 import com.cronosmanager.app.data.FileOperations
@@ -209,6 +210,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
@@ -241,6 +243,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -266,6 +269,10 @@ private object FolderSizeCache {
         val computed = FileTools.folderSize(File(path))
         cache[path] = Entry(modified, System.currentTimeMillis(), computed)
         return computed
+    }
+
+    fun put(path: String, modified: Long, bytes: Long) {
+        cache[path] = Entry(modified, System.currentTimeMillis(), bytes)
     }
 
     fun clear() {
@@ -4532,23 +4539,127 @@ private fun InfoDialog(
     onCopied: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val details by produceState<FileDetails?>(initialValue = null, item.path) {
-        value = withContext(Dispatchers.IO) { FileTools.details(item.path) }
+    val cachedDirSize = remember(item.path, item.modified, item.directory) {
+        if (item.directory) FolderSizeCache.cached(item.path, item.modified) else null
     }
-    val canHash = !item.directory && !SafStorage.isSaf(item.path) && File(item.path).canRead()
-    val checksums by produceState<FileChecksums?>(initialValue = null, item.path, canHash) {
-        value = if (canHash) {
-            withContext(Dispatchers.IO) { runCatching { computeFileChecksums(File(item.path)) }.getOrNull() }
+    var quickDetails by remember(item.path) { mutableStateOf<FileDetails?>(null) }
+    val liveMeasureFlow = remember(item.path) { MutableStateFlow<FolderMeasure?>(null) }
+    val liveMeasure by liveMeasureFlow.collectAsState()
+    var scanning by remember(item.path) { mutableStateOf(item.directory && cachedDirSize == null) }
+
+    LaunchedEffect(item.path) {
+        val job = currentCoroutineContext()[Job]
+        val cancelled: () -> Boolean = { job?.isActive == false }
+        val isSaf = SafStorage.isSaf(item.path)
+        try {
+            // Phase 1: Instant metadata & direct item count (<5 ms, never stalls)
+            val quick = withContext(Dispatchers.IO) {
+                when {
+                    isSaf -> {
+                        val uri = Uri.parse(item.path)
+                        val info = SafTree.inspectDocument(context, uri)
+                        if (info != null) {
+                            FileDetails(
+                                path = info.resolvedLocalPath ?: item.path,
+                                isDirectory = info.isDirectory || item.directory,
+                                size = if (info.isDirectory || item.directory) 0L else info.size.coerceAtLeast(item.size),
+                                items = info.directItems,
+                                modified = if (info.modified > 0L) info.modified else item.modified,
+                                hidden = item.name.startsWith("."),
+                                readable = true,
+                                writable = info.writable,
+                                mime = info.mime,
+                            )
+                        } else {
+                            FileDetails(
+                                path = item.path,
+                                isDirectory = item.directory,
+                                size = item.size,
+                                items = 0,
+                                modified = item.modified,
+                                hidden = item.name.startsWith("."),
+                                readable = true,
+                                writable = false,
+                                mime = if (item.directory) "Folder" else FileOpener.mimeFor(item.name),
+                            )
+                        }
+                    }
+                    PrivilegedFileAccess.supports(item.path) ->
+                        PrivilegedFileAccess.quickDetails(item.path) ?: FileTools.quickDetails(item.path)
+                    File(item.path).exists() -> FileTools.quickDetails(item.path)
+                    PrivilegedFileAccess.canUseElevatedAccess() ->
+                        PrivilegedFileAccess.quickDetails(item.path)
+                    else -> null
+                }
+            }
+            quickDetails = quick
+
+            // Phase 2: Cancellable live-streaming recursive size & file/folder counts for directories
+            if (item.directory) {
+                scanning = true
+                val measured = withContext(Dispatchers.IO) {
+                    when {
+                        isSaf -> SafTree.measureFolder(
+                            context = context,
+                            docUri = Uri.parse(item.path),
+                            isCancelled = cancelled,
+                            onProgress = { m -> liveMeasureFlow.value = m },
+                        )
+                        PrivilegedFileAccess.supports(item.path) ->
+                            PrivilegedFileAccess.measureFolder(item.path) ?: FolderMeasure(0L, 0, 0)
+                        File(item.path).let { it.isDirectory && it.canRead() } -> FileTools.measureFolderStreaming(
+                            dir = File(item.path),
+                            isCancelled = cancelled,
+                            onProgress = { m -> liveMeasureFlow.value = m },
+                        )
+                        PrivilegedFileAccess.canUseElevatedAccess() ->
+                            PrivilegedFileAccess.measureFolder(item.path) ?: FolderMeasure(0L, 0, 0)
+                        else -> FolderMeasure(0L, 0, 0)
+                    }
+                }
+                if (!cancelled()) {
+                    liveMeasureFlow.value = measured
+                    FolderSizeCache.put(item.path, quick?.modified ?: item.modified, measured.bytes)
+                }
+            }
+        } finally {
+            scanning = false
+        }
+    }
+
+    val resolvedLocalForHash = remember(item.path, quickDetails?.path) {
+        val candidate = quickDetails?.path ?: item.path
+        if (!item.directory && !SafStorage.isSaf(candidate) && File(candidate).canRead()) candidate else null
+    }
+    val canHash = resolvedLocalForHash != null
+    val checksums by produceState<FileChecksums?>(initialValue = null, resolvedLocalForHash) {
+        value = if (resolvedLocalForHash != null) {
+            withContext(Dispatchers.IO) { runCatching { computeFileChecksums(File(resolvedLocalForHash)) }.getOrNull() }
         } else {
             null
         }
     }
-    val d = details
+    val d = quickDetails
+    val measured = liveMeasure
     val sizeText = when {
-        d != null -> formatBytes(d.size)
-        item.directory -> "Calculating…"
-        else -> formatBytes(item.size)
+        !item.directory -> formatBytes(d?.size ?: item.size)
+        measured != null && scanning -> "${formatBytes(measured.bytes)}…"
+        measured != null -> formatBytes(measured.bytes)
+        cachedDirSize != null -> formatBytes(cachedDirSize)
+        scanning -> "Calculating…"
+        else -> formatBytes(0L)
+    }
+    val itemsText = when {
+        measured != null && (measured.files > 0 || measured.folders > 0) -> {
+            val fLabel = if (measured.files == 1) "1 file" else "${measured.files} files"
+            val dLabel = if (measured.folders == 1) "1 dir" else "${measured.folders} dirs"
+            if (measured.folders > 0) "$fLabel · $dLabel" else fLabel
+        }
+        d != null -> "${d.items} direct"
+        scanning -> "Scanning…"
+        else -> "0 items"
     }
     val extBadge = when {
         item.directory -> "FOLDER"
@@ -4556,6 +4667,7 @@ private fun InfoDialog(
     }
     val typeText = when {
         item.directory -> "Folder"
+        d != null && d.mime != "*/*" -> d.mime
         FileOpener.mimeFor(item.name) == "*/*" -> "File"
         else -> FileOpener.mimeFor(item.name)
     }
@@ -4624,7 +4736,7 @@ private fun InfoDialog(
                 if (item.directory) {
                     PropStatTile(
                         label = "Items inside",
-                        value = if (d != null) "${d.items} direct" else "Scanning…",
+                        value = itemsText,
                         accent = CronosBlue,
                         modifier = Modifier.weight(1f),
                     )
@@ -4683,7 +4795,7 @@ private fun InfoDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(GlassWhite.copy(alpha = 0.05f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                     .bounceClick(pressedScale = 0.97f) {
                         clipboard.setText(AnnotatedString(fullPath))
                         onCopied("Copied path.")
@@ -4766,7 +4878,7 @@ private fun PropStatTile(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
         Text(
