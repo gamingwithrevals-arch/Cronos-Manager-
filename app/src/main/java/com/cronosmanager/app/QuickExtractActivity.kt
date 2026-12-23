@@ -5,11 +5,13 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,39 +21,53 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.ThemeMode
+import com.cronosmanager.app.data.UiEffect
+import com.cronosmanager.app.ui.KeepScreenOn
 import com.cronosmanager.app.ui.components.ArchivePasswordDialog
 import com.cronosmanager.app.ui.components.CronosBottomSheet
-import com.cronosmanager.app.ui.components.GlassModalCard
+import com.cronosmanager.app.ui.components.CronosBottomSheetSurface
+import com.cronosmanager.app.ui.components.LocalSheetOverlayHost
+import com.cronosmanager.app.ui.components.SheetOverlayHost
+import com.cronosmanager.app.ui.components.cronosSpecularBorder
 import com.cronosmanager.app.ui.screens.ArchiveViewerScreen
+import com.cronosmanager.app.ui.screens.BrowseRequest
+import com.cronosmanager.app.ui.screens.BrowseRequests
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
+import com.cronosmanager.app.ui.theme.IsLightTheme
+import com.cronosmanager.app.ui.theme.SolidSurface
+import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.UriResolver
 import com.cronosmanager.app.viewmodel.CronosViewModel
-import com.cronosmanager.app.data.UiEffect
-import kotlinx.coroutines.Dispatchers
+import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import com.cronosmanager.app.ui.screens.BrowseRequest
-import com.cronosmanager.app.ui.screens.BrowseRequests
-import androidx.compose.runtime.collectAsState
-import com.cronosmanager.app.ui.KeepScreenOn
-import java.io.File
 
 /** Bridges external "Open With" archive intents cleanly into CronosApp when user taps Fullscreen. */
 object ExternalArchiveBridge {
@@ -69,16 +85,29 @@ object ExternalArchiveBridge {
 
 /**
  * Handles ACTION_VIEW / ACTION_SEND for archives opened from external apps.
- * Opens directly as a floating popup over the caller app instead of launching full Cronos Manager,
- * with a Fullscreen button to jump into the full app whenever needed.
+ * Opens directly as a floating smoked-blur popup over the caller app with 120Hz swipe-to-dismiss
+ * and hardware behind-window blur (Android 12+), with a Fullscreen button to jump into Cronos Manager.
  */
 class QuickExtractActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppPrefs.load(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
+
+        val hasWindowBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.attributes = window.attributes.apply {
+                    blurBehindRadius = 48
+                }
+                windowManager.isCrossWindowBlurEnabled
+            }.getOrDefault(false)
+        } else {
+            false
+        }
 
         val uri = extractUri(intent)
         if (uri == null) {
@@ -91,10 +120,19 @@ class QuickExtractActivity : ComponentActivity() {
                 val vm: CronosViewModel = viewModel()
                 val extraction by vm.extraction.collectAsState()
                 KeepScreenOn(active = extraction.running)
+                val sheetHost = remember { SheetOverlayHost() }
                 var resolvedPath by remember { mutableStateOf<String?>(null) }
                 var resolveFailed by remember { mutableStateOf(false) }
+                var dismissed by remember { mutableStateOf(false) }
                 var passwordDialog by remember { mutableStateOf(false) }
                 var wrongPassword by remember { mutableStateOf(false) }
+
+                fun dismissPopup() {
+                    if (!dismissed) {
+                        dismissed = true
+                        finish()
+                    }
+                }
 
                 LaunchedEffect(uri) {
                     try {
@@ -105,13 +143,13 @@ class QuickExtractActivity : ComponentActivity() {
                             resolvedPath = resolved.absolutePath
                         } else {
                             resolveFailed = true
-                            finish()
+                            dismissPopup()
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
                         resolveFailed = true
-                        finish()
+                        dismissPopup()
                     }
                 }
 
@@ -131,77 +169,112 @@ class QuickExtractActivity : ComponentActivity() {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                         },
                     )
-                    finish()
+                    dismissPopup()
                 }
 
-                val activePath = resolvedPath
-                if (activePath == null && !resolveFailed) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        GlassModalCard(modifier = Modifier.widthIn(max = 330.dp), glow = CronosCyan) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(34.dp),
-                                    color = CronosCyan,
-                                    strokeWidth = 3.dp,
+                CompositionLocalProvider(LocalSheetOverlayHost provides sheetHost) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val activePath = resolvedPath
+                        if (activePath == null && !resolveFailed && !dismissed) {
+                            val cardShape = RoundedCornerShape(26.dp)
+                            val cardBorder = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+                                Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
+                            } else {
+                                cronosSpecularBorder(IsLightTheme)
+                            }
+                            val cardBg = when {
+                                AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+                                IsLightTheme -> androidx.compose.ui.graphics.Color(0xFFF2F5FA).copy(
+                                    alpha = if (hasWindowBlur) 0.84f else 0.94f,
                                 )
-                                Spacer(Modifier.width(16.dp))
-                                Column {
-                                    Text("Opening archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                                    Text("Preparing popup…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                hasWindowBlur -> androidx.compose.ui.graphics.Color(0xFF07090F).copy(alpha = 0.78f)
+                                else -> androidx.compose.ui.graphics.Color(0xFF0A0A0D).copy(alpha = 0.92f)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = if (IsLightTheme) 0.24f else 0.44f))
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .widthIn(max = 330.dp)
+                                        .shadow(elevation = 20.dp, shape = cardShape, clip = false)
+                                        .clip(cardShape)
+                                        .background(cardBg)
+                                        .border(1.dp, cardBorder, cardShape)
+                                        .padding(20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(34.dp),
+                                        color = CronosCyan,
+                                        strokeWidth = 3.dp,
+                                    )
+                                    Spacer(Modifier.width(16.dp))
+                                    Column {
+                                        Text("Opening archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                        Text("Preparing popup…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                    }
                                 }
+                            }
+                        } else if (activePath != null && !dismissed) {
+                            CronosBottomSheet(
+                                onDismissRequest = { dismissPopup() },
+                                glow = CronosCyan,
+                            ) {
+                                ArchiveViewerScreen(
+                                    viewModel = vm,
+                                    path = activePath,
+                                    onBack = { dismissPopup() },
+                                    onChooseFolder = { openInFullApp(activePath) },
+                                    onDone = {
+                                        val outDir = vm.extraction.value.output.takeIf { it.isNotBlank() }
+                                            ?: File(activePath).parent
+                                        ExternalArchiveBridge.consume()
+                                        if (!outDir.isNullOrBlank()) {
+                                            BrowseRequests.pending = BrowseRequest(folder = outDir)
+                                            startActivity(
+                                                Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                },
+                                            )
+                                        }
+                                        dismissPopup()
+                                    },
+                                    asPopup = true,
+                                    onFullscreen = { openInFullApp(activePath) },
+                                )
+                            }
+                        }
+
+                        if (passwordDialog && !dismissed) {
+                            ArchivePasswordDialog(
+                                archiveName = activePath?.substringAfterLast('/').orEmpty().ifBlank { "Archive" },
+                                wrong = wrongPassword,
+                                busy = false,
+                                onUnlock = { attempt ->
+                                    passwordDialog = false
+                                    vm.retryPassword(attempt)
+                                },
+                                onCancel = {
+                                    passwordDialog = false
+                                    vm.cancelPassword()
+                                },
+                            )
+                        }
+
+                        sheetHost.entries.forEach { entry ->
+                            key(entry.key) {
+                                CronosBottomSheetSurface(
+                                    entry = entry,
+                                    hazeState = null,
+                                    translucentForWindowBlur = hasWindowBlur,
+                                )
                             }
                         }
                     }
-                } else if (activePath != null) {
-                    CronosBottomSheet(
-                        onDismissRequest = { finish() },
-                        glow = CronosCyan,
-                    ) {
-                        ArchiveViewerScreen(
-                            viewModel = vm,
-                            path = activePath,
-                            onBack = { finish() },
-                            onChooseFolder = { openInFullApp(activePath) },
-                            onDone = {
-                                val outDir = vm.extraction.value.output.takeIf { it.isNotBlank() }
-                                    ?: File(activePath).parent
-                                ExternalArchiveBridge.consume()
-                                if (!outDir.isNullOrBlank()) {
-                                    BrowseRequests.pending = BrowseRequest(folder = outDir)
-                                    startActivity(
-                                        Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                        },
-                                    )
-                                }
-                                finish()
-                            },
-                            asPopup = true,
-                            onFullscreen = { openInFullApp(activePath) },
-                        )
-                    }
-                }
-
-                if (passwordDialog) {
-                    ArchivePasswordDialog(
-                        archiveName = activePath?.substringAfterLast('/').orEmpty().ifBlank { "Archive" },
-                        wrong = wrongPassword,
-                        busy = false,
-                        onUnlock = { attempt ->
-                            passwordDialog = false
-                            vm.retryPassword(attempt)
-                        },
-                        onCancel = {
-                            passwordDialog = false
-                            vm.cancelPassword()
-                        },
-                    )
                 }
             }
         }
