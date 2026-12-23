@@ -1,5 +1,10 @@
 package com.cronosmanager.app.viewmodel
 
+import com.cronosmanager.app.data.Compressor
+import com.cronosmanager.app.data.CompressionLevel
+import com.cronosmanager.app.data.ArchivePickClip
+import com.cronosmanager.app.data.ArchiveFormat
+import com.cronosmanager.app.data.ArchiveClipboard
 import com.cronosmanager.app.util.RollingEta
 import com.cronosmanager.app.data.ExtractEntryConfig
 import android.app.Application
@@ -302,6 +307,196 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         activeExtractConfig = config
         beginExtraction(config)
         _effects.tryEmit(UiEffect.ExtractionStarted)
+    }
+
+    fun copyEntriesToClipboard(entries: List<String>) {
+        val check = currentCheck ?: return
+        if (entries.isEmpty()) return
+        ArchiveClipboard.set(
+            archivePath = check.archive,
+            archiveName = check.displayName.ifBlank { File(check.archive).name },
+            password = lastPassword,
+            nameEncoding = options.nameEncoding,
+            entries = entries,
+        )
+    }
+
+    /** Extracts entries previously copied from an archive into [destDir] without modifying the source archive. */
+    fun pasteArchiveClip(
+        clip: ArchivePickClip,
+        destDir: String,
+        onResult: (Result<Int>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (_extraction.value.running) {
+                        throw IllegalStateException("Wait for the active extraction to finish before pasting.")
+                    }
+                    val config = ExtractConfig(
+                        archive = clip.archivePath,
+                        output = destDir,
+                        keepArchive = true,
+                        replace = "both",
+                        verifyFirst = false,
+                        keepFree = 64L * 1024L * 1024L,
+                        password = clip.password,
+                        nameEncoding = clip.nameEncoding,
+                        only = clip.entries,
+                    )
+                    repository.extract(config) {}
+                    clip.entries.size
+                }
+            }
+            onResult(res)
+        }
+    }
+
+    /**
+     * Low-storage in-place archive converter: extracts the current archive in-place into a hidden
+     * work folder (freeing the original archive as it goes), then shrink-in-place packs the folder
+     * into a new ZIP or RAR5 archive and removes the empty work folder.
+     */
+    fun convertArchiveInPlace(targetFormat: ArchiveFormat) {
+        val check = currentCheck ?: return
+        if (_extraction.value.running || check.orphan || check.resuming) return
+        if (targetFormat != ArchiveFormat.Zip && targetFormat != ArchiveFormat.Rar) return
+        val srcFile = File(check.archive)
+        val parentDir = srcFile.parentFile ?: return
+        val stem = srcFile.name
+            .removeSuffix(".tar.gz")
+            .removeSuffix(".tar.bz2")
+            .removeSuffix(".tar.xz")
+            .removeSuffix(".tar.zst")
+            .substringBeforeLast('.')
+            .ifBlank { "Converted" }
+        var outFile = File(parentDir, stem + targetFormat.extension)
+        if (outFile.exists()) {
+            outFile = File(parentDir, "${stem}_converted${targetFormat.extension}")
+        }
+        val workDir = File(parentDir, ".cronos-convert-${System.currentTimeMillis()}")
+        rollingEta.reset(SystemClock.elapsedRealtime())
+        _extraction.value = ExtractionState(
+            running = true,
+            archive = check.archive,
+            phase = "extracting",
+            message = "Step 1/2: Extracting in-place to convert to ${targetFormat.label}…",
+            total = check.totalSize,
+            archiveSize = check.archiveSize,
+            startedAt = SystemClock.elapsedRealtime(),
+            output = parentDir.absolutePath,
+            keepArchive = false,
+            logs = listOf("Converting ${srcFile.name} → ${outFile.name} (in-place low-storage mode)."),
+        )
+        _effects.tryEmit(UiEffect.ExtractionStarted)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                workDir.mkdirs()
+                val extractCfg = ExtractConfig(
+                    archive = check.archive,
+                    output = workDir.absolutePath,
+                    keepArchive = false,
+                    replace = "replace",
+                    verifyFirst = false,
+                    keepFree = options.keepFree,
+                    password = lastPassword,
+                    nameEncoding = options.nameEncoding,
+                    skipDamaged = options.skipDamaged,
+                )
+                val extSummary = repository.extract(extractCfg) { event ->
+                    handleExtractionEvent(event)
+                }
+                if (extSummary.paused) {
+                    withContext(Dispatchers.Main) {
+                        _extraction.update {
+                            it.copy(
+                                running = false,
+                                paused = true,
+                                cancelling = false,
+                                phase = "paused",
+                                message = "Conversion paused during extraction. Progress is saved.",
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                withContext(Dispatchers.Main) {
+                    rollingEta.reset(SystemClock.elapsedRealtime())
+                    _extraction.update {
+                        it.copy(
+                            phase = "extracting",
+                            message = "Step 2/2: Shrink-in-place packing into ${outFile.name}…",
+                            done = 0L,
+                            speed = 0.0,
+                        )
+                    }
+                    appendLog("Step 1 finished. Packing into ${outFile.name} while freeing space…")
+                }
+
+                val packInputs = if (targetFormat == ArchiveFormat.Rar) {
+                    workDir.listFiles()?.map { it.absolutePath }.orEmpty().ifEmpty { listOf(workDir.absolutePath) }
+                } else {
+                    listOf(workDir.absolutePath)
+                }
+                val packResult = Compressor.compressAdvanced(
+                    output = outFile.absolutePath,
+                    inputs = packInputs,
+                    format = targetFormat,
+                    level = CompressionLevel.Normal,
+                    keepSources = false,
+                    keepFree = options.keepFree,
+                    onProgress = { p ->
+                        val now = SystemClock.elapsedRealtime()
+                        val spd = rollingEta.update(p.done, now)
+                        _extraction.update { st ->
+                            st.copy(
+                                done = p.done,
+                                total = p.total.coerceAtLeast(1L),
+                                speed = spd,
+                                currentFile = p.current ?: st.currentFile,
+                            )
+                        }
+                    },
+                )
+                packResult.getOrThrow()
+                if (workDir.exists()) {
+                    workDir.deleteRecursively()
+                }
+                withContext(Dispatchers.Main) {
+                    _extraction.update {
+                        it.copy(
+                            running = false,
+                            success = true,
+                            paused = false,
+                            cancelling = false,
+                            phase = "complete",
+                            message = "Converted cleanly to ${outFile.name}.",
+                            done = it.total,
+                            output = parentDir.absolutePath,
+                        )
+                    }
+                    appendLog("Conversion complete: ${outFile.absolutePath}")
+                }
+            } catch (error: Exception) {
+                if (workDir.isDirectory && workDir.listFiles().isNullOrEmpty()) {
+                    workDir.delete()
+                }
+                withContext(Dispatchers.Main) {
+                    _extraction.update {
+                        it.copy(
+                            running = false,
+                            cancelling = false,
+                            phase = "error",
+                            errorCode = "CONVERT_FAILED",
+                            errorMessage = error.message ?: "Conversion stopped before finishing.",
+                        )
+                    }
+                    appendLog(error.message ?: "Conversion failed.")
+                }
+            }
+        }
     }
 
     fun extractEntryToCache(
