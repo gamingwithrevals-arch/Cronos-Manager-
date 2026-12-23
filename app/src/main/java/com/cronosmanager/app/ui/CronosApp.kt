@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui
 
+import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
+import com.cronosmanager.app.ui.components.ChromeVisibilityHost
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -324,10 +326,12 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val contentHazeState = remember { HazeState() }
     val sheetHost = remember { SheetOverlayHost() }
     val fabHost = remember { FloatingFabHost() }
+    val chromeHost = remember { ChromeVisibilityHost() }
     CompositionLocalProvider(
         LocalContentHazeState provides contentHazeState,
         LocalSheetOverlayHost provides sheetHost,
         LocalFloatingFabHost provides fabHost,
+        LocalChromeVisibilityHost provides chromeHost,
     ) {
     Box(Modifier.fillMaxSize()) {
 
@@ -459,7 +463,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
         // Unified floating smoked-blur bottom pill dock (Portrait, Landscape, Foldable & Tablet)
         AnimatedVisibility(
-            visible = currentTab != null && sheetHost.entries.isEmpty(),
+            visible = currentTab != null && sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
             exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
@@ -474,7 +478,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
         // Screen-provided smoked-blur FAB rendered outside Haze source (single GPU blur pass)
         val activeFabSlot = fabHost.slot
-        if (sheetHost.entries.isEmpty() && activeFabSlot != null) {
+        if (sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome && activeFabSlot != null) {
             activeFabSlot.draw(this, contentHazeState)
         }
 
@@ -532,6 +536,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         .dialogPopIn()
                         .clickable(interactionSource = xapkCardInteraction, indication = null, onClick = {}),
                     glow = if (xapkState.error != null) Danger else CronosCyan,
+                    useHaze = true,
                     useHaze = true,
                 ) {
                     Text(
