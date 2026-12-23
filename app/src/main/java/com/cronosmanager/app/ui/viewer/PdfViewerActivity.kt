@@ -1,5 +1,12 @@
 package com.cronosmanager.app.ui.viewer
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -28,7 +35,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,7 +110,6 @@ import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.bounceClick
-import com.cronosmanager.app.ui.components.cronosSheetHazeStyle
 import com.cronosmanager.app.ui.components.cronosSpecularBorder
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
@@ -116,8 +121,6 @@ import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.formatBytes
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeChild
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -136,12 +139,15 @@ class PdfViewerActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         val path = intent.getStringExtra(EXTRA_PATH).orEmpty()
+        if (path.isBlank()) {
+            finish()
+            return
+        }
         setContent {
             CronosManagerTheme {
-                CronosSmokedActivityHost { hazeState ->
+                CronosSmokedActivityHost {
                     PdfViewerScreen(
                         path = path,
-                        hazeState = hazeState,
                         onBack = { finish() },
                     )
                 }
@@ -181,14 +187,15 @@ private class PdfSession(
 @Composable
 private fun PdfViewerScreen(
     path: String,
-    hazeState: HazeState,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val file = remember(path) { File(path) }
     val renderExecutor = remember(path) { Executors.newSingleThreadExecutor() }
     val renderDispatcher = remember(renderExecutor) { renderExecutor.asCoroutineDispatcher() }
+    val haptics = LocalHapticFeedback.current
     var session by remember(path) { mutableStateOf<PdfSession?>(null) }
+    var fileSizeBytes by remember(path) { mutableLongStateOf(0L) }
     var error by remember(path) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -257,17 +264,28 @@ private fun PdfViewerScreen(
     }
 
     LaunchedEffect(path) {
-        withContext(renderDispatcher) {
+        val loaded = withContext(renderDispatcher) {
             runCatching {
                 if (!file.isFile) throw IllegalStateException("PDF file not found.")
+                val len = file.length().coerceAtLeast(0L)
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-                val renderer = PdfRenderer(pfd)
-                PdfSession(pfd, renderer, renderer.pageCount)
-            }.onSuccess {
-                session = it
-            }.onFailure {
-                error = it.message ?: "Could not open this PDF."
+                val renderer = try {
+                    PdfRenderer(pfd)
+                } catch (sec: SecurityException) {
+                    runCatching { pfd.close() }
+                    throw IllegalStateException("This PDF is password-protected.")
+                } catch (err: Throwable) {
+                    runCatching { pfd.close() }
+                    throw err
+                }
+                len to PdfSession(pfd, renderer, renderer.pageCount)
             }
+        }
+        loaded.onSuccess { (len, s) ->
+            fileSizeBytes = len
+            session = s
+        }.onFailure {
+            error = it.message ?: "Could not open this PDF."
         }
     }
 
@@ -283,14 +301,28 @@ private fun PdfViewerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                        scale = nextScale
-                        offset = if (nextScale > 1.02f) {
-                            Offset(offset.x + pan.x, offset.y + pan.y)
-                        } else {
-                            Offset.Zero
-                        }
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val activePointers = event.changes.count { it.pressed }
+                            if (activePointers >= 2 || scale > 1.02f) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (zoomChange != 1f || (scale > 1.02f && panChange != Offset.Zero)) {
+                                    val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                    scale = nextScale
+                                    offset = if (nextScale > 1.02f) {
+                                        Offset(offset.x + panChange.x, offset.y + panChange.y)
+                                    } else {
+                                        Offset.Zero
+                                    }
+                                    if (activePointers >= 2) {
+                                        event.changes.forEach { if (it.pressed) it.consume() }
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
                 .pointerInput(Unit) {
@@ -376,7 +408,7 @@ private fun PdfViewerScreen(
                     val total = session?.pageCount ?: 0
                     Text(
                         text = if (total > 0) {
-                            "${formatBytes(file.length().coerceAtLeast(0L))} · ${readingMode.label}"
+                            "${formatBytes(fileSizeBytes)} · ${readingMode.label}"
                         } else {
                             "PDF Reader"
                         },
@@ -391,6 +423,7 @@ private fun PdfViewerScreen(
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable(enabled = total > 1) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 jumpInput = currentPage.toString()
                                 showJumpDialog = true
                             },
@@ -420,15 +453,20 @@ private fun PdfViewerScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             val pillShape = RoundedCornerShape(24.dp)
+            val pillBg = when {
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
+                IsLightTheme -> Color(0xEAF4F7FC)
+                else -> Color(0xE60B0E16)
+            }
             val pillMod = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
                 Modifier
                     .clip(pillShape)
-                    .background(SolidSurface)
+                    .background(pillBg)
                     .border(0.8.dp, SolidSurfaceRim, pillShape)
             } else {
                 Modifier
                     .clip(pillShape)
-                    .hazeChild(state = hazeState, style = cronosSheetHazeStyle(IsLightTheme))
+                    .background(pillBg)
                     .border(0.9.dp, cronosSpecularBorder(IsLightTheme), pillShape)
             }
             Row(
@@ -458,6 +496,7 @@ private fun PdfViewerScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scale = 1f
                             offset = Offset.Zero
                         }
@@ -514,7 +553,7 @@ private fun PdfViewerScreen(
         CronosBottomSheet(onDismissRequest = { showToolsSheet = false }, glow = CronosCyan) {
             Text("PDF options", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
             Text(
-                text = "${file.name} · ${if (total == 1) "1 page" else "$total pages"} · ${formatBytes(file.length().coerceAtLeast(0L))}",
+                text = "${file.name} · ${if (total == 1) "1 page" else "$total pages"} · ${formatBytes(fileSizeBytes)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 maxLines = 2,
@@ -578,8 +617,12 @@ private fun PdfToolBtn(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     IconButton(
-        onClick = onClick,
+        onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
         enabled = enabled,
         modifier = Modifier.size(38.dp),
     ) {

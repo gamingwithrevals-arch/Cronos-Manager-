@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.viewer
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.text.style.TextAlign
@@ -312,6 +314,7 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
         index = loaded.indexOf(path).coerceAtLeast(0)
     }
 
+    val haptics = LocalHapticFeedback.current
     val current = siblings.getOrElse(index) { path }
     var scale by remember(current) { mutableStateOf(1f) }
     var offset by remember(current) { mutableStateOf(Offset.Zero) }
@@ -385,6 +388,7 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activeAnim != null) {
                 IconButton(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         animPlaying = !animPlaying
                         if (animPlaying) activeAnim.start() else activeAnim.stop()
                     },
@@ -396,14 +400,14 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                     )
                 }
             }
-            IconButton(onClick = { showExif = true }) {
+            IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); showExif = true }) {
                 Icon(
                     imageVector = Icons.Rounded.Info,
                     contentDescription = "Photo details",
                     tint = CronosCyan,
                 )
             }
-            IconButton(onClick = { rotationDeg += 90f }) {
+            IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); rotationDeg += 90f }) {
                 Icon(
                     imageVector = Icons.Rounded.RotateRight,
                     contentDescription = "Rotate image",
@@ -520,18 +524,25 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
     }
 
     if (showExif) {
-        val meta = remember(current) { readPhotoMeta(current) }
+        val meta by produceState<List<Pair<String, String>>?>(initialValue = null, current) {
+            value = withContext(Dispatchers.IO) { readPhotoMeta(current) }
+        }
         CronosBottomSheet(onDismissRequest = { showExif = false }, glow = CronosCyan) {
             Text("Photo details", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
             Spacer(Modifier.height(12.dp))
-            Column(
+            val rows = meta
+            if (rows == null) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                }
+            } else Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                meta.forEach { (k, v) ->
+                rows.forEach { (k, v) ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,

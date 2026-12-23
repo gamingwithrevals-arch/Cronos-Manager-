@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.data.AppPrefs
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -106,6 +107,7 @@ private val speeds = listOf(0.5f, 1f, 1.25f, 1.5f, 2f)
 class MediaPlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppPrefs.load(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -113,9 +115,13 @@ class MediaPlayerActivity : ComponentActivity() {
 
         val path = intent.getStringExtra(EXTRA_PATH).orEmpty()
         val playlist: List<String> = intent.getStringArrayListExtra(EXTRA_PLAYLIST)
-            ?.toList()
+            ?.filter { it.isNotBlank() }
             ?.takeIf { it.isNotEmpty() }
-            ?: listOf(path)
+            ?: listOfNotNull(path.takeIf { it.isNotBlank() })
+        if (playlist.isEmpty()) {
+            finish()
+            return
+        }
         val startIndex = playlist.indexOf(path).coerceAtLeast(0)
 
         setContent {
