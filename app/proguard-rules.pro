@@ -34,3 +34,6 @@
 }
 
 -dontwarn com.android.apksig.**
+
+-dontwarn org.lsposed.hiddenapibypass.**
+-keep class org.lsposed.hiddenapibypass.** { *; }

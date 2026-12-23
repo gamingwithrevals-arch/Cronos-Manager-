@@ -96,6 +96,11 @@ android {
         jvmTarget = "17"
     }
 
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -174,6 +179,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.android.apksig)
     implementation(libs.haze)
+    implementation(libs.hiddenapibypass)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation("junit:junit:4.13.2")
