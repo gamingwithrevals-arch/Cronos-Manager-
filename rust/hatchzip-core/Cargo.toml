@@ -50,6 +50,7 @@ sevenz-lz4 = ["sevenz-rust2/lz4"]
 sevenz-ppmd = ["sevenz-rust2/ppmd"]
 sevenz-zstd = ["sevenz-rust2/zstd"]
 rar = ["dep:unrar-ng-sys", "dep:cbc", "dep:pbkdf2", "dep:getrandom"]
+test-fixtures = []
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"
