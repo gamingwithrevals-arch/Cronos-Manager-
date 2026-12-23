@@ -450,8 +450,18 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             }
         }
 
-        // Haze source layer: ambient background + active screen (NavHost)
-        Box(Modifier.fillMaxSize().haze(state = contentHazeState)) {
+        // Attach Haze offscreen capture ONLY while a blurred sheet/modal is open — 0ms overhead during 120Hz scrolling!
+        val needsBackdropBlur = sheetHost.entries.isNotEmpty() ||
+            viewModel.isChecking ||
+            xapkState.active ||
+            xapkState.done ||
+            xapkState.error != null
+        val contentLayerMod = if (needsBackdropBlur) {
+            Modifier.fillMaxSize().haze(state = contentHazeState)
+        } else {
+            Modifier.fillMaxSize()
+        }
+        Box(contentLayerMod) {
             when {
                 AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                 AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
@@ -472,7 +482,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 selected = currentTab ?: lastTab,
                 onSelect = { navigateTab(nav, it) },
                 hasActiveTasks = hasActiveTasks,
-                hazeState = contentHazeState,
+                hazeState = null,
             )
         }
 
