@@ -240,6 +240,13 @@ private fun estimateFromMeasuredRatio(
             CompressionLevel.Maximum -> (maxRatio * 0.82).coerceIn(0.04, 0.99)
             CompressionLevel.Extreme -> (maxRatio * 0.78).coerceIn(0.04, 0.99)
         }
+        ArchiveFormat.Rar -> when (level) {
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> (fastRatio * 0.95).coerceIn(0.04, 0.99)
+            CompressionLevel.Normal -> (normalRatio * 0.89).coerceIn(0.04, 0.99)
+            CompressionLevel.Maximum -> (maxRatio * 0.85).coerceIn(0.04, 0.99)
+            CompressionLevel.Extreme -> (maxRatio * 0.80).coerceIn(0.04, 0.99)
+        }
         ArchiveFormat.Tar -> 1.0
     }
     return (totalBytes.toDouble() * ratio).toLong().coerceIn(1L, totalBytes)
@@ -299,6 +306,7 @@ fun CompressDialog(
             .removeSuffix(".tar")
             .removeSuffix(".zip")
             .removeSuffix(".7z")
+            .removeSuffix(".rar")
             .ifBlank { "Archive" }
         format = next
         onName(currentBase + next.extension)
@@ -495,6 +503,7 @@ fun CompressDialog(
                         Text(
                             text = when (format) {
                                 ArchiveFormat.SevenZ -> "LZMA2 Ultra (level 9) — max ratio."
+                                ArchiveFormat.Rar -> "RAR5 Solid Ultra (level 5) — max ratio."
                                 ArchiveFormat.Zip -> if (isTrueShrinkInPlace) {
                                     "Shrink-in-place ZIP uses max Deflate (level 9)."
                                 } else {
@@ -546,7 +555,7 @@ fun CompressDialog(
 
                 // Collapsible Advanced section (Password + Split Volumes)
                 val advSummary = buildList {
-                    if (password.isNotEmpty() && format == ArchiveFormat.Zip) add("AES-256")
+                    if (password.isNotEmpty() && (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar)) add("AES-256")
                     if (split.bytes > 0L) add("Split ${split.label}")
                 }.joinToString(" · ")
 
@@ -582,7 +591,7 @@ fun CompressDialog(
 
                 AnimatedVisibility(visible = showAdvanced) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        if (format == ArchiveFormat.Zip) {
+                        if (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar) {
                             OutlinedTextField(
                                 value = password,
                                 onValueChange = { password = it },
@@ -678,7 +687,7 @@ fun CompressDialog(
                             fileName = finalName,
                             format = format,
                             level = effectiveLevel,
-                            password = password.takeIf { it.isNotEmpty() && format == ArchiveFormat.Zip },
+                            password = password.takeIf { it.isNotEmpty() && (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar) },
                             splitBytes = split.bytes,
                             keepSources = keepSources,
                         ),
