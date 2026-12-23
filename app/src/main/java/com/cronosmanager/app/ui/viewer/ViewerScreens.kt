@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.viewer
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -373,7 +376,7 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Swipe to browse · pinch or double-tap to zoom",
+                    text = "Swipe · Pinch or double-tap to zoom",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )
@@ -520,24 +523,38 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
         val meta = remember(current) { readPhotoMeta(current) }
         CronosBottomSheet(onDismissRequest = { showExif = false }, glow = CronosCyan) {
             Text("Photo details", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Spacer(Modifier.height(10.dp))
-            meta.forEach { (k, v) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(k, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = v,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            Spacer(Modifier.height(12.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                meta.forEach { (k, v) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = k,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextSecondary,
+                            modifier = Modifier.width(88.dp),
+                        )
+                        Text(
+                            text = v,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            textAlign = TextAlign.End,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth()) { showExif = false }
         }
     }
