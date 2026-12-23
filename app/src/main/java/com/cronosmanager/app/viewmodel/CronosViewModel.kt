@@ -1,5 +1,7 @@
 package com.cronosmanager.app.viewmodel
 
+import com.cronosmanager.app.util.RollingEta
+import com.cronosmanager.app.data.ExtractEntryConfig
 import android.app.Application
 import android.net.Uri
 import android.os.Build
@@ -85,8 +87,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
     private var pendingCheck: CheckConfig? = null
     private var pendingExtract: ExtractConfig? = null
     private var activeExtractConfig: ExtractConfig? = null
-    private var lastSampleDone = 0L
-    private var lastSampleAt = 0L
+    private val rollingEta = RollingEta()
 
     private val _effects = MutableSharedFlow<UiEffect>(extraBufferCapacity = 16)
     val effects = _effects.asSharedFlow()
@@ -210,6 +211,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     replaceMode = if (remember) "none" else options.replaceMode,
                     verifyFirst = if (remember) settings.verifyFirstByDefault else options.verifyFirst,
                     keepFree = config.keepFree,
+                    skipDamaged = if (remember) false else options.skipDamaged,
+                    nameEncoding = config.nameEncoding ?: data.detectedEncoding,
                 )
                 if (remember) recordHistory(data, "Checked")
                 if (navigate) {
@@ -251,12 +254,79 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             keepArchive = newOptions.keepArchive,
             keepFree = newOptions.keepFree,
             password = lastPassword,
+            nameEncoding = newOptions.nameEncoding,
         )
         performCheck(config, navigate = false, full = false)
     }
 
     fun updateReplaceMode(mode: String) {
         options = options.copy(replaceMode = mode)
+    }
+
+    fun updateSkipDamaged(skip: Boolean) {
+        options = options.copy(skipDamaged = skip)
+    }
+
+    fun updateNameEncoding(encoding: String?) {
+        val clean = encoding?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+        options = options.copy(nameEncoding = clean)
+        val check = currentCheck ?: return
+        if (check.orphan || check.resuming) return
+        val config = CheckConfig(
+            archive = check.archive,
+            output = check.output,
+            keepArchive = options.keepArchive,
+            keepFree = options.keepFree,
+            password = lastPassword,
+            nameEncoding = clean,
+        )
+        performCheck(config, navigate = false, full = false)
+        refreshDetails()
+    }
+
+    fun extractSelectedEntries(entries: List<String>) {
+        val check = currentCheck ?: return
+        if (_extraction.value.running || entries.isEmpty()) return
+        val config = ExtractConfig(
+            archive = check.archive,
+            output = check.output,
+            keepArchive = true,
+            replace = if (options.replaceMode == "none") "both" else options.replaceMode,
+            verifyFirst = false,
+            keepFree = options.keepFree,
+            password = lastPassword,
+            nameEncoding = options.nameEncoding,
+            skipDamaged = options.skipDamaged,
+            only = entries,
+        )
+        activeExtractConfig = config
+        beginExtraction(config)
+        _effects.tryEmit(UiEffect.ExtractionStarted)
+    }
+
+    fun extractEntryToCache(
+        archivePath: String,
+        entryPath: String,
+        onResult: (Result<File>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val previewDir = File(getApplication<Application>().cacheDir, "archive_preview").apply { mkdirs() }
+                    val extracted = repository.extractEntry(
+                        ExtractEntryConfig(
+                            archive = archivePath,
+                            entry = entryPath,
+                            destDir = previewDir.absolutePath,
+                            password = lastPassword,
+                            nameEncoding = options.nameEncoding,
+                        ),
+                    )
+                    File(extracted.path)
+                }
+            }
+            onResult(res)
+        }
     }
 
     fun applyOutputFolder(path: String) {
@@ -282,6 +352,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             verifyFirst = options.verifyFirst,
             keepFree = options.keepFree,
             password = lastPassword,
+            nameEncoding = options.nameEncoding,
+            skipDamaged = options.skipDamaged,
         )
         activeExtractConfig = config
         beginExtraction(config)
@@ -297,8 +369,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun beginExtraction(config: ExtractConfig) {
         val check = currentCheck
-        lastSampleDone = -1L
-        lastSampleAt = SystemClock.elapsedRealtime()
+        rollingEta.reset(SystemClock.elapsedRealtime())
         _extraction.value = ExtractionState(
             running = true,
             archive = config.archive,
@@ -422,20 +493,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                 _extraction.update { state ->
                     val done = event.done ?: state.done
                     val total = event.total ?: state.total
-                    var speed = state.speed
-                    if (lastSampleDone < 0L) {
-                        lastSampleDone = done
-                        lastSampleAt = now
-                    } else {
-                        val delta = done - lastSampleDone
-                        val elapsed = now - lastSampleAt
-                        if (delta >= 0 && elapsed >= 250) {
-                            val instant = delta * 1000.0 / elapsed.toDouble()
-                            speed = if (state.speed <= 0.0) instant else state.speed * 0.72 + instant * 0.28
-                            lastSampleDone = done
-                            lastSampleAt = now
-                        }
-                    }
+                    val speed = rollingEta.update(done, now)
                     state.copy(
                         done = done,
                         total = total,
@@ -508,7 +566,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 val list = withContext(Dispatchers.IO) {
-                    repository.list(ArchiveConfig(check.archive, lastPassword))
+                    repository.list(ArchiveConfig(check.archive, lastPassword, options.nameEncoding))
                 }
                 _details.value = DetailsState(list = list)
             } catch (error: EngineException) {
@@ -528,7 +586,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val summary = repository.test(
-                    ArchiveConfig(check.archive, lastPassword),
+                    ArchiveConfig(check.archive, lastPassword, options.nameEncoding),
                 ) { event ->
                     when (event.type) {
                         "progress" -> _test.update {
