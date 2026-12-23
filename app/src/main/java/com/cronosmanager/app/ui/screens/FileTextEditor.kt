@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -20,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -711,14 +716,22 @@ fun FileTextEditor(
     var encoding by remember(item.path) { mutableStateOf(TextEncoding.Utf8) }
     var forcedEncoding by remember(item.path) { mutableStateOf<TextEncoding?>(null) }
 
-    var wordWrap by remember { mutableStateOf(false) }
+    val chromeHost = LocalChromeVisibilityHost.current
+    DisposableEffect(chromeHost, item.path) {
+        val token = Any()
+        chromeHost?.acquire(token)
+        onDispose { chromeHost?.release(token) }
+    }
+
+    var wordWrap by remember { mutableStateOf(true) }
     var showLineNumbers by remember { mutableStateOf(true) }
-    var fontSizeSp by remember { mutableFloatStateOf(13f) }
+    var fontSizeSp by remember { mutableFloatStateOf(13.5f) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var useRegex by remember { mutableStateOf(false) }
     var matchIndex by remember { mutableIntStateOf(0) }
+    var showOptionsSheet by remember { mutableStateOf(false) }
     var showGotoSheet by remember { mutableStateOf(false) }
     var gotoLineInput by remember { mutableStateOf("") }
     var showEncodingSheet by remember { mutableStateOf(false) }
@@ -885,29 +898,36 @@ fun FileTextEditor(
             .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
             .pointerInput(Unit) { detectTapGestures(onTap = { }) }
             .safeDrawingPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            EditorIconBtn(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                desc = "Back",
+                onClick = { requestClose() },
+            )
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = buildString {
-                        append(if (largeMode) "LARGE VIEWER" else "TEXT EDITOR")
-                        append(" · ${formatBytes(totalBytes)} · ${encoding.label}")
-                        if (isDirty) append(" · Modified")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isDirty) Warning else CronosCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
                 Text(
                     text = item.name,
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(formatBytes(totalBytes))
+                        if (largeMode) append(" · Read-only")
+                        else if (saving) append(" · Saving…")
+                        else if (isDirty) append(" · Unsaved")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isDirty) Warning else TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -916,7 +936,7 @@ fun FileTextEditor(
                 StatusPill(text = "${chunkIndex + 1}/$totalChunks", color = CronosCyan)
                 Spacer(Modifier.width(4.dp))
             }
-            if (!largeMode) {
+            if (!largeMode && (undoStack.isNotEmpty() || redoStack.isNotEmpty())) {
                 EditorIconBtn(
                     icon = Icons.Rounded.Undo,
                     desc = "Undo",
@@ -931,48 +951,26 @@ fun FileTextEditor(
                     onClick = { performRedo() },
                 )
                 Spacer(Modifier.width(4.dp))
+            }
+            EditorIconBtn(
+                icon = Icons.Rounded.Search,
+                desc = "Find",
+                tint = if (showFindBar) CronosCyan else TextPrimary,
+                onClick = { showFindBar = !showFindBar },
+            )
+            if (!largeMode) {
+                Spacer(Modifier.width(4.dp))
                 EditorIconBtn(
                     icon = Icons.Rounded.Save,
                     desc = "Save",
                     tint = if (isDirty) Success else TextSecondary,
-                    enabled = !loading && !saving && loadError == null,
+                    enabled = !loading && !saving && loadError == null && isDirty,
                     onClick = { saveNow(closeAfter = false) },
                 )
             }
-            IconButton(onClick = { requestClose() }, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextPrimary, modifier = Modifier.size(20.dp))
-            }
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            item { GlassChip(text = "Find", selected = showFindBar) { showFindBar = !showFindBar } }
-            item {
-                GlassChip(text = "Line $lineCount") {
-                    gotoLineInput = ""
-                    showGotoSheet = true
-                }
-            }
-            item {
-                GlassChip(text = if (wordWrap) "Wrap: On" else "Wrap: Off", selected = wordWrap) {
-                    wordWrap = !wordWrap
-                }
-            }
-            item {
-                GlassChip(text = if (showLineNumbers) "Lines: On" else "Lines: Off", selected = showLineNumbers) {
-                    showLineNumbers = !showLineNumbers
-                }
-            }
-            item { GlassChip(text = encoding.label) { showEncodingSheet = true } }
-            item { GlassChip(text = "A-") { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(10f) } }
-            item { GlassChip(text = "A+") { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(22f) } }
-            if (onCompare != null) {
-                item { GlassChip(text = "Diff", selected = false) { onCompare(item) } }
+            Spacer(Modifier.width(2.dp))
+            IconButton(onClick = { showOptionsSheet = true }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Editor options", tint = TextPrimary, modifier = Modifier.size(20.dp))
             }
         }
 
@@ -993,7 +991,7 @@ fun FileTextEditor(
                     OutlinedTextField(
                         value = findQuery,
                         onValueChange = { findQuery = it; matchIndex = 0 },
-                        placeholder = { Text("Find text…", color = TextSecondary, fontSize = 12.sp) },
+                        placeholder = { Text("Search text…", color = TextSecondary, fontSize = 12.sp) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
@@ -1050,7 +1048,7 @@ fun FileTextEditor(
                 Icon(Icons.Rounded.Warning, contentDescription = null, tint = Warning, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Binary bytes detected. Viewing safely — saving binary files as text may corrupt them.",
+                    text = "This looks like a binary file — saving edits may corrupt it.",
                     style = MaterialTheme.typography.labelSmall,
                     color = Warning,
                 )
@@ -1063,8 +1061,14 @@ fun FileTextEditor(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .liquidGlass(18.dp)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (IsLightTheme) Color.White.copy(alpha = 0.85f) else Color(0xFF0A0D13))
+                .border(
+                    0.7.dp,
+                    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.07f),
+                    RoundedCornerShape(16.dp),
+                )
+                .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
             when {
                 loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1081,8 +1085,9 @@ fun FileTextEditor(
                     val textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = TextPrimary,
                         fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Normal,
                         fontSize = fontSizeSp.sp,
-                        lineHeight = (fontSizeSp * 1.45f).sp,
+                        lineHeight = (fontSizeSp * 1.52f).sp,
                     )
                     val baseMod = Modifier.fillMaxSize().verticalScroll(vScroll)
                     Text(
@@ -1096,8 +1101,9 @@ fun FileTextEditor(
                     val codeStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = TextPrimary,
                         fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Normal,
                         fontSize = fontSizeSp.sp,
-                        lineHeight = (fontSizeSp * 1.48f).sp,
+                        lineHeight = (fontSizeSp * 1.52f).sp,
                     )
                     val gutterText = remember(lineCount, showLineNumbers) {
                         if (!showLineNumbers) ""
@@ -1108,21 +1114,16 @@ fun FileTextEditor(
                             .fillMaxSize()
                             .verticalScroll(vScroll),
                     ) {
-                        if (showLineNumbers) {
+                        if (showLineNumbers && !wordWrap) {
                             Text(
                                 text = gutterText,
                                 style = codeStyle.copy(
-                                    color = TextSecondary.copy(alpha = 0.50f),
+                                    color = TextSecondary.copy(alpha = 0.42f),
                                     textAlign = TextAlign.End,
                                 ),
                                 modifier = Modifier.padding(end = 8.dp),
                             )
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .background(Color.White.copy(alpha = 0.08f)),
-                            )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                         }
                         val fieldMod = Modifier.weight(1f).let { m ->
                             if (wordWrap) m else m.horizontalScroll(hScroll)
@@ -1140,49 +1141,104 @@ fun FileTextEditor(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        if (largeMode) {
+        if (largeMode && totalChunks > 1) {
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (totalChunks > 1) {
-                    SecondaryButton(
-                        text = "Prev 256 KB",
-                        modifier = Modifier.weight(1f),
-                        enabled = !loading && chunkIndex > 0,
-                        onClick = { chunkIndex = (chunkIndex - 1).coerceAtLeast(0) },
-                    )
-                    SecondaryButton(
-                        text = "Next 256 KB",
-                        modifier = Modifier.weight(1f),
-                        enabled = !loading && chunkIndex < totalChunks - 1,
-                        onClick = { chunkIndex = (chunkIndex + 1).coerceAtMost(totalChunks - 1) },
+                SecondaryButton(
+                    text = "Previous part",
+                    modifier = Modifier.weight(1f),
+                    enabled = !loading && chunkIndex > 0,
+                    onClick = { chunkIndex = (chunkIndex - 1).coerceAtLeast(0) },
+                )
+                SecondaryButton(
+                    text = "Next part",
+                    modifier = Modifier.weight(1f),
+                    enabled = !loading && chunkIndex < totalChunks - 1,
+                    onClick = { chunkIndex = (chunkIndex + 1).coerceAtMost(totalChunks - 1) },
+                )
+            }
+        }
+    }
+
+    if (showOptionsSheet) {
+        CronosBottomSheet(onDismissRequest = { showOptionsSheet = false }, glow = CronosCyan) {
+            Text("Editor options", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text("$lineCount lines · ${encoding.label}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.05f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Wrap long lines", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text("Fits text neatly inside the screen", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+                Switch(checked = wordWrap, onCheckedChange = { wordWrap = it })
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.05f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Line numbers", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                    Text(
+                        text = if (wordWrap) "Shown when line wrapping is off" else "Shows line numbers beside code",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
                     )
                 }
-                PrimaryButton(
-                    text = "Close",
-                    modifier = Modifier.weight(0.9f),
-                    onClick = onDismiss,
-                )
+                Switch(checked = showLineNumbers, onCheckedChange = { showLineNumbers = it })
             }
-        } else {
+            Spacer(Modifier.height(8.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.05f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                SecondaryButton(
-                    text = "Close",
-                    modifier = Modifier.weight(1f),
-                    onClick = { requestClose() },
-                )
-                PrimaryButton(
-                    text = if (saving) "Saving…" else if (isDirty) "Save changes" else "Saved",
-                    modifier = Modifier.weight(1.2f),
-                    enabled = !loading && !saving && loadError == null && isDirty,
-                    onClick = { saveNow(closeAfter = true) },
-                )
+                Text("Text size", style = MaterialTheme.typography.titleSmall, color = TextPrimary, modifier = Modifier.weight(1f))
+                GlassChip(text = "A−") { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(10f) }
+                Spacer(Modifier.width(8.dp))
+                Text("${fontSizeSp.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = CronosCyan, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(8.dp))
+                GlassChip(text = "A+") { fontSizeSp = (fontSizeSp + 1.5f).coerceAtMost(22f) }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("Go to line", Modifier.weight(1f)) {
+                    showOptionsSheet = false
+                    gotoLineInput = ""
+                    showGotoSheet = true
+                }
+                SecondaryButton("Encoding", Modifier.weight(1f)) {
+                    showOptionsSheet = false
+                    showEncodingSheet = true
+                }
+            }
+            if (onCompare != null) {
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton("Compare with another file", Modifier.fillMaxWidth()) {
+                    showOptionsSheet = false
+                    onCompare(item)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            PrimaryButton("Done", Modifier.fillMaxWidth()) { showOptionsSheet = false }
         }
     }
 

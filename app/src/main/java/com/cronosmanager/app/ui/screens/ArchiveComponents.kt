@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import com.cronosmanager.app.ui.theme.IsLightTheme
@@ -501,9 +507,9 @@ fun ArchiveUnifiedSettingsCard(
 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Keep the archive", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                Text(text = "Keep archive", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                 Text(
-                    text = if (keepArchive) "Original archive stays untouched." else "Shrinks in place for minimum disk space.",
+                    text = if (keepArchive) "Keeps the original file untouched." else "Frees storage while extracting.",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                 )
@@ -525,56 +531,93 @@ fun ArchiveUnifiedSettingsCard(
             onSelect = onReplaceMode,
         )
 
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
         Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
+        Spacer(Modifier.height(6.dp))
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = "Skip damaged entries", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (skipDamaged) "Saves partial bytes as .damaged instead of stopping." else "Stops safely if any file fails checksum.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (skipDamaged) Warning else TextSecondary,
-                )
+        var showMoreOptions by remember { mutableStateOf(false) }
+        val activeEnc = nameEncoding?.lowercase() ?: "auto"
+        val moreSummary = buildList {
+            if (skipDamaged) add("Skip damaged")
+            if (showNameEncoding && activeEnc != "auto") {
+                ZIP_NAME_ENCODINGS.firstOrNull { it.first == activeEnc }?.let { add(it.second) }
             }
-            Spacer(Modifier.width(10.dp))
-            Switch(checked = skipDamaged, enabled = enabled, onCheckedChange = onSkipDamaged)
+        }.joinToString(" · ")
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .bounceClick(pressedScale = 0.98f) { showMoreOptions = !showMoreOptions }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "More options",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (moreSummary.isNotEmpty()) {
+                    Text(text = moreSummary, style = MaterialTheme.typography.labelSmall, color = CronosCyan)
+                }
+            }
+            Icon(
+                imageVector = if (showMoreOptions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier.size(20.dp),
+            )
         }
 
-        if (showNameEncoding) {
-            Spacer(Modifier.height(12.dp))
-            Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
-            Spacer(Modifier.height(10.dp))
-            Text(text = "Filename encoding", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(7.dp))
-            val activeEnc = nameEncoding?.lowercase() ?: "auto"
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                ZIP_NAME_ENCODINGS.forEach { (id, label) ->
-                    val picked = activeEnc == id
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (picked) CronosCyan.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
-                            .border(
-                                0.8.dp,
-                                if (picked) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
-                                RoundedCornerShape(10.dp),
-                            )
-                            .bounceClick(enabled = canChangeOptions, pressedScale = 0.94f) {
-                                onNameEncoding(if (id == "auto") null else id)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
+        AnimatedVisibility(visible = showMoreOptions) {
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Skip damaged files", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = label,
+                            text = if (skipDamaged) "Keeps partial data instead of stopping." else "Stops safely if any file is corrupted.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (picked) CronosCyan else TextSecondary,
-                            fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                            color = if (skipDamaged) Warning else TextSecondary,
                         )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Switch(checked = skipDamaged, enabled = enabled, onCheckedChange = onSkipDamaged)
+                }
+
+                if (showNameEncoding) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(text = "Filename language", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(7.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ZIP_NAME_ENCODINGS.forEach { (id, label) ->
+                            val picked = activeEnc == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (picked) CronosCyan.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
+                                    .border(
+                                        0.8.dp,
+                                        if (picked) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .bounceClick(enabled = canChangeOptions, pressedScale = 0.94f) {
+                                        onNameEncoding(if (id == "auto") null else id)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (picked) CronosCyan else TextSecondary,
+                                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
+                        }
                     }
                 }
             }

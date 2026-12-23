@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -765,7 +766,7 @@ private fun DashboardSearchOverlay(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .bounceClick(pressedScale = 0.98f) {
+                                    .clickable {
                                         if (item.directory) onOpenFolder(item.path)
                                         else onOpenFile(item)
                                     }

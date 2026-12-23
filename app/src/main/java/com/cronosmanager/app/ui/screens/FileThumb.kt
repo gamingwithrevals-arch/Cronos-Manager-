@@ -93,27 +93,49 @@ private fun iconFor(item: FileItem, kind: ThumbKind): ImageVector = when {
 }
 
 /** Shows a real preview for APKs (their app icon), images and videos, and a type icon for everything else. */
+private val ThumbShape = RoundedCornerShape(10.dp)
+
 @Composable
 fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
+    val kind = remember(item.path, item.directory) { thumbKindOf(item) }
+    val tint = if (item.directory) CronosCyan else Color(0xFF9CC7FF)
+    val bgColor = if (item.directory) CronosCyan.copy(alpha = 0.14f) else CronosBlue.copy(alpha = 0.16f)
+
+    // Fast path for folders & plain files: zero coroutines, zero context/density reads during scroll
+    if (kind == ThumbKind.Other) {
+        val icon = remember(item.name, item.directory) { iconFor(item, ThumbKind.Other) }
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(ThumbShape)
+                .background(bgColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(size * 0.5f),
+            )
+        }
+        return
+    }
+
     val context = LocalContext.current
     val density = LocalDensity.current
     val px = with(density) { size.roundToPx() }.coerceAtLeast(1)
-    val kind = remember(item.path, item.directory) { thumbKindOf(item) }
-    val cacheKey = remember(item.path, item.modified, px, kind) {
-        if (kind == ThumbKind.Other) "" else "${item.path}|${item.modified}|$px"
-    }
-    val cached = if (kind == ThumbKind.Other) null else thumbCache.get(cacheKey)
+    val cacheKey = remember(item.path, item.modified, px, kind) { "${item.path}|${item.modified}|$px" }
+    val cached = remember(cacheKey) { thumbCache.get(cacheKey) }
 
     val thumb by produceState<ImageBitmap?>(initialValue = cached, cacheKey, kind) {
-        if (value != null || kind == ThumbKind.Other) return@produceState
+        if (value != null) return@produceState
         value = withContext(thumbDispatcher) { loadThumb(context, item, kind, px, cacheKey) }
     }
-    val tint = if (item.directory) CronosCyan else Color(0xFF9CC7FF)
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (item.directory) CronosCyan.copy(alpha = 0.14f) else CronosBlue.copy(alpha = 0.16f)),
+            .clip(ThumbShape)
+            .background(bgColor),
         contentAlignment = Alignment.Center,
     ) {
         val bitmap = thumb
@@ -125,7 +147,7 @@ fun FileThumb(item: FileItem, size: Dp, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            val icon = remember(item.name, item.directory, kind) { iconFor(item, kind) }
+            val icon = remember(item.name, kind) { iconFor(item, kind) }
             Icon(
                 imageVector = icon,
                 contentDescription = null,

@@ -295,14 +295,14 @@ private fun estimateFromMeasuredRatio(
 }
 
 private fun formatCapabilityHint(format: ArchiveFormat): String = when (format) {
-    ArchiveFormat.Zip -> "Universal · Shrink-in-place"
-    ArchiveFormat.SevenZ -> "LZMA2 MT · AES-256 & headers"
-    ArchiveFormat.Rar -> "RAR5 · Shrink-in-place & AES"
-    ArchiveFormat.Tar -> "Uncompressed bundle"
-    ArchiveFormat.TarGz -> "Gzip tarball"
-    ArchiveFormat.TarBz2 -> "Bzip2 tarball"
-    ArchiveFormat.TarXz -> "Multi-threaded XZ · High ratio"
-    ArchiveFormat.TarZst -> "Zstd tarball · Fast & modern"
+    ArchiveFormat.Zip -> "Works everywhere · Saves space"
+    ArchiveFormat.SevenZ -> "Smallest size · Password"
+    ArchiveFormat.Rar -> "RAR5 · Saves space & Password"
+    ArchiveFormat.Tar -> "Fast bundle · No compression"
+    ArchiveFormat.TarGz -> "Standard Linux archive"
+    ArchiveFormat.TarBz2 -> "Smaller Linux archive"
+    ArchiveFormat.TarXz -> "High compression · Multi-core"
+    ArchiveFormat.TarZst -> "Very fast · Modern compression"
 }
 
 private fun levelEngineHint(
@@ -312,44 +312,27 @@ private fun levelEngineHint(
 ): String = when (level) {
     CompressionLevel.Store -> "No compression · Instant"
     CompressionLevel.Fast -> when (format) {
-        ArchiveFormat.Zip -> "Deflate 1 · Fastest"
-        ArchiveFormat.SevenZ -> "LZMA2 L1 · Fast"
-        ArchiveFormat.Rar -> "RAR5 L1 · Fast"
-        ArchiveFormat.TarGz -> "Gzip 1 · Fastest"
-        ArchiveFormat.TarBz2 -> "Bzip2 1 · Fast"
-        ArchiveFormat.TarXz -> "XZ MT 1 · Fast"
-        ArchiveFormat.TarZst -> "Zstd 1 · Ultra-fast"
         ArchiveFormat.Tar -> "No compression"
+        ArchiveFormat.TarZst -> "Ultra-fast"
+        ArchiveFormat.Zip, ArchiveFormat.TarGz -> "Fastest"
+        ArchiveFormat.SevenZ, ArchiveFormat.Rar, ArchiveFormat.TarBz2, ArchiveFormat.TarXz -> "Fast"
     }
     CompressionLevel.Normal -> when (format) {
-        ArchiveFormat.Zip -> "Deflate 6 · Balanced"
-        ArchiveFormat.SevenZ -> "LZMA2 L5 · Balanced"
-        ArchiveFormat.Rar -> "RAR5 L3 · Balanced"
-        ArchiveFormat.TarGz -> "Gzip 6 · Balanced"
-        ArchiveFormat.TarBz2 -> "Bzip2 6 · Balanced"
-        ArchiveFormat.TarXz -> "XZ MT 6 · Balanced"
-        ArchiveFormat.TarZst -> "Zstd 3 · Balanced"
         ArchiveFormat.Tar -> "No compression"
+        ArchiveFormat.Zip, ArchiveFormat.SevenZ, ArchiveFormat.Rar,
+        ArchiveFormat.TarGz, ArchiveFormat.TarBz2, ArchiveFormat.TarXz, ArchiveFormat.TarZst -> "Balanced speed & size"
     }
     CompressionLevel.Maximum -> when (format) {
-        ArchiveFormat.Zip -> "Deflate 9 · Tight"
-        ArchiveFormat.SevenZ -> "LZMA2 L7 · Tight"
-        ArchiveFormat.Rar -> "RAR5 L4 · Tight"
-        ArchiveFormat.TarGz -> "Gzip 9 · Tight"
-        ArchiveFormat.TarBz2 -> "Bzip2 9 · Tight"
-        ArchiveFormat.TarXz -> "XZ MT 9 · Tight"
-        ArchiveFormat.TarZst -> "Zstd 10 · Tight"
         ArchiveFormat.Tar -> "No compression"
+        ArchiveFormat.Zip, ArchiveFormat.SevenZ, ArchiveFormat.Rar,
+        ArchiveFormat.TarGz, ArchiveFormat.TarBz2, ArchiveFormat.TarXz, ArchiveFormat.TarZst -> "Smaller size"
     }
     CompressionLevel.Extreme -> when (format) {
-        ArchiveFormat.Zip -> if (isShrinkInPlaceZip) "Deflate 9 · Shrink-in-place" else "Zstd 19 · Ultra-tight"
-        ArchiveFormat.SevenZ -> "LZMA2 L9 · Max ratio"
-        ArchiveFormat.Rar -> if (isShrinkInPlaceZip) "RAR5 L5 · Shrink-in-place" else "RAR5 L5 Solid · Max ratio"
-        ArchiveFormat.TarGz -> "Gzip 9 · Max ratio"
-        ArchiveFormat.TarBz2 -> "Bzip2 9 · Max ratio"
-        ArchiveFormat.TarXz -> "XZ MT 9 · Ultra ratio"
-        ArchiveFormat.TarZst -> "Zstd 19 · Ultra ratio"
+        ArchiveFormat.Zip -> if (isShrinkInPlaceZip) "Maximum · Saves space" else "Smallest size"
+        ArchiveFormat.Rar -> if (isShrinkInPlaceZip) "Maximum · Saves space" else "Smallest solid RAR5"
         ArchiveFormat.Tar -> "No compression"
+        ArchiveFormat.SevenZ, ArchiveFormat.TarGz, ArchiveFormat.TarBz2,
+        ArchiveFormat.TarXz, ArchiveFormat.TarZst -> "Smallest size"
     }
 }
 

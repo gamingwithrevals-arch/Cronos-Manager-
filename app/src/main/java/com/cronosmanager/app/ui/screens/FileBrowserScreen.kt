@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -356,7 +357,7 @@ private fun CompactBrowserRow(item: FileItem, divider: Boolean, onClick: () -> U
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .bounceClick(pressedScale = 0.98f, onClick = onClick)
+                .clickable(onClick = onClick)
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

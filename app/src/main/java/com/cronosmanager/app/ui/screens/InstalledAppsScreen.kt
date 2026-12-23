@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -91,6 +92,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val AppRowShape = RoundedCornerShape(14.dp)
 
 @Composable
 fun InstalledAppsScreen(onClose: () -> Unit) {
@@ -426,12 +429,12 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                             val isSaving = activePackage == app.packageName
                             val checked = app.packageName in selectedPackages
 
-                            Column(Modifier.fillMaxWidth().animateItem()) {
+                            Column(Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .bounceClick(enabled = selectMode && !busy, pressedScale = 0.98f) {
+                                        .clip(AppRowShape)
+                                        .clickable(enabled = selectMode && !busy) {
                                             if (checked) selectedPackages.remove(app.packageName)
                                             else selectedPackages.add(app.packageName)
                                         }
@@ -521,7 +524,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                                                     else CronosBlue.copy(alpha = 0.28f),
                                                 )
                                                 .border(0.8.dp, CronosCyan.copy(alpha = 0.42f), RoundedCornerShape(50))
-                                                .bounceClick(enabled = !busy, pressedScale = 0.94f) { backupSingle(app) }
+                                                .clickable(enabled = !busy) { backupSingle(app) }
                                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {

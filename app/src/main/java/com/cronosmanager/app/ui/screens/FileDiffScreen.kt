@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
+import androidx.compose.runtime.DisposableEffect
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -273,6 +275,12 @@ fun FileDiffScreen(
     rightItem: FileItem,
     onDismiss: () -> Unit,
 ) {
+    val chromeHost = LocalChromeVisibilityHost.current
+    DisposableEffect(chromeHost, leftItem.path, rightItem.path) {
+        val token = Any()
+        chromeHost?.acquire(token)
+        onDispose { chromeHost?.release(token) }
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()

@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import com.cronosmanager.app.data.ArchivePickClip
 import com.cronosmanager.app.data.ArchiveClipboard
 import androidx.compose.material3.IconButton
@@ -38,7 +40,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -195,7 +196,6 @@ import com.cronosmanager.app.ui.components.GlassChip
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.bounceClick
-import com.cronosmanager.app.ui.components.bounceCombinedClick
 import com.cronosmanager.app.ui.components.cronosDockEnter
 import com.cronosmanager.app.ui.components.cronosDockExit
 import com.cronosmanager.app.ui.theme.CronosBlue
@@ -2546,7 +2546,7 @@ fun FileManagerScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(bm.label, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    text = if (bm.isSaf) "SAF Storage" else bm.path,
+                                    text = if (bm.isSaf) "Connected storage" else bm.path,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary,
                                     maxLines = 1,
@@ -2576,8 +2576,8 @@ fun FileManagerScreen(
             value = withContext(Dispatchers.IO) { AppStorageDiscovery.discover(context, mounts) }
         }
         CronosBottomSheet(onDismissRequest = { showAppStorageSheet = false }, glow = CronosCyan) {
-            Text("App Storage Providers", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-            Text("Apps exposing folders via Android SAF (emulators, Termux, etc.)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text("App folders", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Text("Tap any app below to connect its shared folder", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Spacer(Modifier.height(10.dp))
             val list = discovered
             when {
@@ -3329,13 +3329,12 @@ private fun PaneView(
                                 when {
                                     category != null -> "${formatBytes(item.size)} · ${item.path.substringBeforeLast('/', "")}"
                                     item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
-                                    item.directory -> "Folder"
+                                    item.directory -> if (compact) "" else "Folder"
                                     compact -> formatBytes(item.size)
                                     else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
                                 }
                             }
                             EntryRow(
-                                modifier = Modifier.animateItem(),
                                 item = item,
                                 selecting = sel.selecting,
                                 checked = item.path in selectedSet,
@@ -4671,7 +4670,7 @@ private fun BrowserActionsDialog(
                     "Jump straight to saved local or SAF folders",
                     onOpenBookmarks,
                 )
-                BrowserActionRow(Icons.Rounded.Apps, "Discover app storage", "Auto-find emulators & apps exposing SAF folders", onDiscoverAppStorage)
+                BrowserActionRow(Icons.Rounded.Apps, "App folders", "Connect folders shared by emulators & other apps", onDiscoverAppStorage)
                 BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
                 BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
                 if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
@@ -4716,6 +4715,10 @@ private fun UpRow(compact: Boolean, onClick: () -> Unit) {
     }
 }
 
+private val EntryRowShape = RoundedCornerShape(12.dp)
+private val EntryBadgeShape = RoundedCornerShape(6.dp)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
     item: FileItem,
@@ -4748,12 +4751,11 @@ private fun EntryRow(
         pulseAlphaValue = pulseAlpha.value
     }
 
-    val rowShape = RoundedCornerShape(12.dp)
     Column(modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(rowShape)
+                .clip(EntryRowShape)
                 .background(rowBg)
                 .then(
                     if (pulseAlphaValue > 0.005f) {
@@ -4763,18 +4765,17 @@ private fun EntryRow(
                             .border(
                                 width = 1.dp,
                                 color = pulseBase.copy(alpha = (pulseAlphaValue * 1.8f).coerceAtMost(0.55f)),
-                                shape = rowShape,
+                                shape = EntryRowShape,
                             )
                     } else {
                         Modifier
                     },
                 )
-                .bounceCombinedClick(
-                    pressedScale = 0.982f,
+                .combinedClickable(
                     onClick = onTap,
                     onLongClick = onMore,
                 )
-                .padding(horizontal = if (compact) 3.dp else 5.dp, vertical = if (compact) 7.dp else 8.dp),
+                .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = if (compact) 8.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (selecting) {
@@ -4787,7 +4788,7 @@ private fun EntryRow(
                 Spacer(Modifier.width(6.dp))
             }
             FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
-            Spacer(Modifier.width(if (compact) 8.dp else 11.dp))
+            Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (isNew) {
@@ -4804,12 +4805,20 @@ private fun EntryRow(
                         style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
                         color = TextPrimary,
                         fontWeight = if (isNew) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 2,
+                        maxLines = if (compact) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                 }
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             if (!selecting) {
                 if (!compact && !item.directory && item.archive) {
@@ -4818,7 +4827,7 @@ private fun EntryRow(
                         Box(
                             modifier = Modifier
                                 .padding(end = 4.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(EntryBadgeShape)
                                 .background(CronosCyan.copy(alpha = 0.14f))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
@@ -4829,12 +4838,11 @@ private fun EntryRow(
                 if (!compact && item.directory) {
                     Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
                 }
-                val moreInteraction = remember { MutableInteractionSource() }
                 Box(
                     modifier = Modifier
-                        .size(if (compact) 28.dp else 32.dp)
+                        .size(if (compact) 26.dp else 32.dp)
                         .clip(CircleShape)
-                        .clickable(interactionSource = moreInteraction, indication = null, onClick = onMore),
+                        .clickable(onClick = onMore),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
@@ -4842,7 +4850,7 @@ private fun EntryRow(
             }
         }
         if (divider) {
-            Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 52.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.06f)))
+            Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 54.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.06f)))
         }
     }
 }
