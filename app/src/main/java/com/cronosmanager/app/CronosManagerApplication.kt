@@ -1,5 +1,6 @@
 package com.cronosmanager.app
 
+import com.cronosmanager.app.util.CrashLog
 import com.cronosmanager.app.data.AppPrefs
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -13,6 +14,7 @@ class CronosManagerApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppPrefs.load(this)
+        CrashLog.install(this)
         val stateDir = File(filesDir, "hatchzip-state").apply { mkdirs() }
         runCatching { Os.setenv("HATCHZIP_STATE_DIR", stateDir.absolutePath, true) }
         sweepOrphanedTempFiles()
@@ -50,7 +52,8 @@ class CronosManagerApplication : Application() {
                             name.startsWith("cronos_sign_") ||
                             name.startsWith("cronos_patch_align_") ||
                             name.startsWith("cronos_patch_sign_") ||
-                            name.startsWith("archive_paste_") -> {
+                            name.startsWith("archive_paste_") ||
+                            name.startsWith("doc_view_") -> {
                             entry.deleteRecursively()
                         }
                         // Prune stale cached SAF/incoming/privileged-open copies older than 24h
