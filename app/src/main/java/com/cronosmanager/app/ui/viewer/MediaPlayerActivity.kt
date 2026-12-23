@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.viewer
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import android.media.AudioManager
+import android.content.Context
+import android.app.Activity
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -7,7 +13,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -242,12 +247,84 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
             }
         }
 
-        // Full-screen tap target that shows or hides the controls.
+        var gestureHud by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(gestureHud) {
+            if (gestureHud != null) {
+                delay(900)
+                gestureHud = null
+            }
+        }
+
+        // Full-screen gesture layer: tap toggles controls, double-tap left/right seeks ±10s,
+        // left vertical drag adjusts brightness, right vertical drag adjusts volume.
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable { controlsVisible = !controlsVisible },
+                .pointerInput(isVideo, exo) {
+                    detectTapGestures(
+                        onTap = { controlsVisible = !controlsVisible },
+                        onDoubleTap = { tapOffset ->
+                            val deltaMs = if (tapOffset.x < size.width / 2f) -10_000L else 10_000L
+                            val maxDur = exo.duration.coerceAtLeast(0L)
+                            val target = (exo.currentPosition + deltaMs).coerceIn(0L, if (maxDur > 0L) maxDur else Long.MAX_VALUE)
+                            exo.seekTo(target)
+                            position = target
+                            gestureHud = if (deltaMs > 0L) "+10s" else "−10s"
+                        },
+                    )
+                }
+                .pointerInput(isVideo) {
+                    if (!isVideo) return@pointerInput
+                    val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val activity = context as? Activity
+                    var startX = 0f
+                    var accum = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { pos ->
+                            startX = pos.x
+                            accum = 0f
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            accum -= dragAmount
+                            val stepThreshold = (size.height * 0.045f).coerceAtLeast(18f)
+                            if (startX < size.width / 2f && activity != null) {
+                                val delta = (-dragAmount / (size.height * 0.65f))
+                                val lp = activity.window.attributes
+                                val cur = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                val next = (cur + delta).coerceIn(0.05f, 1f)
+                                lp.screenBrightness = next
+                                activity.window.attributes = lp
+                                gestureHud = "Brightness ${(next * 100).toInt()}%"
+                            } else if (audio != null && kotlin.math.abs(accum) >= stepThreshold) {
+                                val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                val curVol = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                val step = if (accum > 0f) 1 else -1
+                                val nextVol = (curVol + step).coerceIn(0, maxVol)
+                                audio.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                accum = 0f
+                                gestureHud = "Volume ${(nextVol * 100) / maxVol}%"
+                            }
+                        },
+                    )
+                },
         )
+
+        gestureHud?.let { label ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
 
         if (controlsVisible) {
             TopBar(

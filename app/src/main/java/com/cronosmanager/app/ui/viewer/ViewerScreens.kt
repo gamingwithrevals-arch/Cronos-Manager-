@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.ui.components.CronosBottomSheet
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -295,6 +298,7 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
     var scale by remember(current) { mutableStateOf(1f) }
     var offset by remember(current) { mutableStateOf(Offset.Zero) }
     var rotationDeg by remember(current) { mutableStateOf(0f) }
+    var showExif by remember(current) { mutableStateOf(false) }
     val animatedRotation by animateFloatAsState(
         targetValue = rotationDeg,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
@@ -324,9 +328,16 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Pinch to zoom · double-tap to zoom in",
+                    text = "Swipe to browse · pinch or double-tap to zoom",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
+                )
+            }
+            IconButton(onClick = { showExif = true }) {
+                Icon(
+                    imageVector = Icons.Rounded.Info,
+                    contentDescription = "Photo details",
+                    tint = CronosCyan,
                 )
             }
             IconButton(onClick = { rotationDeg += 90f }) {
@@ -372,6 +383,22 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                                 offset = if (next <= 1f) Offset.Zero else offset + pan
                             }
                         }
+                        .pointerInput(current, siblings.size, index) {
+                            var dragTotal = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragTotal = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (scale <= 1.02f) dragTotal += dragAmount
+                                },
+                                onDragEnd = {
+                                    if (scale <= 1.02f) {
+                                        if (dragTotal < -90f && index < siblings.lastIndex) index++
+                                        else if (dragTotal > 90f && index > 0) index--
+                                    }
+                                    dragTotal = 0f
+                                },
+                            )
+                        }
                         .pointerInput(current) {
                             detectTapGestures(onDoubleTap = {
                                 if (scale > 1f) {
@@ -410,6 +437,65 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
             )
         }
     }
+
+    if (showExif) {
+        val meta = remember(current) { readPhotoMeta(current) }
+        CronosBottomSheet(onDismissRequest = { showExif = false }, glow = CronosCyan) {
+            Text("Photo details", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Spacer(Modifier.height(10.dp))
+            meta.forEach { (k, v) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(k, style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = v,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth()) { showExif = false }
+        }
+    }
+}
+
+private fun readPhotoMeta(path: String): List<Pair<String, String>> {
+    val file = File(path)
+    val rows = ArrayList<Pair<String, String>>()
+    rows.add("File" to file.name)
+    rows.add("Size" to formatBytes(file.length().coerceAtLeast(0L)))
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+            rows.add("Resolution" to "${bounds.outWidth} × ${bounds.outHeight}")
+        }
+    }
+    runCatching {
+        val exif = ExifInterface(path)
+        exif.getAttribute(ExifInterface.TAG_MODEL)?.takeIf { it.isNotBlank() }?.let { model ->
+            val make = exif.getAttribute(ExifInterface.TAG_MAKE)?.takeIf { it.isNotBlank() && !model.startsWith(it, true) }
+            rows.add("Camera" to if (make != null) "$make $model" else model)
+        }
+        val taken = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)?.takeIf { it.isNotBlank() }
+            ?: exif.getAttribute(ExifInterface.TAG_DATETIME)?.takeIf { it.isNotBlank() }
+        if (taken != null) rows.add("Taken" to taken)
+        val fNum = exif.getAttribute(ExifInterface.TAG_F_NUMBER)?.takeIf { it.isNotBlank() }?.let { "f/$it" }
+        val iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.takeIf { it.isNotBlank() }?.let { "ISO $it" }
+        val exp = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.toDoubleOrNull()?.let { sec ->
+            if (sec > 0.0 && sec < 1.0) "1/${(1.0 / sec).toInt()}s" else "${sec}s"
+        }
+        val shot = listOfNotNull(fNum, exp, iso).joinToString(" · ")
+        if (shot.isNotBlank()) rows.add("Exposure" to shot)
+    }
+    rows.add("Path" to (file.parent ?: path))
+    return rows
 }
 
 @Composable

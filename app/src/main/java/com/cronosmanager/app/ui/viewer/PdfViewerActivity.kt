@@ -1,5 +1,16 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.ui.components.PrimaryButton
+import com.cronosmanager.app.ui.components.CronosBottomSheet
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.clickable
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.pdf.PdfRenderer
@@ -125,6 +136,21 @@ private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
 
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var nightInvert by remember { mutableStateOf(false) }
+    var showJumpDialog by remember { mutableStateOf(false) }
+    var jumpInput by remember { mutableStateOf("") }
+    val invertFilter = remember {
+        ColorFilter.colorMatrix(
+            ColorMatrix(
+                floatArrayOf(
+                    -0.92f, 0f, 0f, 0f, 242f,
+                    0f, -0.92f, 0f, 0f, 242f,
+                    0f, 0f, -0.92f, 0f, 244f,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+    }
 
     val currentPage by remember {
         derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceAtLeast(1) }
@@ -185,9 +211,23 @@ private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
                 )
             }
             val total = session?.pageCount ?: 0
+            IconButton(onClick = { nightInvert = !nightInvert }) {
+                Icon(
+                    imageVector = if (nightInvert) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = if (nightInvert) "Standard PDF colors" else "Night invert mode",
+                    tint = if (nightInvert) CronosCyan else TextPrimary,
+                )
+            }
             if (total > 0) {
-                Spacer(Modifier.width(8.dp))
-                StatusPill(text = "$currentPage / $total", color = CronosCyan)
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier.clickable {
+                        jumpInput = currentPage.toString()
+                        showJumpDialog = true
+                    },
+                ) {
+                    StatusPill(text = "$currentPage / $total", color = CronosCyan)
+                }
             }
         }
 
@@ -238,6 +278,7 @@ private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
                             session = activeSession,
                             pageIndex = pageIndex,
                             renderDispatcher = renderDispatcher,
+                            colorFilter = if (nightInvert) invertFilter else null,
                         )
                     }
                 }
@@ -277,6 +318,34 @@ private fun PdfViewerScreen(path: String, onBack: () -> Unit) {
             Spacer(Modifier.height(10.dp))
         }
     }
+
+    val totalJumpPages = session?.pageCount ?: 0
+    if (showJumpDialog && totalJumpPages > 1) {
+        CronosBottomSheet(onDismissRequest = { showJumpDialog = false }, glow = CronosCyan) {
+            Text("Jump to page", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Spacer(Modifier.height(6.dp))
+            Text("Enter a page number from 1 to $totalJumpPages.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = jumpInput,
+                onValueChange = { s -> jumpInput = s.filter { it.isDigit() }.take(6) },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Page (1–$totalJumpPages)", color = TextSecondary) },
+                singleLine = true,
+            )
+            Spacer(Modifier.height(14.dp))
+            val parsed = jumpInput.toIntOrNull()
+            val valid = parsed != null && parsed in 1..totalJumpPages
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { showJumpDialog = false }
+                PrimaryButton("Go", Modifier.weight(1f), enabled = valid) {
+                    val targetIdx = ((parsed ?: 1) - 1).coerceIn(0, totalJumpPages - 1)
+                    showJumpDialog = false
+                    scope.launch { listState.scrollToItem(targetIdx) }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -284,6 +353,7 @@ private fun PdfPageView(
     session: PdfSession,
     pageIndex: Int,
     renderDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    colorFilter: ColorFilter? = null,
 ) {
     val cached = session.cache.get(pageIndex)
     var rendered by remember(session, pageIndex) { mutableStateOf(cached) }
@@ -329,6 +399,7 @@ private fun PdfPageView(
                 contentDescription = "Page ${pageIndex + 1}",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.FillWidth,
+                colorFilter = colorFilter,
             )
         } else {
             CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
