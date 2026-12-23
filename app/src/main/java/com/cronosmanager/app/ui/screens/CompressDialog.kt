@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.ZipEncryptionMode
 import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -251,6 +252,26 @@ private fun estimateFromMeasuredRatio(
             CompressionLevel.Normal -> normalRatio
             CompressionLevel.Maximum, CompressionLevel.Extreme -> maxRatio
         }
+        ArchiveFormat.TarBz2 -> when (level) {
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> (fastRatio * 0.96).coerceIn(0.05, 0.99)
+            CompressionLevel.Normal -> (normalRatio * 0.92).coerceIn(0.05, 0.99)
+            CompressionLevel.Maximum, CompressionLevel.Extreme -> (maxRatio * 0.88).coerceIn(0.05, 0.99)
+        }
+        ArchiveFormat.TarXz -> when (level) {
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> (fastRatio * 0.92).coerceIn(0.04, 0.99)
+            CompressionLevel.Normal -> (normalRatio * 0.86).coerceIn(0.04, 0.99)
+            CompressionLevel.Maximum -> (maxRatio * 0.82).coerceIn(0.04, 0.99)
+            CompressionLevel.Extreme -> (maxRatio * 0.78).coerceIn(0.04, 0.99)
+        }
+        ArchiveFormat.TarZst -> when (level) {
+            CompressionLevel.Store -> 1.0
+            CompressionLevel.Fast -> fastRatio
+            CompressionLevel.Normal -> (normalRatio * 0.95).coerceIn(0.05, 0.99)
+            CompressionLevel.Maximum -> (maxRatio * 0.90).coerceIn(0.05, 0.99)
+            CompressionLevel.Extreme -> (maxRatio * 0.85).coerceIn(0.05, 0.99)
+        }
         ArchiveFormat.SevenZ -> when (level) {
             CompressionLevel.Store -> 1.0
             CompressionLevel.Fast -> (fastRatio * 0.92).coerceIn(0.04, 0.99)
@@ -272,10 +293,13 @@ private fun estimateFromMeasuredRatio(
 
 private fun formatCapabilityHint(format: ArchiveFormat): String = when (format) {
     ArchiveFormat.Zip -> "Universal · Shrink-in-place"
-    ArchiveFormat.SevenZ -> "LZMA2 · High ratio"
+    ArchiveFormat.SevenZ -> "LZMA2 MT · AES-256 & headers"
     ArchiveFormat.Rar -> "RAR5 · Shrink-in-place & AES"
     ArchiveFormat.Tar -> "Uncompressed bundle"
     ArchiveFormat.TarGz -> "Gzip tarball"
+    ArchiveFormat.TarBz2 -> "Bzip2 tarball"
+    ArchiveFormat.TarXz -> "Multi-threaded XZ · High ratio"
+    ArchiveFormat.TarZst -> "Zstd tarball · Fast & modern"
 }
 
 private fun levelEngineHint(
@@ -289,6 +313,9 @@ private fun levelEngineHint(
         ArchiveFormat.SevenZ -> "LZMA2 L1 · Fast"
         ArchiveFormat.Rar -> "RAR5 L1 · Fast"
         ArchiveFormat.TarGz -> "Gzip 1 · Fastest"
+        ArchiveFormat.TarBz2 -> "Bzip2 1 · Fast"
+        ArchiveFormat.TarXz -> "XZ MT 1 · Fast"
+        ArchiveFormat.TarZst -> "Zstd 1 · Ultra-fast"
         ArchiveFormat.Tar -> "No compression"
     }
     CompressionLevel.Normal -> when (format) {
@@ -296,6 +323,9 @@ private fun levelEngineHint(
         ArchiveFormat.SevenZ -> "LZMA2 L5 · Balanced"
         ArchiveFormat.Rar -> "RAR5 L3 · Balanced"
         ArchiveFormat.TarGz -> "Gzip 6 · Balanced"
+        ArchiveFormat.TarBz2 -> "Bzip2 6 · Balanced"
+        ArchiveFormat.TarXz -> "XZ MT 6 · Balanced"
+        ArchiveFormat.TarZst -> "Zstd 3 · Balanced"
         ArchiveFormat.Tar -> "No compression"
     }
     CompressionLevel.Maximum -> when (format) {
@@ -303,6 +333,9 @@ private fun levelEngineHint(
         ArchiveFormat.SevenZ -> "LZMA2 L7 · Tight"
         ArchiveFormat.Rar -> "RAR5 L4 · Tight"
         ArchiveFormat.TarGz -> "Gzip 9 · Tight"
+        ArchiveFormat.TarBz2 -> "Bzip2 9 · Tight"
+        ArchiveFormat.TarXz -> "XZ MT 9 · Tight"
+        ArchiveFormat.TarZst -> "Zstd 10 · Tight"
         ArchiveFormat.Tar -> "No compression"
     }
     CompressionLevel.Extreme -> when (format) {
@@ -310,6 +343,9 @@ private fun levelEngineHint(
         ArchiveFormat.SevenZ -> "LZMA2 L9 · Max ratio"
         ArchiveFormat.Rar -> if (isShrinkInPlaceZip) "RAR5 L5 · Shrink-in-place" else "RAR5 L5 Solid · Max ratio"
         ArchiveFormat.TarGz -> "Gzip 9 · Max ratio"
+        ArchiveFormat.TarBz2 -> "Bzip2 9 · Max ratio"
+        ArchiveFormat.TarXz -> "XZ MT 9 · Ultra ratio"
+        ArchiveFormat.TarZst -> "Zstd 19 · Ultra ratio"
         ArchiveFormat.Tar -> "No compression"
     }
 }
@@ -334,6 +370,8 @@ fun CompressDialog(
     var format by remember { mutableStateOf(ArchiveFormat.Zip) }
     var level by remember { mutableStateOf(CompressionLevel.Normal) }
     var password by remember { mutableStateOf("") }
+    var zipEncryption by remember { mutableStateOf(ZipEncryptionMode.Aes256) }
+    var encryptHeaders by remember { mutableStateOf(true) }
     var split by remember { mutableStateOf(splitPresets.first()) }
     var keepSources by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
@@ -692,19 +730,47 @@ fun CompressDialog(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                CompressSegmentedBar(
-                    options = ArchiveFormat.entries.map { it.id to it.label },
-                    selectedKey = format.id,
-                    enabled = !busy,
-                    onSelect = { id ->
-                        ArchiveFormat.entries.firstOrNull { it.id == id }?.let { chosen ->
-                            if (chosen != format) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                switchFormat(chosen)
+                val row1Formats = listOf(ArchiveFormat.Zip, ArchiveFormat.SevenZ, ArchiveFormat.Rar, ArchiveFormat.Tar)
+                val row2Formats = listOf(ArchiveFormat.TarGz, ArchiveFormat.TarBz2, ArchiveFormat.TarXz, ArchiveFormat.TarZst)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(row1Formats, row2Formats).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            rowItems.forEach { itemFmt ->
+                                val picked = itemFmt == format
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (picked) CronosBlue else GlassWhite.copy(alpha = 0.05f))
+                                        .border(
+                                            0.8.dp,
+                                            if (picked) CronosCyan.copy(alpha = 0.45f) else dividerColor,
+                                            RoundedCornerShape(11.dp),
+                                        )
+                                        .bounceClick(enabled = !busy, pressedScale = 0.94f) {
+                                            if (itemFmt != format) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                switchFormat(itemFmt)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = itemFmt.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (picked) onAccentColor() else TextSecondary,
+                                        fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
-                    },
-                )
+                    }
+                }
 
                 AnimatedVisibility(
                     visible = format != ArchiveFormat.Tar,
@@ -815,7 +881,9 @@ fun CompressDialog(
 
                 // Collapsible Advanced section (Password + Split Volumes)
                 val advSummary = buildList {
-                    if (password.isNotEmpty() && (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar)) add("AES-256")
+                    if (password.isNotEmpty() && format.supportsPassword) {
+                        add(if (format == ArchiveFormat.Zip) zipEncryption.label else "AES-256")
+                    }
                     if (split.bytes > 0L) add("Split ${split.label}")
                 }.joinToString(" · ")
 
@@ -851,16 +919,46 @@ fun CompressDialog(
 
                 AnimatedVisibility(visible = showAdvanced) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                        if (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar) {
+                        if (format.supportsPassword) {
                             OutlinedTextField(
                                 value = password,
                                 onValueChange = { password = it },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("AES-256 password (optional)") },
+                                label = { Text("Password (optional)") },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             )
+                            if (password.isNotEmpty() && format == ArchiveFormat.Zip) {
+                                Spacer(Modifier.height(8.dp))
+                                CompressSegmentedBar(
+                                    options = ZipEncryptionMode.entries.map { it.id to it.label },
+                                    selectedKey = zipEncryption.id,
+                                    enabled = !busy,
+                                    onSelect = { id ->
+                                        ZipEncryptionMode.entries.firstOrNull { it.id == id }?.let { zipEncryption = it }
+                                    },
+                                )
+                            }
+                            if (password.isNotEmpty() && format == ArchiveFormat.SevenZ) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Encrypt file names (headers)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Switch(
+                                        checked = encryptHeaders,
+                                        enabled = !busy,
+                                        onCheckedChange = { encryptHeaders = it },
+                                    )
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                         }
                         Text(
@@ -957,9 +1055,11 @@ fun CompressDialog(
                             fileName = finalName,
                             format = format,
                             level = effectiveLevel,
-                            password = password.takeIf { it.isNotEmpty() && (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar) },
+                            password = password.takeIf { it.isNotEmpty() && format.supportsPassword },
                             splitBytes = split.bytes,
                             keepSources = keepSources,
+                            encryption = zipEncryption,
+                            encryptHeaders = encryptHeaders,
                         ),
                     )
                 },

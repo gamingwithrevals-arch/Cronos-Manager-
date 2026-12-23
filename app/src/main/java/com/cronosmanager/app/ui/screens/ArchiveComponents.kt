@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -428,6 +430,17 @@ fun ArchiveSegmentedBar(
     }
 }
 
+private val ZIP_NAME_ENCODINGS = listOf(
+    "auto" to "Auto",
+    "utf-8" to "UTF-8",
+    "cp932" to "Shift-JIS",
+    "gbk" to "GBK",
+    "big5" to "Big5",
+    "euc-kr" to "EUC-KR",
+    "cp866" to "CP866",
+    "cp1251" to "CP1251",
+)
+
 @Composable
 fun ArchiveUnifiedSettingsCard(
     output: String,
@@ -440,6 +453,11 @@ fun ArchiveUnifiedSettingsCard(
     onKeepArchive: (Boolean) -> Unit,
     onKeepFree: (Long) -> Unit,
     onReplaceMode: (String) -> Unit,
+    skipDamaged: Boolean = false,
+    onSkipDamaged: (Boolean) -> Unit = {},
+    showNameEncoding: Boolean = false,
+    nameEncoding: String? = null,
+    onNameEncoding: (String?) -> Unit = {},
 ) {
     val dupOptions = listOf(
         "none" to "Ask",
@@ -506,6 +524,61 @@ fun ArchiveUnifiedSettingsCard(
             enabled = enabled,
             onSelect = onReplaceMode,
         )
+
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "Skip damaged entries", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (skipDamaged) "Saves partial bytes as .damaged instead of stopping." else "Stops safely if any file fails checksum.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (skipDamaged) Warning else TextSecondary,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(checked = skipDamaged, enabled = enabled, onCheckedChange = onSkipDamaged)
+        }
+
+        if (showNameEncoding) {
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
+            Spacer(Modifier.height(10.dp))
+            Text(text = "Filename encoding", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(7.dp))
+            val activeEnc = nameEncoding?.lowercase() ?: "auto"
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ZIP_NAME_ENCODINGS.forEach { (id, label) ->
+                    val picked = activeEnc == id
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (picked) CronosCyan.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
+                            .border(
+                                0.8.dp,
+                                if (picked) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
+                                RoundedCornerShape(10.dp),
+                            )
+                            .bounceClick(enabled = canChangeOptions, pressedScale = 0.94f) {
+                                onNameEncoding(if (id == "auto") null else id)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (picked) CronosCyan else TextSecondary,
+                            fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

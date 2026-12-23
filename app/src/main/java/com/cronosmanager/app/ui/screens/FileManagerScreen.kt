@@ -1,5 +1,18 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Checkbox
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Bookmark
+import com.cronosmanager.app.util.XapkBundlePreview
+import com.cronosmanager.app.ui.components.StatusPill
+import com.cronosmanager.app.data.VolumeMonitor
+import com.cronosmanager.app.data.DiscoveredAppStorage
+import com.cronosmanager.app.data.BookmarkStore
+import com.cronosmanager.app.data.BookmarkEntry
+import com.cronosmanager.app.data.AppStorageDiscovery
 import com.cronosmanager.app.ui.theme.IsLightTheme
 import android.Manifest
 import android.content.Context
@@ -950,6 +963,18 @@ fun FileManagerScreen(
     var pendingMovePlan by remember { mutableStateOf<MoveSpacePlanRequest?>(null) }
     var openedFromCategory by remember { mutableStateOf(false) }
     var showBrowserMenu by remember { mutableStateOf(false) }
+    var showBookmarksSheet by remember { mutableStateOf(false) }
+    var showAppStorageSheet by remember { mutableStateOf(false) }
+    var bookmarks by remember { mutableStateOf(BookmarkStore.list(context)) }
+    var removableVolumes by remember { mutableStateOf(VolumeMonitor.listRemovableVolumes(context)) }
+    var pendingXapkPreview by remember { mutableStateOf<XapkBundlePreview?>(null) }
+
+    DisposableEffect(context) {
+        val unregister = VolumeMonitor.registerMediaReceiver(context) {
+            removableVolumes = VolumeMonitor.listRemovableVolumes(context)
+        }
+        onDispose { unregister() }
+    }
     var showBatch by remember { mutableStateOf(false) }
     var showBatchRename by remember { mutableStateOf(false) }
     var batchArchives by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1167,8 +1192,18 @@ fun FileManagerScreen(
             } else {
                 item.path
             }
+            message = "Inspecting bundle splits…"
+            val preview = XapkInstaller.inspectBundle(pathToInstall)
             message = null
-            XapkInstaller.install(context.applicationContext, pathToInstall)
+            preview.onSuccess { info ->
+                if (info.splits.size <= 1 && info.obbs.isEmpty()) {
+                    XapkInstaller.install(context.applicationContext, pathToInstall)
+                } else {
+                    pendingXapkPreview = info
+                }
+            }.onFailure { err ->
+                message = err.message ?: "Could not inspect split APK bundle."
+            }
         }
     }
 
@@ -1649,6 +1684,19 @@ fun FileManagerScreen(
                     icon = Icons.Rounded.Close,
                     accent = Warning,
                 ) { jump(null) },
+            )
+        }
+        removableVolumes.forEach { vol ->
+            val volSelected = activePane.category == null && activeMount == null &&
+                !SafStorage.isSaf(activePane.path) &&
+                (activePane.path == vol.path || activePane.path.startsWith("${vol.path}/"))
+            add(
+                FilesChipSpec(
+                    text = vol.label,
+                    selected = volSelected,
+                    icon = if (vol.isUsb) Icons.Rounded.Usb else Icons.Rounded.SdStorage,
+                    accent = Success,
+                ) { jumpToPath(vol.path) },
             )
         }
         mounts.forEach { uri ->
@@ -2312,10 +2360,36 @@ fun FileManagerScreen(
     }
 
     if (showBrowserMenu) {
+        val currentBookmarked = BookmarkStore.isBookmarked(context, activePane.path)
         BrowserActionsDialog(
             showHidden = showHiddenGlobal,
             onToggleHidden = { AppPrefs.setShowHidden(context, it) },
             hasMount = activeMount != null,
+            currentBookmarked = currentBookmarked,
+            bookmarkCount = bookmarks.size,
+            onToggleBookmarkCurrent = {
+                showBrowserMenu = false
+                val added = BookmarkStore.toggle(
+                    context,
+                    BookmarkEntry(
+                        path = activePane.path,
+                        label = pathTitle(context, activePane.path),
+                        isSaf = SafStorage.isSaf(activePane.path),
+                        isDirectory = true,
+                    ),
+                )
+                bookmarks = BookmarkStore.list(context)
+                message = if (added) "Bookmarked current folder." else "Removed bookmark."
+            },
+            onOpenBookmarks = {
+                showBrowserMenu = false
+                bookmarks = BookmarkStore.list(context)
+                showBookmarksSheet = true
+            },
+            onDiscoverAppStorage = {
+                showBrowserMenu = false
+                showAppStorageSheet = true
+            },
             onSelectMode = {
                 showBrowserMenu = false
                 sel.selecting = true
@@ -2332,6 +2406,219 @@ fun FileManagerScreen(
             },
             onDismiss = { showBrowserMenu = false },
         )
+    }
+
+    if (showBookmarksSheet) {
+        CronosBottomSheet(onDismissRequest = { showBookmarksSheet = false }, glow = CronosCyan) {
+            Text("Bookmarks", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Text("Quick jump to pinned folders & files", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(10.dp))
+            if (bookmarks.isEmpty()) {
+                Text(
+                    text = "No bookmarks yet. Bookmark the current folder from Browser actions.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+            } else {
+                Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    bookmarks.forEach { bm ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GlassWhite.copy(alpha = 0.05f))
+                                .bounceClick(pressedScale = 0.97f) {
+                                    showBookmarksSheet = false
+                                    if (bm.isSaf) {
+                                        val targetPane = currentActivePane()
+                                        targetPane.history.clear()
+                                        targetPane.category = null
+                                        targetPane.path = bm.path
+                                    } else if (bm.isDirectory) {
+                                        jumpToPath(bm.path)
+                                    } else {
+                                        val parent = File(bm.path).parent
+                                        if (!parent.isNullOrBlank()) jumpToPath(parent)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (bm.isSaf) Icons.Rounded.FolderOpen else Icons.Rounded.Bookmark,
+                                contentDescription = null,
+                                tint = CronosCyan,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(bm.label, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (bm.isSaf) "SAF Storage" else bm.path,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    BookmarkStore.remove(context, bm.path)
+                                    bookmarks = BookmarkStore.list(context)
+                                },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove bookmark", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth()) { showBookmarksSheet = false }
+        }
+    }
+
+    if (showAppStorageSheet) {
+        val discovered by produceState<List<DiscoveredAppStorage>?>(initialValue = null, mounts) {
+            value = withContext(Dispatchers.IO) { AppStorageDiscovery.discover(context, mounts) }
+        }
+        CronosBottomSheet(onDismissRequest = { showAppStorageSheet = false }, glow = CronosCyan) {
+            Text("App Storage Providers", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Text("Apps exposing folders via Android SAF (emulators, Termux, etc.)", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Spacer(Modifier.height(10.dp))
+            val list = discovered
+            when {
+                list == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.5.dp)
+                }
+                list.isEmpty() -> Text(
+                    text = "No third-party SAF storage providers found on this device. You can still mount any folder using Add external storage.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+                else -> Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    list.forEach { app ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GlassWhite.copy(alpha = 0.05f))
+                                .bounceClick(pressedScale = 0.97f) {
+                                    showAppStorageSheet = false
+                                    runCatching {
+                                        mountLauncher.launch(
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                android.provider.DocumentsContract.buildRootsUri(app.authority)
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                    }.onFailure {
+                                        runCatching { mountLauncher.launch(null) }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = if (app.alreadyMounted) Success else CronosCyan, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(app.label, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            StatusPill(
+                                text = if (app.alreadyMounted) "Mounted" else "Mount",
+                                color = if (app.alreadyMounted) Success else CronosCyan,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth()) { showAppStorageSheet = false }
+        }
+    }
+
+    pendingXapkPreview?.let { preview ->
+        val selectedSplits = remember(preview.path) {
+            mutableStateOf(preview.splits.filter { it.recommended }.map { it.entryName }.toSet())
+        }
+        val includeObb = remember(preview.path) { mutableStateOf(preview.obbs.isNotEmpty()) }
+        CronosBottomSheet(onDismissRequest = { pendingXapkPreview = null }, glow = Success) {
+            Text("Install App Bundle", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
+            Text("${preview.fileName} · ${preview.splits.size} splits", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(10.dp))
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                preview.splits.forEach { split ->
+                    val checked = split.entryName in selectedSplits.value
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (checked) Success.copy(alpha = 0.09f) else GlassWhite.copy(alpha = 0.04f))
+                            .bounceClick(pressedScale = 0.98f) {
+                                selectedSplits.value = if (checked) {
+                                    selectedSplits.value - split.entryName
+                                } else {
+                                    selectedSplits.value + split.entryName
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { on ->
+                                selectedSplits.value = if (on) selectedSplits.value + split.entryName else selectedSplits.value - split.entryName
+                            },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(split.displayName, style = MaterialTheme.typography.bodySmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${split.kind.label} · ${formatBytes(split.size)}", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                        if (split.recommended) {
+                            StatusPill(text = "Match", color = Success)
+                        }
+                    }
+                }
+                if (preview.obbs.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(GlassWhite.copy(alpha = 0.05f)).padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Include ${preview.obbs.size} OBB file(s)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            Text(formatBytes(preview.obbs.sumOf { it.size }), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        }
+                        Switch(checked = includeObb.value, onCheckedChange = { includeObb.value = it })
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(1f)) { pendingXapkPreview = null }
+                PrimaryButton(
+                    text = "Install (${selectedSplits.value.size})",
+                    modifier = Modifier.weight(1f),
+                    enabled = selectedSplits.value.isNotEmpty(),
+                ) {
+                    val chosen = selectedSplits.value
+                    val obb = includeObb.value
+                    val path = preview.path
+                    pendingXapkPreview = null
+                    scope.launch {
+                        XapkInstaller.install(context.applicationContext, path, chosen, obb)
+                    }
+                }
+            }
+        }
     }
 
     passwordQueue.firstOrNull()?.let { locked ->
@@ -2415,6 +2702,8 @@ fun FileManagerScreen(
                                         format = req.format,
                                         level = req.level,
                                         password = req.password,
+                                        encryption = req.encryption,
+                                        encryptHeaders = req.encryptHeaders,
                                         splitBytes = req.splitBytes,
                                         keepSources = req.keepSources,
                                         keepFree = viewModel.defaultKeepFree(),
@@ -4244,6 +4533,11 @@ private fun BrowserActionsDialog(
     showHidden: Boolean,
     onToggleHidden: (Boolean) -> Unit,
     hasMount: Boolean,
+    currentBookmarked: Boolean,
+    bookmarkCount: Int,
+    onToggleBookmarkCurrent: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onDiscoverAppStorage: () -> Unit,
     onSelectMode: () -> Unit,
     onAddStorage: () -> Unit,
     onRemoveStorage: () -> Unit,
@@ -4274,6 +4568,19 @@ private fun BrowserActionsDialog(
                     Switch(checked = showHidden, onCheckedChange = onToggleHidden)
                 }
 
+                BrowserActionRow(
+                    if (currentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                    if (currentBookmarked) "Remove folder bookmark" else "Bookmark this folder",
+                    "Pin the open folder for instant 1-tap access",
+                    onToggleBookmarkCurrent,
+                )
+                BrowserActionRow(
+                    Icons.Rounded.Bookmark,
+                    if (bookmarkCount > 0) "Bookmarks ($bookmarkCount)" else "Bookmarks",
+                    "Jump straight to saved local or SAF folders",
+                    onOpenBookmarks,
+                )
+                BrowserActionRow(Icons.Rounded.Apps, "Discover app storage", "Auto-find emulators & apps exposing SAF folders", onDiscoverAppStorage)
                 BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
                 BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
                 if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)

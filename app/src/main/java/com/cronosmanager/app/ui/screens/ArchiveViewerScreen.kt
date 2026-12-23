@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.util.FileOpener
+import com.cronosmanager.app.ui.components.GlassChip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.activity.compose.BackHandler
 import android.view.WindowManager
 import android.graphics.drawable.ColorDrawable
@@ -122,7 +128,29 @@ fun ArchiveViewerScreen(
     var started by remember(path) { mutableStateOf(viewModel.extraction.value.let { (it.running || it.paused) && (it.archive == path || it.archive.isBlank()) }) }
     var showConflictDialog by remember(path) { mutableStateOf(false) }
     var extracted by remember(path) { mutableStateOf<Set<String>>(emptySet()) }
+    val context = LocalContext.current
     var latestExtracted by remember(path) { mutableStateOf<String?>(null) }
+    var previewingEntry by remember(path) { mutableStateOf<String?>(null) }
+    var previewMessage by remember(path) { mutableStateOf<String?>(null) }
+    var selectingEntries by remember(path) { mutableStateOf(false) }
+    var selectedEntries by remember(path) { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun previewEntry(entryPath: String) {
+        if (previewingEntry != null || running) return
+        previewingEntry = entryPath
+        previewMessage = null
+        viewModel.extractEntryToCache(path, entryPath) { res ->
+            previewingEntry = null
+            res.onSuccess { file ->
+                val opened = FileOpener.open(context, file.absolutePath)
+                if (opened.isFailure) {
+                    previewMessage = opened.exceptionOrNull()?.message ?: "No app available to open ${file.name}."
+                }
+            }.onFailure { err ->
+                previewMessage = err.message ?: "Could not preview file."
+            }
+        }
+    }
 
     val listing = detailsState.list?.takeIf { it.archive == path }
     val loadError = if (listing == null) detailsState.error else null
@@ -377,6 +405,7 @@ fun ArchiveViewerScreen(
 
             Box(Modifier.staggeredEntrance(2)) { ArchiveSectionLabel("Extraction Settings") }
             Box(Modifier.staggeredEntrance(2)) {
+            val isZipFormat = activeCheck?.format?.lowercase()?.startsWith("zip") == true
             ArchiveUnifiedSettingsCard(
                 output = activeCheck?.output.orEmpty(),
                 keepArchive = options.keepArchive,
@@ -388,6 +417,11 @@ fun ArchiveViewerScreen(
                 onKeepArchive = { viewModel.updateOptions(options.copy(keepArchive = it)) },
                 onKeepFree = { viewModel.updateOptions(options.copy(keepFree = it)) },
                 onReplaceMode = { viewModel.updateReplaceMode(it) },
+                skipDamaged = options.skipDamaged,
+                onSkipDamaged = { viewModel.updateSkipDamaged(it) },
+                showNameEncoding = isZipFormat,
+                nameEncoding = options.nameEncoding ?: activeCheck?.detectedEncoding,
+                onNameEncoding = { viewModel.updateNameEncoding(it) },
             )
             }
 
@@ -405,6 +439,18 @@ fun ArchiveViewerScreen(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
+                    if (!running && entries.isNotEmpty() && activeCheck?.resuming != true) {
+                        GlassChip(
+                            text = if (selectingEntries) "Cancel" else "Select",
+                            selected = selectingEntries,
+                            onClick = {
+                                selectingEntries = !selectingEntries
+                                if (!selectingEntries) selectedEntries = emptySet()
+                                if (selectingEntries) expanded = true
+                            },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     IconButton(
                         onClick = { showFullscreenContents = true },
                         modifier = Modifier.size(32.dp),
@@ -435,6 +481,27 @@ fun ArchiveViewerScreen(
                     exit = fadeOut() + shrinkVertically(),
                 ) {
                     Column {
+                        if (previewingEntry != null || previewMessage != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = previewingEntry?.let { "Opening ${it.substringAfterLast('/')}…" } ?: previewMessage.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (previewingEntry != null) CronosCyan else Warning,
+                            )
+                        }
+                        if (selectingEntries && selectedEntries.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            PrimaryButton(
+                                text = "Extract ${selectedEntries.size} selected",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val chosen = selectedEntries.toList()
+                                    selectingEntries = false
+                                    selectedEntries = emptySet()
+                                    viewModel.extractSelectedEntries(chosen)
+                                },
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
                             value = query,
@@ -498,7 +565,17 @@ fun ArchiveViewerScreen(
                                     Column {
                                         ArchiveTreeRow(
                                             node = node,
+                                            selecting = selectingEntries,
+                                            selected = node.fullPath in selectedEntries,
+                                            onToggleSelect = {
+                                                selectedEntries = if (node.fullPath in selectedEntries) {
+                                                    selectedEntries - node.fullPath
+                                                } else {
+                                                    selectedEntries + node.fullPath
+                                                }
+                                            },
                                             onOpenDir = { currentDir = node.fullPath },
+                                            onPreviewFile = { previewEntry(node.fullPath) },
                                         )
                                         Spacer(Modifier.height(6.dp))
                                     }
@@ -697,18 +774,36 @@ private fun buildArchiveFolderNodes(
 private fun ArchiveTreeRow(
     node: ArchiveTreeNode,
     onOpenDir: () -> Unit,
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onPreviewFile: (() -> Unit)? = null,
 ) {
+    val clickAction: (() -> Unit)? = when {
+        selecting -> onToggleSelect
+        node.isDir -> onOpenDir
+        else -> onPreviewFile
+    }
     val rowMod = Modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(12.dp))
-        .background(Color.White.copy(alpha = 0.04f))
-        .let { base -> if (node.isDir) base.bounceClick(pressedScale = 0.98f, onClick = onOpenDir) else base }
+        .background(if (selected) CronosCyan.copy(alpha = 0.14f) else GlassWhite.copy(alpha = 0.04f))
+        .let { base -> if (clickAction != null) base.bounceClick(pressedScale = 0.98f, onClick = clickAction) else base }
         .padding(horizontal = 10.dp, vertical = 9.dp)
 
     Row(
         modifier = rowMod,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selecting) {
+            Icon(
+                imageVector = if (selected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                contentDescription = if (selected) "Selected" else "Not selected",
+                tint = if (selected) CronosCyan else TextSecondary,
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         val (entryIcon, entryTint) = if (node.isDir) {
             Icons.Rounded.Folder to CronosCyan
         } else {
@@ -748,6 +843,14 @@ private fun ArchiveTreeRow(
                 tint = TextSecondary,
                 modifier = Modifier.size(16.dp),
             )
+        } else if (!selecting && onPreviewFile != null) {
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.Visibility,
+                contentDescription = "Preview file",
+                tint = CronosCyan.copy(alpha = 0.72f),
+                modifier = Modifier.size(15.dp),
+            )
         }
     }
 }
@@ -772,9 +875,13 @@ private fun FullscreenArchiveBrowserDialog(
     entries: List<EntryData>,
     currentDir: String,
     onDirChange: (String) -> Unit,
+    onPreviewFile: (String) -> Unit = {},
+    onExtractSelected: (List<String>) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var search by remember { mutableStateOf("") }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     val nodes = remember(entries, currentDir) { buildArchiveFolderNodes(entries, currentDir) }
     val searchMatches = remember(entries, search) {
         if (search.isBlank()) {
@@ -838,6 +945,15 @@ private fun FullscreenArchiveBrowserDialog(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                GlassChip(
+                    text = if (selecting) "Done" else "Select",
+                    selected = selecting,
+                    onClick = {
+                        selecting = !selecting
+                        if (!selecting) selected = emptySet()
+                    },
+                )
+                Spacer(Modifier.width(4.dp))
                 IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -892,7 +1008,13 @@ private fun FullscreenArchiveBrowserDialog(
                     itemsIndexed(nodes, key = { idx, node -> "${node.fullPath}#$idx" }) { _, node ->
                         ArchiveTreeRow(
                             node = node,
+                            selecting = selecting,
+                            selected = node.fullPath in selected,
+                            onToggleSelect = {
+                                selected = if (node.fullPath in selected) selected - node.fullPath else selected + node.fullPath
+                            },
                             onOpenDir = { onDirChange(node.fullPath) },
+                            onPreviewFile = { onPreviewFile(node.fullPath) },
                         )
                     }
                 } else {
@@ -907,13 +1029,28 @@ private fun FullscreenArchiveBrowserDialog(
                                 size = entry.size,
                                 isNestedArchive = !isDir && isArchive(name),
                             ),
+                            selecting = selecting,
+                            selected = entry.path.trim('/') in selected,
+                            onToggleSelect = {
+                                val p = entry.path.trim('/')
+                                selected = if (p in selected) selected - p else selected + p
+                            },
                             onOpenDir = {
                                 search = ""
                                 onDirChange(entry.path.trim('/'))
                             },
+                            onPreviewFile = { onPreviewFile(entry.path.trim('/')) },
                         )
                     }
                 }
+            }
+            if (selecting && selected.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                PrimaryButton(
+                    text = "Extract ${selected.size} selected",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { onExtractSelected(selected.toList()) },
+                )
             }
             }
         }
