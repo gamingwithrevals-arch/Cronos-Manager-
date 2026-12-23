@@ -189,11 +189,13 @@ class QuickExtractActivity : ComponentActivity() {
 
                 fun openInFullApp(path: String) {
                     ExternalArchiveBridge.push(path)
-                    startActivity(
-                        Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                        },
-                    )
+                    runCatching {
+                        startActivity(
+                            Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            },
+                        )
+                    }
                     dismissPopup()
                 }
 
@@ -281,11 +283,13 @@ class QuickExtractActivity : ComponentActivity() {
                                         ExternalArchiveBridge.consume()
                                         if (!outDir.isNullOrBlank()) {
                                             BrowseRequests.pending = BrowseRequest(folder = outDir)
-                                            startActivity(
-                                                Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                                },
-                                            )
+                                            runCatching {
+                                                startActivity(
+                                                    Intent(this@QuickExtractActivity, MainActivity::class.java).apply {
+                                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                                    },
+                                                )
+                                            }
                                         }
                                         dismissPopup()
                                     },
