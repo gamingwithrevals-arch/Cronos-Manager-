@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.components
 
+import androidx.compose.runtime.remember
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -39,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -61,9 +61,6 @@ import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeChild
 
 enum class MainTab(
     val label: String,
@@ -84,7 +81,7 @@ fun BottomNav(
     selected: MainTab,
     onSelect: (MainTab) -> Unit,
     hasActiveTasks: Boolean = false,
-    hazeState: HazeState? = null,
+    @Suppress("UNUSED_PARAMETER") hazeState: HazeState? = null,
     modifier: Modifier = Modifier,
 ) {
     val cfg = LocalConfiguration.current
@@ -102,20 +99,12 @@ fun BottomNav(
         else -> 440.dp
     }
     val shape = CircleShape
-    val blurBg = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
-        IsLightTheme -> Color(0xFFF2F5FA)
-        else -> Color.Black
-    }
-    val blurTintColor = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.92f)
-        IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.72f)
-        else -> Color.Black.copy(alpha = 0.44f)
-    }
-    val fallbackBg = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface.copy(alpha = 0.95f)
-        IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = 0.92f)
-        else -> Color(0xFF0A0A0D).copy(alpha = 0.84f)
+    val dockGlassBrush = remember(IsLightTheme, AppPrefs.themeMode, SolidSurface) {
+        when {
+            AppPrefs.themeMode == ThemeMode.PureMaterial -> Brush.verticalGradient(listOf(SolidSurface, SolidSurface))
+            IsLightTheme -> Brush.verticalGradient(listOf(Color(0xF0F6F9FE), Color(0xE6E9EFF8)))
+            else -> Brush.verticalGradient(listOf(Color(0xE810141E), Color(0xEB07090E)))
+        }
     }
     val borderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
@@ -148,30 +137,12 @@ fun BottomNav(
         label = "navIndicator",
     )
 
-    val dockSurfaceMod = if (hazeState != null) {
-        Modifier
-            .widthIn(max = dockMaxWidth)
-            .fillMaxWidth()
-            .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
-            .clip(shape)
-            .hazeChild(
-                state = hazeState,
-                style = HazeStyle(
-                    backgroundColor = blurBg,
-                    tints = listOf(HazeTint(blurTintColor)),
-                    blurRadius = 20.dp,
-                ),
-            )
-            .border(1.dp, borderBrush, shape)
-    } else {
-        Modifier
-            .widthIn(max = dockMaxWidth)
-            .fillMaxWidth()
-            .shadow(elevation = if (IsLightTheme) 14.dp else 18.dp, shape = shape, clip = false)
-            .clip(shape)
-            .background(fallbackBg)
-            .border(1.dp, borderBrush, shape)
-    }
+    val dockSurfaceMod = Modifier
+        .widthIn(max = dockMaxWidth)
+        .fillMaxWidth()
+        .clip(shape)
+        .background(dockGlassBrush)
+        .border(1.dp, borderBrush, shape)
 
     Box(
         modifier = modifier

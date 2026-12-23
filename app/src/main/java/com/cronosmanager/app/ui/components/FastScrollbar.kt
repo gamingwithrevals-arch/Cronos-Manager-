@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.components
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -41,17 +43,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Draggable frosted-glass fast scrollbar for long directory and category lists. */
+private val ScrollbarThumbShape = RoundedCornerShape(50)
+
+/** Zero-recomposition draggable frosted-glass fast scrollbar for long directory lists. */
 @Composable
 fun FastScrollbar(
     listState: LazyListState,
     totalItems: Int,
     modifier: Modifier = Modifier,
 ) {
-    if (totalItems < 18) return
+    if (totalItems < 24) return
 
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
     var dragging by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
     val dragFractionState = remember { mutableFloatStateOf(0f) }
@@ -62,14 +67,14 @@ fun FastScrollbar(
         if (isScrolling || dragging) {
             visible = true
         } else {
-            delay(1300)
+            delay(1100)
             visible = false
         }
     }
 
     val alphaState = animateFloatAsState(
         targetValue = if (visible || dragging) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = 180),
         label = "scrollbarAlpha",
     )
 
@@ -81,12 +86,10 @@ fun FastScrollbar(
         }
     }
 
-    if (!visible && !dragging && alphaState.value <= 0.01f) return
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
-            .width(26.dp)
+            .width(24.dp)
             .graphicsLayer { alpha = alphaState.value }
             .padding(vertical = 6.dp),
         contentAlignment = Alignment.TopEnd,
@@ -108,18 +111,19 @@ fun FastScrollbar(
                     val activeFraction = if (dragging) dragFractionState.floatValue else scrollFractionState.value
                     IntOffset(0, (activeFraction * trackHeightPx).roundToInt())
                 }
-                .width(if (dragging) 10.dp else 7.dp)
+                .width(if (dragging) 10.dp else 6.dp)
                 .height(thumbHeight)
-                .clip(RoundedCornerShape(50))
+                .clip(ScrollbarThumbShape)
                 .background(thumbBrush)
                 .border(
-                    1.dp,
-                    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.26f) else Color.White.copy(alpha = 0.45f),
-                    RoundedCornerShape(50),
+                    0.8.dp,
+                    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.42f),
+                    ScrollbarThumbShape,
                 )
                 .pointerInput(totalItems, trackHeightPx) {
                     detectVerticalDragGestures(
                         onDragStart = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             dragging = true
                             dragFractionState.floatValue = scrollFractionState.value
                         },

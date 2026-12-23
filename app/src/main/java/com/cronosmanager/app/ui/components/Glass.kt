@@ -189,7 +189,8 @@ val LocalChromeVisibilityHost = compositionLocalOf<ChromeVisibilityHost?> { null
 @Composable
 fun CronosSmokedActivityHost(
     modifier: Modifier = Modifier,
-    content: @Composable BoxScope.(HazeState) -> Unit,
+    overlay: @Composable BoxScope.(HazeState) -> Unit = {},
+    content: @Composable BoxScope.() -> Unit,
 ) {
     val hazeState = remember { HazeState() }
     val sheetHost = remember { SheetOverlayHost() }
@@ -197,10 +198,17 @@ fun CronosSmokedActivityHost(
         LocalContentHazeState provides hazeState,
         LocalSheetOverlayHost provides sheetHost,
     ) {
+        val hasActiveSheets = sheetHost.entries.isNotEmpty()
+        val contentMod = if (hasActiveSheets) {
+            Modifier.fillMaxSize().haze(state = hazeState)
+        } else {
+            Modifier.fillMaxSize()
+        }
         Box(modifier = modifier.fillMaxSize()) {
-            Box(modifier = Modifier.fillMaxSize().haze(state = hazeState)) {
-                content(hazeState)
+            Box(modifier = contentMod) {
+                content()
             }
+            overlay(hazeState)
             sheetHost.entries.forEach { entry ->
                 key(entry.key) {
                     CronosBottomSheetSurface(
