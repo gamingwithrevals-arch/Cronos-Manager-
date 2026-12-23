@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -98,6 +100,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.cronosmanager.app.data.AppPrefs
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeTint
@@ -395,7 +398,7 @@ fun CronosBottomSheet(
 fun CronosBottomSheetSurface(
     entry: SheetOverlayEntry,
     hazeState: HazeState?,
-    translucentForWindowBlur: Boolean = false,
+    windowBlurTier: WindowBlurTier = WindowBlurTier.None,
 ) {
     val sheetShape = RoundedCornerShape(28.dp)
     val cfg = LocalConfiguration.current
@@ -414,11 +417,25 @@ fun CronosBottomSheetSurface(
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     var dismissing by remember { mutableStateOf(false) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
+    var semBlurApplied by remember(windowBlurTier) { mutableStateOf(false) }
+    val useSemBlur = hazeState == null &&
+        AppPrefs.themeMode != ThemeMode.PureMaterial &&
+        windowBlurTier == WindowBlurTier.SamsungSemBlur
+    val hasActiveWindowBlur = (windowBlurTier == WindowBlurTier.AndroidCrossWindow) ||
+        (useSemBlur && semBlurApplied)
+    val slideStartPx = with(density) { 56.dp.toPx() }
+    val semEntrance = remember { Animatable(if (MotionPrefs.enabled && useSemBlur) slideStartPx else 0f) }
 
     LaunchedEffect(Unit) {
         if (MotionPrefs.enabled) {
+            if (useSemBlur) {
+                launch {
+                    semEntrance.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 430f))
+                }
+            }
             scrimProgress.animateTo(1f, tween(180))
         } else {
+            semEntrance.snapTo(0f)
             scrimProgress.snapTo(1f)
         }
     }
@@ -552,9 +569,9 @@ fun CronosBottomSheetSurface(
             .clip(sheetShape)
             .background(
                 when {
-                    IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = if (translucentForWindowBlur) 0.82f else 0.94f)
-                    translucentForWindowBlur -> Color(0xFF07090F).copy(alpha = 0.78f)
-                    else -> Color(0xFF0A0A0D).copy(alpha = 0.92f)
+                    IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = if (hasActiveWindowBlur) 0.74f else 0.97f)
+                    hasActiveWindowBlur -> Color(0xFF05070C).copy(alpha = 0.56f)
+                    else -> Color(0xFF0A0C12).copy(alpha = 0.97f)
                 },
             )
             .border(1.dp, sheetBorderBrush, sheetShape)
@@ -587,46 +604,66 @@ fun CronosBottomSheetSurface(
                 .padding(start = 12.dp, end = 12.dp, bottom = if (isLandscape) 8.dp else 16.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = maxSheetWidth)
-                    .fillMaxWidth()
-                    .heightIn(max = maxSheetHeight)
-                    .onSizeChanged { sheetHeightPx = it.height.toFloat() }
-                    .sheetSlideIn()
-                    .graphicsLayer { translationY = dragPx }
-                    .nestedScroll(nestedScrollConnection)
-                    .draggable(
-                        state = dragState,
-                        orientation = Orientation.Vertical,
-                        onDragStopped = { velocity -> settleDrag(velocity) },
+            val containerMod = Modifier
+                .widthIn(max = maxSheetWidth)
+                .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .onSizeChanged { sheetHeightPx = it.height.toFloat() }
+                .then(
+                    if (useSemBlur) {
+                        Modifier.offset { IntOffset(0, (dragPx + semEntrance.value).roundToInt()) }
+                    } else {
+                        Modifier
+                            .sheetSlideIn()
+                            .graphicsLayer { translationY = dragPx }
+                    },
+                )
+                .nestedScroll(nestedScrollConnection)
+                .draggable(
+                    state = dragState,
+                    orientation = Orientation.Vertical,
+                    onDragStopped = { velocity -> settleDrag(velocity) },
+                )
+                .then(surfaceMod)
+                .clickable(
+                    interactionSource = sheetInteraction,
+                    indication = null,
+                    onClick = {},
+                )
+                .animateContentSize(
+                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
+                )
+
+            Box(modifier = containerMod) {
+                if (useSemBlur) {
+                    SamsungSemBlurBackdrop(
+                        enabled = !dismissing,
+                        cornerRadius = 28.dp,
+                        modifier = Modifier.matchParentSize(),
+                        onAppliedChanged = { applied -> semBlurApplied = applied },
                     )
-                    .then(surfaceMod)
-                    .clickable(
-                        interactionSource = sheetInteraction,
-                        indication = null,
-                        onClick = {},
-                    )
-                    .animateContentSize(
-                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
-                    )
-                    .padding(entry.paddingState.value),
-            ) {
-                Box(
+                }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 12.dp),
-                    contentAlignment = Alignment.Center,
+                        .padding(entry.paddingState.value),
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(42.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(handleColor),
-                    )
+                            .fillMaxWidth()
+                            .padding(top = 2.dp, bottom = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(handleColor),
+                        )
+                    }
+                    entry.slotState.value.draw(this)
                 }
-                entry.slotState.value.draw(this)
             }
         }
     }
