@@ -180,7 +180,7 @@ private class FtpSession(
 
     private fun authorised(command: String, argument: String) {
         when (command) {
-            "PWD", "XPWD" -> reply(257, ""$cwd" is the current folder")
+            "PWD", "XPWD" -> reply(257, "\"$cwd\" is the current folder")
             "CWD", "CDUP" -> {
                 val virtual = normalize(if (command == "CDUP") ".." else argument)
                 val dir = virtual?.let { target(it) }
@@ -224,7 +224,7 @@ private class FtpSession(
                     reply(550, "Read-only mode is enabled")
                 } else {
                     val dir = target(argument)
-                    if (dir != null && !dir.exists() && dir.mkdir()) reply(257, ""$argument" created")
+                    if (dir != null && !dir.exists() && dir.mkdir()) reply(257, "\"$argument\" created")
                     else reply(550, "Could not create that folder")
                 }
             }
