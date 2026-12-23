@@ -34,4 +34,3 @@
 }
 
 -dontwarn com.android.apksig.**
--keep class com.android.apksig.** { *; }

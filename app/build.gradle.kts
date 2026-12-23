@@ -103,7 +103,7 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
         resources {
             excludes += listOf(
@@ -111,6 +111,13 @@ android {
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE*",
                 "META-INF/NOTICE*",
+                "META-INF/CHANGES",
+                "META-INF/README*",
+                "META-INF/*.version",
+                "META-INF/versions/**",
+                "META-INF/proguard/**",
+                "META-INF/com.android.tools/**",
+                "**/*.proto",
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json",
             )
