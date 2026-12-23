@@ -573,6 +573,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         }
     }
 
+    LaunchedEffect(viewModel.lastCheckFailure, archiveSheetPath) {
+        val failed = viewModel.lastCheckFailure ?: return@LaunchedEffect
+        if (archiveSheetPath == failed.first) {
+            archiveSheetPath = null
+            viewModel.clearCheckFailure()
+        }
+    }
+
     val activeSheetArchive = archiveSheetPath
     if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
         CronosBottomSheet(
