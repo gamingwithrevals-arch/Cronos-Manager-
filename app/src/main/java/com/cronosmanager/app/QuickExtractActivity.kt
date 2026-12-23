@@ -5,7 +5,6 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -48,7 +47,10 @@ import com.cronosmanager.app.ui.components.ArchivePasswordDialog
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.CronosBottomSheetSurface
 import com.cronosmanager.app.ui.components.LocalSheetOverlayHost
+import com.cronosmanager.app.ui.components.NativeWindowBlur
+import com.cronosmanager.app.ui.components.SamsungSemBlurBackdrop
 import com.cronosmanager.app.ui.components.SheetOverlayHost
+import com.cronosmanager.app.ui.components.WindowBlurTier
 import com.cronosmanager.app.ui.components.cronosSpecularBorder
 import com.cronosmanager.app.ui.screens.ArchiveViewerScreen
 import com.cronosmanager.app.ui.screens.BrowseRequest
@@ -86,9 +88,13 @@ object ExternalArchiveBridge {
 /**
  * Handles ACTION_VIEW / ACTION_SEND for archives opened from external apps.
  * Opens directly as a floating smoked-blur popup over the caller app with 120Hz swipe-to-dismiss
- * and hardware behind-window blur (Android 12+), with a Fullscreen button to jump into Cronos Manager.
+ * and native hardware GPU blur (AOSP Cross-Window Blur on Pixel/Xiaomi/OnePlus + Samsung One UI
+ * SemBlurInfo on Galaxy devices), with a Fullscreen button to jump into Cronos Manager.
  */
 class QuickExtractActivity : ComponentActivity() {
+    private val blurTierState = mutableStateOf(WindowBlurTier.None)
+    private var unbindBlur: (() -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppPrefs.load(this)
@@ -97,17 +103,12 @@ class QuickExtractActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
 
-        val hasWindowBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.attributes = window.attributes.apply {
-                    blurBehindRadius = 48
-                }
-                windowManager.isCrossWindowBlurEnabled
-            }.getOrDefault(false)
-        } else {
-            false
-        }
+        unbindBlur = NativeWindowBlur.bindCrossWindowBlur(
+            context = this,
+            window = window,
+            windowManager = windowManager,
+            onTierChanged = { tier -> blurTierState.value = tier },
+        )
 
         val uri = extractUri(intent)
         if (uri == null) {
@@ -121,6 +122,7 @@ class QuickExtractActivity : ComponentActivity() {
                 val extraction by vm.extraction.collectAsState()
                 KeepScreenOn(active = extraction.running)
                 val sheetHost = remember { SheetOverlayHost() }
+                val activeBlurTier = blurTierState.value
                 var resolvedPath by remember { mutableStateOf<String?>(null) }
                 var resolveFailed by remember { mutableStateOf(false) }
                 var dismissed by remember { mutableStateOf(false) }
@@ -177,6 +179,11 @@ class QuickExtractActivity : ComponentActivity() {
                         val activePath = resolvedPath
                         if (activePath == null && !resolveFailed && !dismissed) {
                             val cardShape = RoundedCornerShape(26.dp)
+                            var loadingSemApplied by remember(activeBlurTier) { mutableStateOf(false) }
+                            val loadingUseSem = AppPrefs.themeMode != ThemeMode.PureMaterial &&
+                                activeBlurTier == WindowBlurTier.SamsungSemBlur
+                            val loadingHasBlur = (activeBlurTier == WindowBlurTier.AndroidCrossWindow) ||
+                                (loadingUseSem && loadingSemApplied)
                             val cardBorder = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
                                 Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
                             } else {
@@ -185,10 +192,10 @@ class QuickExtractActivity : ComponentActivity() {
                             val cardBg = when {
                                 AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
                                 IsLightTheme -> androidx.compose.ui.graphics.Color(0xFFF2F5FA).copy(
-                                    alpha = if (hasWindowBlur) 0.84f else 0.94f,
+                                    alpha = if (loadingHasBlur) 0.76f else 0.97f,
                                 )
-                                hasWindowBlur -> androidx.compose.ui.graphics.Color(0xFF07090F).copy(alpha = 0.78f)
-                                else -> androidx.compose.ui.graphics.Color(0xFF0A0A0D).copy(alpha = 0.92f)
+                                loadingHasBlur -> androidx.compose.ui.graphics.Color(0xFF05070C).copy(alpha = 0.58f)
+                                else -> androidx.compose.ui.graphics.Color(0xFF0A0C12).copy(alpha = 0.97f)
                             }
                             Box(
                                 modifier = Modifier
@@ -197,25 +204,36 @@ class QuickExtractActivity : ComponentActivity() {
                                     .padding(24.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Row(
+                                Box(
                                     modifier = Modifier
                                         .widthIn(max = 330.dp)
                                         .shadow(elevation = 20.dp, shape = cardShape, clip = false)
                                         .clip(cardShape)
                                         .background(cardBg)
-                                        .border(1.dp, cardBorder, cardShape)
-                                        .padding(20.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                        .border(1.dp, cardBorder, cardShape),
                                 ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(34.dp),
-                                        color = CronosCyan,
-                                        strokeWidth = 3.dp,
-                                    )
-                                    Spacer(Modifier.width(16.dp))
-                                    Column {
-                                        Text("Opening archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                                        Text("Preparing popup…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                    if (loadingUseSem) {
+                                        SamsungSemBlurBackdrop(
+                                            enabled = true,
+                                            cornerRadius = 26.dp,
+                                            modifier = Modifier.matchParentSize(),
+                                            onAppliedChanged = { applied -> loadingSemApplied = applied },
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.padding(20.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(34.dp),
+                                            color = CronosCyan,
+                                            strokeWidth = 3.dp,
+                                        )
+                                        Spacer(Modifier.width(16.dp))
+                                        Column {
+                                            Text("Opening archive", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                                            Text("Preparing popup…", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                        }
                                     }
                                 }
                             }
@@ -270,7 +288,7 @@ class QuickExtractActivity : ComponentActivity() {
                                 CronosBottomSheetSurface(
                                     entry = entry,
                                     hazeState = null,
-                                    translucentForWindowBlur = hasWindowBlur,
+                                    windowBlurTier = activeBlurTier,
                                 )
                             }
                         }
@@ -278,6 +296,12 @@ class QuickExtractActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        unbindBlur?.invoke()
+        unbindBlur = null
+        super.onDestroy()
     }
 
     private fun extractUri(intent: Intent?): Uri? {
