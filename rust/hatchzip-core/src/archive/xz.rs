@@ -200,7 +200,7 @@ impl Xz {
     /// varint can neither send the reader past the end nor make the index
     /// parse allocate for blocks that cannot exist. Tests call this; the
     /// format reads [`parse_resumed`](Self::parse_resumed).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "test-fixtures"))]
     pub(crate) fn parse<R: Read + Seek>(reader: &mut R, len: u64) -> io::Result<Self> {
         Self::parse_from(reader, len, 0)
     }
@@ -632,7 +632,7 @@ fn crc32(data: &[u8]) -> u32 {
     h.finalize()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use super::*;
     use std::io::Cursor;

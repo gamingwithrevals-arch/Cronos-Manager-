@@ -966,7 +966,7 @@ impl Read for FileData<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use super::*;
     use std::io::Cursor;

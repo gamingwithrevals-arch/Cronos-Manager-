@@ -1388,7 +1388,7 @@ impl io::Seek for Sieve {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use std::fs;
 

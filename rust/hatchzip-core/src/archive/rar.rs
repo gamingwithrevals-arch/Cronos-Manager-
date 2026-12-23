@@ -3223,6 +3223,7 @@ mod tests {
 
     /// A check value made by RAR 6.24 for the password "secret", copied from
     /// the encryption record of `crates/cli/tests/fixtures/rar/rar5-pw`.
+    #[cfg(feature = "test-fixtures")]
     #[test]
     fn the_rar5_check_value_tells_right_from_wrong() {
         let record = fixture_record();
@@ -3234,6 +3235,7 @@ mod tests {
         assert!(!check.matches(""));
     }
 
+    #[cfg(feature = "test-fixtures")]
     fn fixture_record() -> Vec<u8> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../cli/tests/fixtures/rar/rar5-pw/set.part1.rar");

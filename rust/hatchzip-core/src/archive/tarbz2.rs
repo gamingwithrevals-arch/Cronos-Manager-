@@ -758,7 +758,7 @@ impl<R: Read + Seek> Bits<R> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "test-fixtures"))]
 mod tests {
     use super::*;
     use std::io::{self, Cursor};
