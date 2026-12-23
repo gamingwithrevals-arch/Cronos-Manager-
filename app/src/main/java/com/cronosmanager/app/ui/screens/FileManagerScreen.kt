@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Description
 import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.HazeStyle
@@ -5364,9 +5367,10 @@ private fun InfoDialog(
                         activeColor = Success,
                         modifier = Modifier.weight(1f),
                     )
+                    val writableNow = attrSnap?.takeIf { it.supportsChmod }?.let { !it.readOnly } ?: d.writable
                     PropAttrPill(
-                        label = if (d.writable) "Writable" else "Read-Only",
-                        active = d.writable,
+                        label = if (writableNow) "Writable" else "Read-Only",
+                        active = writableNow,
                         activeColor = CronosBlue,
                         modifier = Modifier.weight(1f),
                     )
