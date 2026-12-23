@@ -34,6 +34,20 @@ pub struct CompressConfig {
     pub keep_sources: bool,
     #[serde(default = "default_keep_free")]
     pub keep_free: u64,
+    #[serde(default)]
+    pub encryption: Option<String>,
+    #[serde(default = "default_encrypt_headers")]
+    pub encrypt_headers: bool,
+}
+
+fn default_encrypt_headers() -> bool {
+    true
+}
+
+fn compress_worker_threads() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() as u32).clamp(1, 6))
+        .unwrap_or(2)
 }
 
 fn default_keep_sources() -> bool {
@@ -125,10 +139,31 @@ pub fn compress(
     let total_bytes = calc_total_bytes(&cfg.inputs);
     on_progress(0, total_bytes, "");
     let res = match fmt.as_str() {
-        "7z" => write_7z(&part, &cfg.inputs, effective_level, total_bytes, stop, on_progress),
+        "7z" => write_7z(
+            &part,
+            &cfg.inputs,
+            effective_level,
+            cfg.password.as_deref(),
+            cfg.encrypt_headers,
+            total_bytes,
+            stop,
+            on_progress,
+        ),
         "tar" => write_tar(&part, &cfg.inputs, total_bytes, stop, on_progress),
         "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
-        _ => write_zip(&part, &cfg.inputs, effective_level, cfg.password.as_deref(), total_bytes, stop, on_progress),
+        "tbz2" | "tar.bz2" => write_tarbz2(&part, &cfg.inputs, effective_level.clamp(1, 9) as u32, total_bytes, stop, on_progress),
+        "txz" | "tar.xz" => write_tarxz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
+        "tzst" | "tar.zst" => write_tarzst(&part, &cfg.inputs, effective_level, total_bytes, stop, on_progress),
+        _ => write_zip(
+            &part,
+            &cfg.inputs,
+            effective_level,
+            cfg.password.as_deref(),
+            cfg.encryption.as_deref(),
+            total_bytes,
+            stop,
+            on_progress,
+        ),
     };
 
     let (count, bytes) = match res {
@@ -238,10 +273,13 @@ fn check_stop(stop: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_7z(
     part: &Path,
     inputs: &[String],
     level: i64,
+    password: Option<&str>,
+    encrypt_headers: bool,
     total_bytes: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
@@ -255,9 +293,25 @@ fn write_7z(
         7..=9 => 7,
         _ => 9, // Extreme: LZMA2 Ultra level 9
     };
-    writer.set_content_methods(vec![
-        sevenz_rust2::encoder_options::Lzma2Options::from_level(lzma_level).into(),
-    ]);
+    let codec: sevenz_rust2::EncoderConfiguration = if lzma_level > 0 {
+        sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(
+            lzma_level,
+            compress_worker_threads(),
+            4 << 20,
+        )
+        .into()
+    } else {
+        sevenz_rust2::EncoderMethod::COPY.into()
+    };
+    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+        writer.set_content_methods(vec![
+            sevenz_rust2::encoder_options::AesEncoderOptions::new(sevenz_rust2::Password::new(pwd)).into(),
+            codec,
+        ]);
+        writer.set_encrypt_header(encrypt_headers);
+    } else {
+        writer.set_content_methods(vec![codec]);
+    }
     let mut count = 0usize;
     let mut bytes = 0u64;
     for input in inputs {
@@ -336,11 +390,13 @@ fn copy_buffered<R: Read, W: Write>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_zip(
     part: &Path,
     inputs: &[String],
     level: i64,
     password: Option<&str>,
+    encryption: Option<&str>,
     total_bytes: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
@@ -469,6 +525,102 @@ fn write_targz(part: &Path, inputs: &[String], level: u32, total_bytes: u64, sto
     let encoder = builder.into_inner().context("finishing TAR stream")?;
     let mut buffered = encoder.finish().context("finishing GZIP archive")?;
     buffered.flush().context("flushing GZIP archive")?;
+    Ok((count, bytes))
+}
+
+fn write_tarbz2(
+    part: &Path,
+    inputs: &[String],
+    level: u32,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &dyn Fn(u64, u64, &str),
+) -> Result<(usize, u64)> {
+    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let encoder = bzip2::write::BzEncoder::new(
+        BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
+        bzip2::Compression::new(level.clamp(1, 9)),
+    );
+    let mut builder = tar::Builder::new(encoder);
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
+    }
+    let encoder = builder.into_inner().context("finishing TAR stream")?;
+    let mut buffered = encoder.finish().context("finishing BZIP2 archive")?;
+    buffered.flush().context("flushing BZIP2 archive")?;
+    Ok((count, bytes))
+}
+
+fn write_tarxz(
+    part: &Path,
+    inputs: &[String],
+    level: u32,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &dyn Fn(u64, u64, &str),
+) -> Result<(usize, u64)> {
+    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let mut opts = lzma_rust2::XzOptions::with_preset(level.clamp(0, 9));
+    opts.set_block_size(std::num::NonZeroU64::new(4 << 20));
+    let encoder = lzma_rust2::XzWriterMt::new(
+        BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
+        opts,
+        compress_worker_threads(),
+    )
+    .context("starting XZ compressor")?;
+    let mut builder = tar::Builder::new(encoder);
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
+    }
+    let encoder = builder.into_inner().context("finishing TAR stream")?;
+    let mut buffered = encoder.finish().context("finishing XZ archive")?;
+    buffered.flush().context("flushing XZ archive")?;
+    Ok((count, bytes))
+}
+
+fn write_tarzst(
+    part: &Path,
+    inputs: &[String],
+    level: i64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &dyn Fn(u64, u64, &str),
+) -> Result<(usize, u64)> {
+    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let zstd_level = match level {
+        0 => 1,
+        1..=2 => 1,
+        3..=6 => 3,
+        7..=9 => 10,
+        _ => 19,
+    };
+    let mut encoder = zstd::stream::write::Encoder::new(
+        BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
+        zstd_level,
+    )
+    .context("starting Zstd compressor")?;
+    encoder
+        .set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
+        .context("enabling Zstd checksums")?;
+    let mut builder = tar::Builder::new(encoder);
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_tar_path(&mut builder, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
+    }
+    let encoder = builder.into_inner().context("finishing TAR stream")?;
+    let mut buffered = encoder.finish().context("finishing Zstd archive")?;
+    buffered.flush().context("flushing Zstd archive")?;
     Ok((count, bytes))
 }
 

@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use hatchzip_core::archive::names::NameEncoding;
 use hatchzip_core::archive::storage::Reads;
 use hatchzip_core::archive::{self, Item, Kind};
 use hatchzip_core::engine::{self, Outcome, Progress, Run};
+use hatchzip_core::writers::Writers;
 use hatchzip_core::replace;
 use hatchzip_core::restore;
 use hatchzip_core::salvage;
@@ -52,6 +54,8 @@ struct CheckConfig {
     keep_free: u64,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    name_encoding: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +74,12 @@ struct ExtractConfig {
     keep_free: u64,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    name_encoding: Option<String>,
+    #[serde(default)]
+    skip_damaged: bool,
+    #[serde(default)]
+    only: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +88,59 @@ struct ArchiveConfig {
     archive: String,
     #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
+    name_encoding: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtractEntryConfig {
+    archive: String,
+    entry: String,
+    dest_dir: String,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    name_encoding: Option<String>,
+}
+
+fn parse_name_encoding(raw: Option<&str>) -> Result<Option<NameEncoding>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto")) else {
+        return Ok(None);
+    };
+    s.parse::<NameEncoding>()
+        .map(Some)
+        .map_err(|e| anyhow::anyhow!("unsupported name encoding '{s}': {e}"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_with_options(
+    primary: &Path,
+    paths: &hatchzip_core::journal::Paths,
+    output: Output,
+    only: Option<&[PathBuf]>,
+    writable: bool,
+    password: Option<&str>,
+    names: Option<NameEncoding>,
+    reads: &Arc<Reads>,
+) -> Result<State> {
+    if names.is_none() {
+        return session::open(primary, paths, output, only, writable, password, reads);
+    }
+    let (state, _) = session::open_encrypted_noting(
+        primary,
+        paths,
+        output,
+        only,
+        writable,
+        password.map(str::to_string),
+        names,
+        session::Volumes::default(),
+        reads,
+        |_| None,
+        |_, _| {},
+    )?;
+    Ok(state)
 }
 
 #[derive(Deserialize)]
@@ -387,7 +450,8 @@ fn check_inner(cfg: CheckConfig) -> Result<Value> {
     let reads = Arc::new(Reads::default());
     let output = to_output(cfg.output.as_deref());
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
-    let state = session::open(&primary, &paths, output, None, false, password, &reads)?;
+    let names = parse_name_encoding(cfg.name_encoding.as_deref())?;
+    let state = open_with_options(&primary, &paths, output, None, false, password, names, &reads)?;
 
     if let State::Orphan(journal) = &state {
         return Ok(json!({
@@ -461,15 +525,20 @@ fn check_inner(cfg: CheckConfig) -> Result<Value> {
         "existingCount": existing.len(),
         "singleRoot": session::single_root(&job),
         "inPlaceRefusal": job.in_place_refusal(),
+        "detectedEncoding": job.name_encoding().map(|e| e.name()),
         "plan": plan_json(&plan),
     }))
 }
 
-fn open_readonly(archive: &str, password: Option<&str>) -> Result<(engine::Job, bool)> {
+fn open_readonly(
+    archive: &str,
+    password: Option<&str>,
+    names: Option<NameEncoding>,
+) -> Result<(engine::Job, bool)> {
     let archive = PathBuf::from(archive);
     let (primary, paths) = session::locate(&archive)?;
     let reads = Arc::new(Reads::default());
-    let state = session::open(&primary, &paths, Output::Default, None, false, password, &reads)?;
+    let state = open_with_options(&primary, &paths, Output::Default, None, false, password, names, &reads)?;
     match state {
         State::Fresh(job, _) => Ok((job, false)),
         State::Resume(job, _) => Ok((job, true)),
@@ -483,7 +552,8 @@ fn open_readonly(archive: &str, password: Option<&str>) -> Result<(engine::Job, 
 fn list_inner(cfg: ArchiveConfig) -> Result<Value> {
     ensure_state_dir();
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
-    let (job, resuming) = open_readonly(&cfg.archive, password)?;
+    let names = parse_name_encoding(cfg.name_encoding.as_deref())?;
+    let (job, resuming) = open_readonly(&cfg.archive, password, names)?;
     let mut entries = Vec::new();
     let mut truncated = false;
     'outer: for item in job.units.iter().rev().flat_map(|unit| &unit.items) {
@@ -502,6 +572,7 @@ fn list_inner(cfg: ArchiveConfig) -> Result<Value> {
         "entryCount": job.item_count(),
         "encrypted": job.encrypted(),
         "resuming": resuming,
+        "detectedEncoding": job.name_encoding().map(|e| e.name()),
         "entries": entries,
         "truncated": truncated,
     }))
@@ -511,7 +582,8 @@ fn test_inner(cfg: ArchiveConfig, emitter: Arc<Emitter>) -> Result<Value> {
     ensure_state_dir();
     STOP.store(false, Ordering::SeqCst);
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
-    let (job, resuming) = open_readonly(&cfg.archive, password)?;
+    let names = parse_name_encoding(cfg.name_encoding.as_deref())?;
+    let (job, resuming) = open_readonly(&cfg.archive, password, names)?;
     if resuming {
         bail!(
             "this archive is partially extracted and cannot be tested. Resume the extraction, \
@@ -544,16 +616,35 @@ fn extract_inner(
     let reads = Arc::new(Reads::default());
     let output = to_output(cfg.output.as_deref());
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
+    let names = parse_name_encoding(cfg.name_encoding.as_deref()).map_err(EngineError::from)?;
+    let only_paths: Vec<PathBuf> = cfg
+        .only
+        .iter()
+        .map(|s| s.trim().trim_start_matches('/'))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let only_slice = (!only_paths.is_empty()).then_some(only_paths.as_slice());
+    let effective_keep = cfg.keep_archive || only_slice.is_some();
 
     emitter.phase("preparing", "Opening the archive and reading its index");
-    let state = session::open(&primary, &paths, output, None, true, password, &reads)
-        .map_err(EngineError::from)?;
+    let state = open_with_options(
+        &primary,
+        &paths,
+        output,
+        only_slice,
+        !effective_keep,
+        password,
+        names,
+        &reads,
+    )
+    .map_err(EngineError::from)?;
 
     if let State::Fresh(job, _) | State::Resume(job, _) = &state {
         require_password(job, password).map_err(EngineError::from)?;
     }
 
-    let (job, journal) = match state {
+    let (mut job, mut journal) = match state {
         State::Orphan(mut journal) => {
             emitter.phase("finishing", "Finishing an extraction that already completed");
             if let Some(warning) =
@@ -572,7 +663,7 @@ fn extract_inner(
             }));
         }
         State::Resume(job, journal) => {
-            let keep = session::keeps_archive(&journal, cfg.keep_archive)
+            let keep = session::keeps_archive(&journal, effective_keep)
                 .map_err(EngineError::from)?;
             emitter.log(if keep {
                 "Resuming. This extraction keeps the archive."
@@ -588,7 +679,7 @@ fn extract_inner(
             (job, journal)
         }
         State::Fresh(job, out) => {
-            if !cfg.keep_archive {
+            if !effective_keep {
                 if let Some(reason) = job.in_place_refusal() {
                     return Err(EngineError::new(
                         "IN_PLACE_REFUSED",
@@ -618,7 +709,7 @@ fn extract_inner(
                     json!({ "saved": false, "files": files }),
                 ));
             }
-            let plan = session::plan(&job, &out, false, cfg.keep_free, cfg.keep_archive)
+            let plan = session::plan(&job, &out, false, cfg.keep_free, effective_keep)
                 .map_err(EngineError::from)?;
             if !plan.fits {
                 return Err(no_space(&plan, false));
@@ -658,12 +749,18 @@ fn extract_inner(
                 _ => None,
             };
             let journal =
-                session::begin(&job, &paths, out, cfg.keep_archive, choices.as_ref())
+                session::begin(&job, &paths, out, effective_keep, choices.as_ref())
                     .map_err(EngineError::from)?;
             (job, journal)
         }
     };
 
+    job.set_writers(Writers::Auto);
+    if cfg.skip_damaged {
+        if let Err(err) = session::skip_damaged(&mut job, &mut journal, &paths) {
+            emitter.log(&format!("Skip-damaged notice: {err}"));
+        }
+    }
     let keep = journal.keep;
     let output = journal.output.clone();
     let count = job.item_count();
@@ -709,8 +806,14 @@ fn extract_inner(
 
     match outcome {
         Outcome::Finished(finished) => {
-            let warning = finished.warning;
-            if let Some(msg) = warning {
+            let damaged_count = finished.damaged.len();
+            if damaged_count > 0 {
+                emitter.log(&format!(
+                    "{damaged_count} damaged {} saved as .damaged",
+                    if damaged_count == 1 { "entry" } else { "entries" }
+                ));
+            }
+            if let Some(msg) = finished.warning {
                 emitter.log(&msg);
             }
             emitter.phase("complete", "Extraction complete");
@@ -722,6 +825,7 @@ fn extract_inner(
                 "totalSize": total,
                 "output": path_string(&output),
                 "archive": path_string(&primary),
+                "damagedCount": damaged_count,
             }))
         }
         Outcome::Paused => {
@@ -998,6 +1102,78 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeSalv
     config: JString<'local>,
 ) -> jstring {
     let result = parse_config::<SalvageConfig>(&mut env, &config).and_then(do_salvage);
+    match result {
+        Ok(data) => reply(&mut env, ok_value(data)),
+        Err(error) => reply(&mut env, error_value(&EngineError::from(error))),
+    }
+}
+
+fn extract_entry_inner(cfg: ExtractEntryConfig) -> Result<Value> {
+    ensure_state_dir();
+    let archive = PathBuf::from(&cfg.archive);
+    let (primary, paths) = session::locate(&archive)?;
+    let reads = Arc::new(Reads::default());
+    let password = cfg.password.as_deref().filter(|v| !v.is_empty());
+    let names = parse_name_encoding(cfg.name_encoding.as_deref())?;
+    let entry_clean = cfg.entry.trim().trim_start_matches('/');
+    if entry_clean.is_empty() {
+        bail!("No archive entry specified.");
+    }
+    let only_vec = vec![PathBuf::from(entry_clean)];
+    let dest_dir = PathBuf::from(&cfg.dest_dir);
+    std::fs::create_dir_all(&dest_dir)
+        .with_context(|| format!("creating preview folder {}", dest_dir.display()))?;
+
+    let state = open_with_options(
+        &primary,
+        &paths,
+        Output::Named(dest_dir.clone()),
+        Some(&only_vec),
+        false,
+        password,
+        names,
+        &reads,
+    )?;
+    let (mut job, out) = match state {
+        State::Fresh(job, out) => (job, out),
+        State::Resume(_, _) | State::Orphan(_) => {
+            bail!("This archive has an active extraction in progress. Resume or restore it first.")
+        }
+    };
+    require_password(&job, password)?;
+    job.set_writers(Writers::Off);
+    let journal = session::begin(&job, &paths, out.clone(), true, Some(&replace::Choices::default()))?;
+    let local_stop = AtomicBool::new(false);
+    let progress = Progress {
+        on_bytes: Box::new(|_| {}),
+        on_commit: Box::new(|_| {}),
+    };
+    let run = Run {
+        job,
+        journal,
+        paths,
+        stop: &local_stop,
+        progress,
+        keep_free: 32 * 1024 * 1024,
+    };
+    run.execute()?;
+    let extracted_path = out.join(entry_clean);
+    if !extracted_path.exists() {
+        bail!("Entry '{}' could not be extracted for preview.", entry_clean);
+    }
+    Ok(json!({
+        "path": path_string(&extracted_path),
+        "entry": entry_clean,
+    }))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeExtractEntry<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    config: JString<'local>,
+) -> jstring {
+    let result = parse_config::<ExtractEntryConfig>(&mut env, &config).and_then(extract_entry_inner);
     match result {
         Ok(data) => reply(&mut env, ok_value(data)),
         Err(error) => reply(&mut env, error_value(&EngineError::from(error))),
