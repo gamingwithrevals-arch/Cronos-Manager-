@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.ExternalVolumeInfo
+import androidx.compose.runtime.Stable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import com.cronosmanager.app.data.ArchivePickClip
@@ -128,7 +130,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -153,9 +154,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cronosmanager.app.data.AppPrefs
-import dev.chrisbanes.haze.hazeChild
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.data.ArchiveProtection
@@ -344,6 +342,7 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     ),
 }
 
+@Stable
 private class PaneState(initialPath: String) {
     var path by mutableStateOf(initialPath)
     var category by mutableStateOf<Category?>(null)
@@ -352,6 +351,7 @@ private class PaneState(initialPath: String) {
     var lastExitedSeq by mutableIntStateOf(0)
 }
 
+@Stable
 private class PaneData {
     var entries by mutableStateOf<List<FileItem>>(emptyList())
     var loading by mutableStateOf(false)
@@ -381,6 +381,7 @@ private object RecentHighlightStore {
     }
 }
 
+@Stable
 private class SelectionState {
     var selecting by mutableStateOf(false)
     val selected = mutableStateListOf<String>()
@@ -923,6 +924,7 @@ fun FileManagerScreen(
     onBackToHome: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val root = internalRoot()
@@ -967,15 +969,25 @@ fun FileManagerScreen(
     var showBrowserMenu by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showAppStorageSheet by remember { mutableStateOf(false) }
-    var bookmarks by remember { mutableStateOf(BookmarkStore.list(context)) }
-    var removableVolumes by remember { mutableStateOf(VolumeMonitor.listRemovableVolumes(context)) }
+    var bookmarks by remember { mutableStateOf<List<BookmarkEntry>>(emptyList()) }
+    var removableVolumes by remember { mutableStateOf<List<ExternalVolumeInfo>>(emptyList()) }
     var pendingXapkPreview by remember { mutableStateOf<XapkBundlePreview?>(null) }
     val archiveClip by ArchiveClipboard.clip.collectAsState()
     var pastingArchiveClip by remember { mutableStateOf(false) }
 
+    LaunchedEffect(context) {
+        val (loadedBm, loadedVols) = withContext(Dispatchers.IO) {
+            BookmarkStore.list(context) to VolumeMonitor.listRemovableVolumes(context)
+        }
+        bookmarks = loadedBm
+        removableVolumes = loadedVols
+    }
+
     DisposableEffect(context) {
         val unregister = VolumeMonitor.registerMediaReceiver(context) {
-            removableVolumes = VolumeMonitor.listRemovableVolumes(context)
+            scope.launch {
+                removableVolumes = withContext(Dispatchers.IO) { VolumeMonitor.listRemovableVolumes(context) }
+            }
         }
         onDispose { unregister() }
     }
@@ -2242,74 +2254,40 @@ fun FileManagerScreen(
         val fabWide = isWideState.value
         val fabCompact = isCompactState.value
         val fabSize = if (fabWide && fabCompact) 50.dp else 56.dp
-        val fabHazeStyle = when {
-            AppPrefs.themeMode == ThemeMode.PureMaterial -> HazeStyle(
-                backgroundColor = CronosBlue,
-                tints = listOf(HazeTint(CronosBlue.copy(alpha = 0.86f))),
-                blurRadius = 20.dp,
-            )
-            IsLightTheme -> HazeStyle(
-                backgroundColor = Color(0xFFF2F5FA),
-                tints = listOf(
-                    HazeTint(Color.White.copy(alpha = 0.36f)),
-                    HazeTint(CronosBlue.copy(alpha = 0.30f)),
-                ),
-                blurRadius = 20.dp,
-            )
-            else -> HazeStyle(
-                backgroundColor = CronosBlueDeep,
-                tints = listOf(
-                    HazeTint(CronosBlue.copy(alpha = 0.42f)),
-                    HazeTint(Color.Black.copy(alpha = 0.22f)),
-                ),
-                blurRadius = 20.dp,
-            )
+        val fabBgBrush = remember(AppPrefs.themeMode, IsLightTheme, CronosBlue, CronosBlueDeep) {
+            when {
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> Brush.verticalGradient(listOf(CronosBlue, CronosBlue))
+                IsLightTheme -> Brush.verticalGradient(
+                    listOf(Color(0xF0FFFFFF), CronosBlue.copy(alpha = 0.26f)),
+                )
+                else -> Brush.verticalGradient(
+                    listOf(CronosBlue.copy(alpha = 0.72f), CronosBlueDeep.copy(alpha = 0.90f)),
+                )
+            }
         }
-        val fabBorderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
-            Brush.verticalGradient(
-                listOf(
-                    CronosCyan.copy(alpha = 0.48f),
-                    CronosBlue.copy(alpha = 0.22f),
-                    CronosCyan.copy(alpha = 0.34f),
-                ),
-            )
-        } else if (IsLightTheme) {
-            Brush.verticalGradient(
-                listOf(
-                    CronosBlue.copy(alpha = 0.52f),
-                    CronosBlue.copy(alpha = 0.20f),
-                    CronosBlue.copy(alpha = 0.44f),
-                ),
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    CronosCyan.copy(alpha = 0.62f),
-                    CronosBlue.copy(alpha = 0.18f),
-                    CronosCyan.copy(alpha = 0.40f),
-                ),
-            )
+        val fabBorderBrush = remember(AppPrefs.themeMode, IsLightTheme, CronosBlue, CronosCyan) {
+            when {
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> Brush.verticalGradient(
+                    listOf(CronosCyan.copy(alpha = 0.48f), CronosBlue.copy(alpha = 0.22f), CronosCyan.copy(alpha = 0.34f)),
+                )
+                IsLightTheme -> Brush.verticalGradient(
+                    listOf(CronosBlue.copy(alpha = 0.52f), CronosBlue.copy(alpha = 0.20f), CronosBlue.copy(alpha = 0.44f)),
+                )
+                else -> Brush.verticalGradient(
+                    listOf(CronosCyan.copy(alpha = 0.65f), CronosBlue.copy(alpha = 0.20f), CronosCyan.copy(alpha = 0.42f)),
+                )
+            }
         }
         val fabIconTint = when {
             AppPrefs.themeMode == ThemeMode.PureMaterial -> onAccentColor()
             IsLightTheme -> TextPrimary
             else -> Color.White
         }
-        val surfaceMod = if (sharedHaze != null) {
-            Modifier
-                .size(fabSize)
-                .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
-                .clip(CircleShape)
-                .hazeChild(state = sharedHaze, style = fabHazeStyle)
-                .border(1.dp, fabBorderBrush, CircleShape)
-        } else {
-            Modifier
-                .size(fabSize)
-                .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
-                .clip(CircleShape)
-                .background(CronosBlue.copy(alpha = 0.88f))
-                .border(1.dp, fabBorderBrush, CircleShape)
-        }
+        val surfaceMod = Modifier
+            .size(fabSize)
+            .clip(CircleShape)
+            .background(fabBgBrush)
+            .border(1.dp, fabBorderBrush, CircleShape)
         AnimatedVisibility(
             visible = fabVisible,
             modifier = Modifier
@@ -3220,15 +3198,20 @@ private fun PaneView(
                     val gridRows = remember(data.entries, isMediaGrid, gridCols) {
                         if (isMediaGrid) data.entries.chunked(gridCols) else emptyList()
                     }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
+                    val listMod = if (navAnim.value < 0.999f) {
+                        Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 val p = navAnim.value
                                 alpha = 0.25f + 0.75f * p
                                 translationX = (1f - p) * 26f * navDir
-                            },
+                            }
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = listMod,
                         contentPadding = PaddingValues(top = 4.dp, bottom = if (isNarrowPane) 112.dp else 88.dp),
                     ) {
                         if (hasUp && category == null) {
@@ -3344,6 +3327,7 @@ private fun PaneView(
                                 subtitle = rowSubtitle,
                                 divider = index < data.entries.lastIndex,
                                 onTap = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     RecentHighlightStore.clear(item.path)
                                     if (compact) onActivate()
                                     when {
@@ -3356,6 +3340,7 @@ private fun PaneView(
                                     }
                                 },
                                 onMore = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (compact) onActivate()
                                     actionItem = item
                                 },
@@ -4752,25 +4737,27 @@ private fun EntryRow(
     }
 
     Column(modifier.fillMaxWidth()) {
+        val bgMod = when {
+            pulseAlphaValue > 0.005f -> {
+                val pulseBase = if (IsLightTheme) CronosCyan else Color.White
+                Modifier
+                    .clip(EntryRowShape)
+                    .background(pulseBase.copy(alpha = pulseAlphaValue))
+                    .border(
+                        width = 1.dp,
+                        color = pulseBase.copy(alpha = (pulseAlphaValue * 1.8f).coerceAtMost(0.55f)),
+                        shape = EntryRowShape,
+                    )
+            }
+            rowBg != Color.Transparent -> Modifier
+                .clip(EntryRowShape)
+                .background(rowBg)
+            else -> Modifier
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(EntryRowShape)
-                .background(rowBg)
-                .then(
-                    if (pulseAlphaValue > 0.005f) {
-                        val pulseBase = if (IsLightTheme) CronosCyan else Color.White
-                        Modifier
-                            .background(pulseBase.copy(alpha = pulseAlphaValue))
-                            .border(
-                                width = 1.dp,
-                                color = pulseBase.copy(alpha = (pulseAlphaValue * 1.8f).coerceAtMost(0.55f)),
-                                shape = EntryRowShape,
-                            )
-                    } else {
-                        Modifier
-                    },
-                )
+                .then(bgMod)
                 .combinedClickable(
                     onClick = onTap,
                     onLongClick = onMore,

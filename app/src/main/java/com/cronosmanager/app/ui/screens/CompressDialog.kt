@@ -412,7 +412,7 @@ fun CompressDialog(
         format = next
         val useRaw = rawSingleFile && isSingleFile && next.rawExtension != null
         if (!useRaw) rawSingleFile = false
-        val targetExt = if (useRaw) next.rawExtension!! else next.extension
+        val targetExt = if (useRaw) (next.rawExtension ?: next.extension) else next.extension
         onName(currentBase + targetExt)
     }
 
@@ -838,7 +838,7 @@ fun CompressDialog(
                                 val nextRaw = !rawSingleFile
                                 rawSingleFile = nextRaw
                                 val baseName = stripArchiveExtension(name)
-                                val ext = if (nextRaw) format.rawExtension!! else format.extension
+                                val ext = if (nextRaw) (format.rawExtension ?: format.extension) else format.extension
                                 onName(baseName + ext)
                             }
                             .padding(vertical = 2.dp),
@@ -865,7 +865,7 @@ fun CompressDialog(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 rawSingleFile = nextRaw
                                 val baseName = stripArchiveExtension(name)
-                                val ext = if (nextRaw) format.rawExtension!! else format.extension
+                                val ext = if (nextRaw) (format.rawExtension ?: format.extension) else format.extension
                                 onName(baseName + ext)
                             },
                         )
@@ -1092,7 +1092,7 @@ fun CompressDialog(
                 onClick = {
                     val trimmed = name.trim()
                     val useRaw = rawSingleFile && isSingleFile && format.rawExtension != null
-                    val wantExt = if (useRaw) format.rawExtension!! else format.extension
+                    val wantExt = if (useRaw) (format.rawExtension ?: format.extension) else format.extension
                     val finalName = if (trimmed.endsWith(wantExt, ignoreCase = true)) {
                         trimmed
                     } else {

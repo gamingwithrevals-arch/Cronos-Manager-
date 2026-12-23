@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
 import android.Manifest
 import android.os.Build
@@ -353,11 +355,15 @@ private fun CompactFolderList(
 
 @Composable
 private fun CompactBrowserRow(item: FileItem, divider: Boolean, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
                 .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

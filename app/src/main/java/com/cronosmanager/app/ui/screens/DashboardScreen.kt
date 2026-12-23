@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
 import android.content.Context
 import android.net.Uri
@@ -749,6 +751,7 @@ private fun DashboardSearchOverlay(
                         color = CronosCyan,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     )
+                    val searchHaptics = LocalHapticFeedback.current
                     LazyColumn(modifier = Modifier.weight(1f)) {
                         items(results, key = { it.path }) { item ->
                             val locationLabel = remember(item.path) { FileScan.searchSubtitle(context, item) }
@@ -767,6 +770,7 @@ private fun DashboardSearchOverlay(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
+                                        searchHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (item.directory) onOpenFolder(item.path)
                                         else onOpenFile(item)
                                     }

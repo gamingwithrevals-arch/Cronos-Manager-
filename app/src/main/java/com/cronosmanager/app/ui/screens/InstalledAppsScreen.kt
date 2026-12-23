@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -98,6 +100,7 @@ private val AppRowShape = RoundedCornerShape(14.dp)
 @Composable
 fun InstalledAppsScreen(onClose: () -> Unit) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val byteProgress = remember { MutableStateFlow(0L to 0L) }
@@ -435,6 +438,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                                         .fillMaxWidth()
                                         .clip(AppRowShape)
                                         .clickable(enabled = selectMode && !busy) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             if (checked) selectedPackages.remove(app.packageName)
                                             else selectedPackages.add(app.packageName)
                                         }
@@ -524,7 +528,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                                                     else CronosBlue.copy(alpha = 0.28f),
                                                 )
                                                 .border(0.8.dp, CronosCyan.copy(alpha = 0.42f), RoundedCornerShape(50))
-                                                .clickable(enabled = !busy) { backupSingle(app) }
+                                                .clickable(enabled = !busy) { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); backupSingle(app) }
                                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
