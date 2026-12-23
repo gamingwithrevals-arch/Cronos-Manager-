@@ -101,8 +101,11 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .cpp(true) // Switch to C++ library compilation.
-        .opt_level(3)
+        .opt_level_str("s")
         .std("c++14")
+        .flag_if_supported("-ffunction-sections")
+        .flag_if_supported("-fdata-sections")
+        .flag_if_supported("-fvisibility=hidden")
         // by default cc crate tries to link against dynamic stdlib, which causes problems on windows-gnu target
         .cpp_link_stdlib(None)
         .warnings(false)
