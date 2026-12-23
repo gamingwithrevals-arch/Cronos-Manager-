@@ -45,6 +45,9 @@ class FormattersTest {
         assertFalse(isArchive("readme.md"))
         assertFalse(isArchive("photo.png"))
         assertFalse(isArchive("video.mp4"))
+        assertFalse(isArchive("Explorer++.exe"))
+        assertFalse(isArchive("Lossless.dll"))
+        assertFalse(isArchive("Exam.pdf"))
     }
 
     @Test
