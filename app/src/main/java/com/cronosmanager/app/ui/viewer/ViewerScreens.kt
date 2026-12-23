@@ -1,5 +1,13 @@
 package com.cronosmanager.app.ui.viewer
 
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Pause
+import android.widget.ImageView
+import android.os.Build
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.ImageDecoder
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -283,6 +291,13 @@ fun TextEditorScreen(path: String, onClose: () -> Unit) {
     }
 }
 
+private sealed interface PhotoMedia {
+    data object Loading : PhotoMedia
+    data class Animated(val drawable: AnimatedImageDrawable) : PhotoMedia
+    data class Static(val bitmap: ImageBitmap) : PhotoMedia
+    data class Failed(val message: String) : PhotoMedia
+}
+
 @Composable
 fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
     var siblings by remember(path) { mutableStateOf(listOf(path)) }
@@ -305,9 +320,39 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
         label = "imgRotate",
     )
 
-    val decoded by produceState<kotlin.Result<ImageBitmap>?>(initialValue = null, current) {
+    var animPlaying by remember(current) { mutableStateOf(true) }
+    val mediaState by produceState<PhotoMedia>(initialValue = PhotoMedia.Loading, current) {
         val maxSide = if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 1600 else 2048
-        value = withContext(Dispatchers.IO) { runCatching { decodeForScreen(current, maxSide) } }
+        value = withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val ext = current.substringAfterLast('.', "").lowercase()
+                if (ext == "gif" || ext == "webp") {
+                    val anim = runCatching {
+                        val src = ImageDecoder.createSource(File(current))
+                        ImageDecoder.decodeDrawable(src) as? AnimatedImageDrawable
+                    }.getOrNull()
+                    if (anim != null) {
+                        return@withContext PhotoMedia.Animated(anim)
+                    }
+                }
+            }
+            runCatching { decodeForScreen(current, maxSide) }.fold(
+                onSuccess = { PhotoMedia.Static(it) },
+                onFailure = { PhotoMedia.Failed(it.message ?: "This image can't be shown.") },
+            )
+        }
+    }
+    val animatedDrawable = (mediaState as? PhotoMedia.Animated)?.drawable
+    DisposableEffect(animatedDrawable) {
+        val anim = animatedDrawable
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && anim != null) {
+            if (animPlaying) anim.start() else anim.stop()
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && anim != null) {
+                anim.stop()
+            }
+        }
     }
 
     Column(
@@ -333,6 +378,21 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
                     color = TextSecondary,
                 )
             }
+            val activeAnim = animatedDrawable
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activeAnim != null) {
+                IconButton(
+                    onClick = {
+                        animPlaying = !animPlaying
+                        if (animPlaying) activeAnim.start() else activeAnim.stop()
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (animPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (animPlaying) "Pause animation" else "Play animation",
+                        tint = CronosCyan,
+                    )
+                }
+            }
             IconButton(onClick = { showExif = true }) {
                 Icon(
                     imageVector = Icons.Rounded.Info,
@@ -350,65 +410,83 @@ fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
 
+        val mediaGestureMod = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                rotationZ = animatedRotation
+                translationX = offset.x
+                translationY = offset.y
+            }
+            .pointerInput(current) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    val next = (scale * zoom).coerceIn(1f, 5f)
+                    scale = next
+                    offset = if (next <= 1f) Offset.Zero else offset + pan
+                }
+            }
+            .pointerInput(current, siblings.size, index) {
+                var dragTotal = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (scale <= 1.02f) dragTotal += dragAmount
+                    },
+                    onDragEnd = {
+                        if (scale <= 1.02f) {
+                            if (dragTotal < -90f && index < siblings.lastIndex) index++
+                            else if (dragTotal > 90f && index > 0) index--
+                        }
+                        dragTotal = 0f
+                    },
+                )
+            }
+            .pointerInput(current) {
+                detectTapGestures(onDoubleTap = {
+                    if (scale > 1f) {
+                        scale = 1f
+                        offset = Offset.Zero
+                    } else {
+                        scale = 2.5f
+                    }
+                })
+            }
+
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val result = decoded
-            when {
-                result == null -> CircularProgressIndicator(
+            when (val m = mediaState) {
+                PhotoMedia.Loading -> CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center),
                     color = CronosCyan,
                 )
-                result.isFailure -> Text(
-                    text = result.exceptionOrNull()?.message ?: "This image can't be shown.",
+                is PhotoMedia.Failed -> Text(
+                    text = m.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Warning,
                     modifier = Modifier.align(Alignment.Center).padding(16.dp),
                 )
-                else -> Image(
-                    bitmap = result.getOrThrow(),
+                is PhotoMedia.Animated -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    AndroidView(
+                        modifier = mediaGestureMod,
+                        factory = { ctx ->
+                            ImageView(ctx).apply {
+                                scaleType = ImageView.ScaleType.FIT_CENTER
+                                setImageDrawable(m.drawable)
+                            }
+                        },
+                        update = { iv ->
+                            if (iv.drawable !== m.drawable) {
+                                iv.setImageDrawable(m.drawable)
+                            }
+                        },
+                        onRelease = { iv -> iv.setImageDrawable(null) },
+                    )
+                }
+                is PhotoMedia.Static -> Image(
+                    bitmap = m.bitmap,
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            rotationZ = animatedRotation
-                            translationX = offset.x
-                            translationY = offset.y
-                        }
-                        .pointerInput(current) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val next = (scale * zoom).coerceIn(1f, 5f)
-                                scale = next
-                                offset = if (next <= 1f) Offset.Zero else offset + pan
-                            }
-                        }
-                        .pointerInput(current, siblings.size, index) {
-                            var dragTotal = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragTotal = 0f },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    if (scale <= 1.02f) dragTotal += dragAmount
-                                },
-                                onDragEnd = {
-                                    if (scale <= 1.02f) {
-                                        if (dragTotal < -90f && index < siblings.lastIndex) index++
-                                        else if (dragTotal > 90f && index > 0) index--
-                                    }
-                                    dragTotal = 0f
-                                },
-                            )
-                        }
-                        .pointerInput(current) {
-                            detectTapGestures(onDoubleTap = {
-                                if (scale > 1f) {
-                                    scale = 1f
-                                    offset = Offset.Zero
-                                } else {
-                                    scale = 2.5f
-                                }
-                            })
-                        },
+                    modifier = mediaGestureMod,
                 )
             }
         }
