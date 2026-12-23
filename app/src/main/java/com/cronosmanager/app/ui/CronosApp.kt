@@ -537,7 +537,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         .clickable(interactionSource = xapkCardInteraction, indication = null, onClick = {}),
                     glow = if (xapkState.error != null) Danger else CronosCyan,
                     useHaze = true,
-                    useHaze = true,
                 ) {
                     Text(
                         text = xapkState.title.ifBlank { "Installing app bundle" },
