@@ -2096,8 +2096,14 @@ fun FileManagerScreen(
         editingTextItem == null &&
         activeDiffPair == null
     val fabHost = LocalFloatingFabHost.current
+    val showFabState = rememberUpdatedState(showFab)
+    val isWideState = rememberUpdatedState(isWideLayout)
+    val isCompactState = rememberUpdatedState(isCompactHeight)
     val fabDraw: @Composable BoxScope.(HazeState?) -> Unit = { sharedHaze ->
-        val fabSize = if (isWideLayout && isCompactHeight) 50.dp else 56.dp
+        val fabVisible = showFabState.value
+        val fabWide = isWideState.value
+        val fabCompact = isCompactState.value
+        val fabSize = if (fabWide && fabCompact) 50.dp else 56.dp
         val fabHazeStyle = when {
             AppPrefs.themeMode == ThemeMode.PureMaterial -> HazeStyle(
                 backgroundColor = CronosBlue,
@@ -2167,16 +2173,16 @@ fun FileManagerScreen(
                 .border(1.dp, fabBorderBrush, CircleShape)
         }
         AnimatedVisibility(
-            visible = showFab,
+            visible = fabVisible,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .displayCutoutPadding()
                 .navigationBarsPadding()
                 .padding(
-                    end = if (isWideLayout) 22.dp else 18.dp,
+                    end = if (fabWide) 22.dp else 18.dp,
                     bottom = when {
-                        isWideLayout && isCompactHeight -> 10.dp
-                        isWideLayout -> 14.dp
+                        fabWide && fabCompact -> 10.dp
+                        fabWide -> 14.dp
                         else -> 92.dp
                     },
                 ),
@@ -2191,7 +2197,7 @@ fun FileManagerScreen(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "New folder or file",
                     tint = fabIconTint,
-                    modifier = Modifier.size(if (isWideLayout && isCompactHeight) 24.dp else 26.dp),
+                    modifier = Modifier.size(if (fabWide && fabCompact) 24.dp else 26.dp),
                 )
             }
         }
@@ -4544,10 +4550,9 @@ private fun InfoDialog(
     val cachedDirSize = remember(item.path, item.modified, item.directory) {
         if (item.directory) FolderSizeCache.cached(item.path, item.modified) else null
     }
-    var quickDetails by remember(item.path) { mutableStateOf<FileDetails?>(null) }
+    val quickDetailsState = remember(item.path) { mutableStateOf<FileDetails?>(null) }
     val liveMeasureFlow = remember(item.path) { MutableStateFlow<FolderMeasure?>(null) }
-    val liveMeasure by liveMeasureFlow.collectAsState()
-    var scanning by remember(item.path) { mutableStateOf(item.directory && cachedDirSize == null) }
+    val scanningState = remember(item.path) { mutableStateOf(item.directory && cachedDirSize == null) }
 
     LaunchedEffect(item.path) {
         val job = currentCoroutineContext()[Job]
@@ -4594,11 +4599,11 @@ private fun InfoDialog(
                     else -> null
                 }
             }
-            quickDetails = quick
+            quickDetailsState.value = quick
 
             // Phase 2: Cancellable live-streaming recursive size & file/folder counts for directories
             if (item.directory) {
-                scanning = true
+                scanningState.value = true
                 val measured = withContext(Dispatchers.IO) {
                     when {
                         isSaf -> SafTree.measureFolder(
@@ -4625,56 +4630,57 @@ private fun InfoDialog(
                 }
             }
         } finally {
-            scanning = false
+            scanningState.value = false
         }
     }
-
-    val resolvedLocalForHash = remember(item.path, quickDetails?.path) {
-        val candidate = quickDetails?.path ?: item.path
-        if (!item.directory && !SafStorage.isSaf(candidate) && File(candidate).canRead()) candidate else null
-    }
-    val canHash = resolvedLocalForHash != null
-    val checksums by produceState<FileChecksums?>(initialValue = null, resolvedLocalForHash) {
-        value = if (resolvedLocalForHash != null) {
-            withContext(Dispatchers.IO) { runCatching { computeFileChecksums(File(resolvedLocalForHash)) }.getOrNull() }
-        } else {
-            null
-        }
-    }
-    val d = quickDetails
-    val measured = liveMeasure
-    val sizeText = when {
-        !item.directory -> formatBytes(d?.size ?: item.size)
-        measured != null && scanning -> "${formatBytes(measured.bytes)}…"
-        measured != null -> formatBytes(measured.bytes)
-        cachedDirSize != null -> formatBytes(cachedDirSize)
-        scanning -> "Calculating…"
-        else -> formatBytes(0L)
-    }
-    val itemsText = when {
-        measured != null && (measured.files > 0 || measured.folders > 0) -> {
-            val fLabel = if (measured.files == 1) "1 file" else "${measured.files} files"
-            val dLabel = if (measured.folders == 1) "1 dir" else "${measured.folders} dirs"
-            if (measured.folders > 0) "$fLabel · $dLabel" else fLabel
-        }
-        d != null -> "${d.items} direct"
-        scanning -> "Scanning…"
-        else -> "0 items"
-    }
-    val extBadge = when {
-        item.directory -> "FOLDER"
-        else -> item.name.substringAfterLast('.', "").uppercase().take(6).ifEmpty { "FILE" }
-    }
-    val typeText = when {
-        item.directory -> "Folder"
-        d != null && d.mime != "*/*" -> d.mime
-        FileOpener.mimeFor(item.name) == "*/*" -> "File"
-        else -> FileOpener.mimeFor(item.name)
-    }
-    val fullPath = d?.path ?: item.path
-    val isHidden = d?.hidden ?: item.name.startsWith(".")
 
     CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        val d = quickDetailsState.value
+        val liveMeasure by liveMeasureFlow.collectAsState()
+        val m = liveMeasure
+        val scanning = scanningState.value
+        val resolvedLocalForHash = remember(item.path, d?.path) {
+            val candidate = d?.path ?: item.path
+            if (!item.directory && !SafStorage.isSaf(candidate) && File(candidate).canRead()) candidate else null
+        }
+        val canHash = resolvedLocalForHash != null
+        val checksums by produceState<FileChecksums?>(initialValue = null, resolvedLocalForHash) {
+            value = if (resolvedLocalForHash != null) {
+                withContext(Dispatchers.IO) { runCatching { computeFileChecksums(File(resolvedLocalForHash)) }.getOrNull() }
+            } else {
+                null
+            }
+        }
+        val sizeText = when {
+            !item.directory -> formatBytes(d?.size ?: item.size)
+            m != null && scanning -> "${formatBytes(m.bytes)}…"
+            m != null -> formatBytes(m.bytes)
+            cachedDirSize != null -> formatBytes(cachedDirSize)
+            scanning -> "Calculating…"
+            else -> formatBytes(0L)
+        }
+        val itemsText = when {
+            m != null && (m.files > 0 || m.folders > 0) -> {
+                val fLabel = if (m.files == 1) "1 file" else "${m.files} files"
+                val dLabel = if (m.folders == 1) "1 dir" else "${m.folders} dirs"
+                if (m.folders > 0) "$fLabel · $dLabel" else fLabel
+            }
+            d != null -> "${d.items} direct"
+            scanning -> "Scanning…"
+            else -> "0 items"
+        }
+        val extBadge = when {
+            item.directory -> "FOLDER"
+            else -> item.name.substringAfterLast('.', "").uppercase().take(6).ifEmpty { "FILE" }
+        }
+        val typeText = when {
+            item.directory -> "Folder"
+            d != null && d.mime != "*/*" -> d.mime
+            FileOpener.mimeFor(item.name) == "*/*" -> "File"
+            else -> FileOpener.mimeFor(item.name)
+        }
+        val fullPath = d?.path ?: item.path
+        val isHidden = d?.hidden ?: item.name.startsWith(".")
         // Hero header: Thumbnail + Name + Type pill
         Row(
             modifier = Modifier.fillMaxWidth(),
