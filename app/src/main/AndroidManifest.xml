@@ -233,6 +233,12 @@
             android:theme="@style/Theme.CronosManager" />
 
         <activity
+            android:name=".ui.viewer.DocumentViewerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="false"
+            android:theme="@style/Theme.CronosManager" />
+
+        <activity
             android:name=".ui.viewer.MediaPlayerActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
             android:exported="false"
