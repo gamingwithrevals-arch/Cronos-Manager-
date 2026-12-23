@@ -2,7 +2,7 @@
 //! levels, optional AES-256 encryption, and optional multi-volume splitting.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -83,6 +83,17 @@ pub fn compress(
         }
         let total_bytes = calc_total_bytes(&cfg.inputs);
         on_progress(0, total_bytes, "");
+        if !cfg.keep_sources && cfg.split_bytes == 0 {
+            return pack_rar_in_place(
+                &output,
+                &cfg.inputs,
+                effective_level,
+                cfg.password.as_deref(),
+                total_bytes,
+                stop,
+                on_progress,
+            );
+        }
         let (count, bytes) = write_rar(
             &output,
             &cfg.inputs,
@@ -609,6 +620,7 @@ const RAR_MOBILE_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 
 struct CronosRarProgress<'a> {
     stop: &'a AtomicBool,
+    base_done: u64,
     total_bytes: u64,
     max_done: AtomicU64,
     current_name: Mutex<String>,
@@ -618,13 +630,15 @@ struct CronosRarProgress<'a> {
 impl<'a> CronosRarProgress<'a> {
     fn new(
         stop: &'a AtomicBool,
+        base_done: u64,
         total_bytes: u64,
         on_progress: &'a (dyn Fn(u64, u64, &str) + Send + Sync),
     ) -> Self {
         Self {
             stop,
+            base_done,
             total_bytes,
-            max_done: AtomicU64::new(0),
+            max_done: AtomicU64::new(base_done),
             current_name: Mutex::new(String::new()),
             on_progress,
         }
@@ -654,20 +668,20 @@ impl rars::WriteProgress for CronosRarProgress<'_> {
                 total_bytes,
                 ..
             } => {
-                let denom = self.total_bytes.max(total_bytes);
-                let capped = if denom > 0 {
-                    completed_bytes.min(denom)
-                } else {
-                    completed_bytes
-                };
+                let overall = self.base_done.saturating_add(completed_bytes);
+                let denom = self.total_bytes.max(self.base_done.saturating_add(total_bytes));
+                let capped = if denom > 0 { overall.min(denom) } else { overall };
                 let prev = self.max_done.fetch_max(capped, Ordering::Relaxed);
                 let done = prev.max(capped);
                 let label = self.current_label();
                 (self.on_progress)(done, denom, &label);
             }
             rars::WriteProgressEvent::BytesWritten { completed_bytes } => {
-                if self.max_done.load(Ordering::Relaxed) == 0 && self.total_bytes > 0 {
-                    let done = completed_bytes.min(self.total_bytes);
+                if self.max_done.load(Ordering::Relaxed) <= self.base_done && self.total_bytes > 0 {
+                    let done = self
+                        .base_done
+                        .saturating_add(completed_bytes)
+                        .min(self.total_bytes);
                     let label = self.current_label();
                     (self.on_progress)(done, self.total_bytes, &label);
                 }
@@ -729,7 +743,7 @@ fn write_rar(
         resources = resources.with_temp_dir(parent);
     }
 
-    let progress = CronosRarProgress::new(stop, total_bytes, on_progress);
+    let progress = CronosRarProgress::new(stop, 0, total_bytes, on_progress);
     let write_res = if split_bytes > 0 {
         builder
             .write_volumes_to_path(output, false, &resources, Some(&progress))
@@ -817,4 +831,613 @@ fn remove_sources(inputs: &[String]) {
             let _ = fs::remove_file(p);
         }
     }
+}
+
+const RAR5_SIGNATURE: [u8; 8] = [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00];
+// Plain RAR5 Main Archive Header: CRC32(03 01 00 00) + [size=3, type=1, flags=0, archive_flags=0]
+const RAR5_MAIN_HEADER: [u8; 8] = [0xc5, 0x1a, 0x33, 0x32, 0x03, 0x01, 0x00, 0x00];
+// Plain RAR5 End-of-Archive Header: CRC32(03 05 00 00) + [size=3, type=5, flags=0, end_flags=0]
+const RAR5_END_HEADER: [u8; 8] = [0x19, 0xb2, 0x3a, 0x35, 0x03, 0x05, 0x00, 0x00];
+const RAR_SHRINK_BATCH_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const RAR_SHRINK_BATCH_MAX_FILES: usize = 256;
+const RAR5_MAX_HEADER_BYTES: usize = 2 * 1024 * 1024;
+
+struct RarEntryPlan {
+    path: PathBuf,
+    archive_name: String,
+    size: u64,
+    mtime: Option<rars::Timestamp>,
+    mode: Option<u32>,
+}
+
+/// Streams a non-solid RAR5 archive produced by `rars::Builder::write_to` directly onto an
+/// existing `.rar` file, stripping only the leading `[RAR5 signature + HEAD_MAIN]` block so
+/// every `HEAD_FILE` block and trailing `HEAD_END` land directly on disk with zero temp copy.
+struct Rar5SpliceWriter<'a> {
+    out: BufWriter<&'a mut File>,
+    prefix_buf: Vec<u8>,
+    prefix_done: bool,
+    skip_remaining: u64,
+}
+
+impl<'a> Rar5SpliceWriter<'a> {
+    fn new(file: &'a mut File) -> Self {
+        Self {
+            out: BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
+            prefix_buf: Vec::with_capacity(64),
+            prefix_done: false,
+            skip_remaining: 0,
+        }
+    }
+
+    fn finish(mut self) -> Result<()> {
+        self.out.flush().context("flushing RAR5 shrink-in-place batch")?;
+        if !self.prefix_done || self.skip_remaining > 0 {
+            bail!("RAR5 batch ended before archive header completed.");
+        }
+        Ok(())
+    }
+}
+
+impl Write for Rar5SpliceWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.prefix_done {
+            if self.skip_remaining > 0 {
+                let to_skip = (buf.len() as u64).min(self.skip_remaining) as usize;
+                self.skip_remaining -= to_skip as u64;
+                if to_skip < buf.len() {
+                    self.out.write_all(&buf[to_skip..])?;
+                }
+            } else {
+                self.out.write_all(buf)?;
+            }
+            return Ok(buf.len());
+        }
+
+        if self.prefix_buf.len().saturating_add(buf.len()) > 64 * 1024 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "unexpected oversized RAR5 main header",
+            ));
+        }
+        self.prefix_buf.extend_from_slice(buf);
+
+        if let Some((hdr_end, data_size)) = parse_rar5_prefix_len(&self.prefix_buf)? {
+            self.prefix_done = true;
+            let tail = &self.prefix_buf[hdr_end..];
+            let to_skip = (tail.len() as u64).min(data_size) as usize;
+            self.skip_remaining = data_size - to_skip as u64;
+            if to_skip < tail.len() {
+                self.out.write_all(&tail[to_skip..])?;
+            }
+            self.prefix_buf.clear();
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn read_vint_slice(buf: &[u8], pos: &mut usize) -> std::io::Result<Option<u64>> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    while *pos < buf.len() {
+        let b = buf[*pos];
+        *pos += 1;
+        val |= u64::from(b & 0x7F) << shift;
+        if (b & 0x80) == 0 {
+            return Ok(Some(val));
+        }
+        shift += 7;
+        if shift >= 64 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "RAR5 vint overflow",
+            ));
+        }
+    }
+    Ok(None)
+}
+
+fn parse_rar5_prefix_len(buf: &[u8]) -> std::io::Result<Option<(usize, u64)>> {
+    if buf.len() < 8 {
+        return Ok(None);
+    }
+    if buf[..8] != RAR5_SIGNATURE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "missing RAR5 signature in batch stream",
+        ));
+    }
+    if buf.len() < 13 {
+        return Ok(None);
+    }
+    let crc_stored = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
+    let body_start = 12usize;
+    let mut p = body_start;
+    let Some(hdr_size_u64) = read_vint_slice(buf, &mut p)? else {
+        return Ok(None);
+    };
+    let hdr_size = usize::try_from(hdr_size_u64).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "RAR5 main header size overflow")
+    })?;
+    let hdr_end = p.checked_add(hdr_size).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "RAR5 main header offset overflow")
+    })?;
+    if buf.len() < hdr_end {
+        return Ok(None);
+    }
+    let crc_calc = crc32fast::hash(&buf[body_start..hdr_end]);
+    if crc_calc != crc_stored {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "RAR5 main header CRC mismatch",
+        ));
+    }
+    let mut fp = p;
+    let htype = read_vint_slice(buf, &mut fp)?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "truncated RAR5 main header type")
+    })?;
+    let hflags = read_vint_slice(buf, &mut fp)?.ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "truncated RAR5 main header flags")
+    })?;
+    if htype != 1 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("expected RAR5 main header (type 1), found type {htype}"),
+        ));
+    }
+    if (hflags & 0x0001) != 0 {
+        let _ = read_vint_slice(buf, &mut fp)?;
+    }
+    let data_size = if (hflags & 0x0002) != 0 {
+        read_vint_slice(buf, &mut fp)?.unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(Some((hdr_end, data_size)))
+}
+
+fn read_vint_file(file: &mut File, crc_acc: &mut Vec<u8>) -> Result<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    let mut byte = [0u8; 1];
+    loop {
+        file.read_exact(&mut byte)
+            .context("reading RAR5 header field")?;
+        let b = byte[0];
+        crc_acc.push(b);
+        val |= u64::from(b & 0x7F) << shift;
+        if (b & 0x80) == 0 {
+            return Ok(val);
+        }
+        shift += 7;
+        if shift >= 64 {
+            bail!("RAR5 header vint overflow while verifying batch.");
+        }
+    }
+}
+
+/// Walks every RAR5 block appended between `start` and `end`, verifying every header CRC32,
+/// counting `HEAD_FILE` (type 2) entries, and returning `(file_blocks, endarc_offset)`.
+fn verify_rar5_appended_blocks(file: &mut File, start: u64, end: u64) -> Result<(usize, u64)> {
+    let mut pos = start;
+    let mut file_blocks = 0usize;
+    let mut endarc_offset: Option<u64> = None;
+
+    while pos < end {
+        file.seek(SeekFrom::Start(pos))
+            .context("seeking RAR5 block for verification")?;
+        let mut crc_bytes = [0u8; 4];
+        file.read_exact(&mut crc_bytes)
+            .context("reading RAR5 block CRC")?;
+        let stored_crc = u32::from_le_bytes(crc_bytes);
+
+        let mut crc_buf = Vec::with_capacity(64);
+        let hdr_size_u64 = read_vint_file(file, &mut crc_buf)?;
+        let hdr_size = usize::try_from(hdr_size_u64)
+            .ok()
+            .filter(|&s| s > 0 && s <= RAR5_MAX_HEADER_BYTES)
+            .ok_or_else(|| anyhow::anyhow!("Invalid RAR5 header size ({hdr_size_u64}) during verification."))?;
+
+        let vint_len = crc_buf.len();
+        crc_buf.resize(vint_len + hdr_size, 0);
+        file.read_exact(&mut crc_buf[vint_len..])
+            .context("reading RAR5 header body")?;
+
+        let calc_crc = crc32fast::hash(&crc_buf);
+        if calc_crc != stored_crc {
+            bail!("RAR5 header CRC verification failed at offset {pos}.");
+        }
+
+        let body = &crc_buf[vint_len..];
+        let mut bp = 0usize;
+        let htype = read_vint_slice(body, &mut bp)
+            .context("parsing RAR5 block type")?
+            .ok_or_else(|| anyhow::anyhow!("Truncated RAR5 block type at offset {pos}."))?;
+        let hflags = read_vint_slice(body, &mut bp)
+            .context("parsing RAR5 block flags")?
+            .ok_or_else(|| anyhow::anyhow!("Truncated RAR5 block flags at offset {pos}."))?;
+        if (hflags & 0x0001) != 0 {
+            let _ = read_vint_slice(body, &mut bp).context("parsing RAR5 extra size")?;
+        }
+        let data_size = if (hflags & 0x0002) != 0 {
+            read_vint_slice(body, &mut bp)
+                .context("parsing RAR5 data size")?
+                .ok_or_else(|| anyhow::anyhow!("Truncated RAR5 data size at offset {pos}."))?
+        } else {
+            0
+        };
+
+        let block_len = 4u64
+            .checked_add(vint_len as u64)
+            .and_then(|v| v.checked_add(hdr_size as u64))
+            .and_then(|v| v.checked_add(data_size))
+            .ok_or_else(|| anyhow::anyhow!("RAR5 block length overflow at offset {pos}."))?;
+        let next_pos = pos
+            .checked_add(block_len)
+            .ok_or_else(|| anyhow::anyhow!("RAR5 archive offset overflow at offset {pos}."))?;
+        if next_pos > end {
+            bail!("RAR5 block at offset {pos} extends past archive end.");
+        }
+
+        if htype == 2 {
+            file_blocks += 1;
+        } else if htype == 5 {
+            if next_pos != end {
+                bail!("Unexpected trailing bytes after RAR5 end-of-archive header.");
+            }
+            endarc_offset = Some(pos);
+            break;
+        }
+        pos = next_pos;
+    }
+
+    let endarc = endarc_offset.ok_or_else(|| anyhow::anyhow!("Missing RAR5 end-of-archive header after batch."))?;
+    Ok((file_blocks, endarc))
+}
+
+fn collect_rar_entries(
+    path: &Path,
+    name: &str,
+    dirs: &mut Vec<RarEntryPlan>,
+    files: &mut Vec<RarEntryPlan>,
+    skipped_any: &mut bool,
+    stop: &AtomicBool,
+) -> Result<()> {
+    check_stop(stop)?;
+    let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        *skipped_any = true;
+        return Ok(());
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| rars::Timestamp::try_from(t).ok())
+        .map(|t| rars::Timestamp::from_unix_seconds(t.unix_seconds()));
+    let mode = rar_unix_mode(&meta);
+
+    if meta.is_dir() {
+        dirs.push(RarEntryPlan {
+            path: path.to_path_buf(),
+            archive_name: name.to_string(),
+            size: 0,
+            mtime,
+            mode,
+        });
+        for child in sorted_children(path)? {
+            let child_name = file_name_of(&child);
+            collect_rar_entries(
+                &child,
+                &format!("{name}/{child_name}"),
+                dirs,
+                files,
+                skipped_any,
+                stop,
+            )?;
+        }
+    } else if meta.is_file() {
+        files.push(RarEntryPlan {
+            path: path.to_path_buf(),
+            archive_name: name.to_string(),
+            size: meta.len(),
+            mtime,
+            mode,
+        });
+    } else {
+        *skipped_any = true;
+    }
+    Ok(())
+}
+
+fn unique_partial_rar_path(output: &Path) -> PathBuf {
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let stem = output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Archive".to_string());
+    let first = parent.join(format!("{stem}.partial.rar"));
+    if !first.exists() {
+        return first;
+    }
+    for n in 2..1000 {
+        let cand = parent.join(format!("{stem}.partial-{n}.rar"));
+        if !cand.exists() {
+            return cand;
+        }
+    }
+    parent.join(format!("{stem}.partial-{}.rar", std::process::id()))
+}
+
+fn make_rar_batch_builder(level: i64, password: Option<&str>) -> rars::Builder {
+    // Non-solid so every batch's RAR5 file blocks are 100% independent and self-contained.
+    let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50).solid(false);
+    builder = match level {
+        0 => builder.store(true),
+        1..=2 => builder.compression_level(Some(1)),
+        3..=6 => builder.compression_level(Some(3)),
+        7..=9 => builder.compression_level(Some(4)),
+        _ => builder.compression_level(Some(5)),
+    };
+    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+        builder = builder.password(Some(pwd.as_bytes().to_vec()));
+    }
+    builder
+}
+
+/// True crash-safe batched Shrink-in-Place RAR5 packing:
+/// Packs files in 256 MiB batches (or 1 file at a time for larger files), streams RAR5 member
+/// blocks directly into the growing archive with zero temporary copy, syncs & CRC32-verifies
+/// every appended block, and removes only the verified batch's source files to free space on the fly.
+fn pack_rar_in_place(
+    output: &Path,
+    inputs: &[String],
+    level: i64,
+    password: Option<&str>,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64, &str) + Send + Sync),
+) -> Result<(usize, u64)> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut skipped_any = false;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        collect_rar_entries(&path, &name, &mut dirs, &mut files, &mut skipped_any, stop)?;
+    }
+
+    let total_entries = dirs.len() + files.len();
+    if total_entries == 0 {
+        bail!("Nothing to compress.");
+    }
+
+    // Single-file (or directory-only) archives cannot reclaim space mid-stream anyway; use direct path.
+    if files.len() <= 1 {
+        let (count, bytes) = write_rar(
+            output,
+            inputs,
+            level,
+            password,
+            0,
+            total_bytes,
+            stop,
+            on_progress,
+        )?;
+        if !skipped_any {
+            remove_sources(inputs);
+        } else {
+            for f in &files {
+                let _ = fs::remove_file(&f.path);
+            }
+            for d in dirs.iter().rev() {
+                let _ = fs::remove_dir(&d.path);
+            }
+        }
+        return Ok((count, bytes));
+    }
+
+    let work_path = PathBuf::from(format!("{}.cronos-rar-packing", output.display()));
+    if work_path.exists() {
+        bail!(
+            "An interrupted RAR packing file ({}) already exists. Rename or remove it first.",
+            file_name_of(&work_path)
+        );
+    }
+
+    let mut work_file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&work_path)
+        .with_context(|| format!("creating {}", work_path.display()))?;
+
+    work_file.write_all(&RAR5_SIGNATURE)?;
+    work_file.write_all(&RAR5_MAIN_HEADER)?;
+    work_file.write_all(&RAR5_END_HEADER)?;
+    work_file.sync_all()?;
+
+    let mut committed_end: u64 = (RAR5_SIGNATURE.len() + RAR5_MAIN_HEADER.len()) as u64;
+    let mut deleted_any = false;
+    let mut base_done = 0u64;
+    let mut packed_entries = 0usize;
+    let mut packed_bytes = 0u64;
+
+    let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        resources = resources.with_temp_dir(parent);
+    }
+
+    let run_result: Result<()> = (|| {
+        // 1. Write directory entries up front (directories are only removed at the very end)
+        if !dirs.is_empty() {
+            check_stop(stop)?;
+            let mut dir_builder = rars::Builder::new(rars::ArchiveVersion::Rar50)
+                .solid(false)
+                .store(true);
+            for d in &dirs {
+                dir_builder
+                    .add_directory(d.archive_name.as_bytes().to_vec(), d.mtime, d.mode)
+                    .map_err(|e| anyhow::anyhow!("adding folder {}: {e}", d.archive_name))?;
+            }
+            work_file.seek(SeekFrom::Start(committed_end))?;
+            work_file.set_len(committed_end)?;
+            let progress = CronosRarProgress::new(stop, 0, total_bytes, on_progress);
+            {
+                let mut splice = Rar5SpliceWriter::new(&mut work_file);
+                match dir_builder.write_to(&mut splice, &resources, Some(&progress)) {
+                    Ok(()) => splice.finish()?,
+                    Err(rars::Error::Cancelled) => bail!("Compression cancelled."),
+                    Err(err) => {
+                        if stop.load(Ordering::Relaxed) {
+                            bail!("Compression cancelled.");
+                        }
+                        return Err(anyhow::anyhow!("writing RAR5 folders: {err}"));
+                    }
+                }
+            }
+            work_file.sync_all()?;
+            let new_end = work_file.metadata()?.len();
+            let (written_blocks, endarc_off) =
+                verify_rar5_appended_blocks(&mut work_file, committed_end, new_end)?;
+            if written_blocks != dirs.len() {
+                bail!(
+                    "RAR5 folder verification mismatch (expected {}, wrote {}).",
+                    dirs.len(),
+                    written_blocks
+                );
+            }
+            committed_end = endarc_off;
+            packed_entries += dirs.len();
+        }
+
+        // 2. Pack regular files in bounded batches, verifying & freeing each batch on the fly
+        let mut cursor = 0usize;
+        while cursor < files.len() {
+            check_stop(stop)?;
+            let batch_start = cursor;
+            let mut batch_bytes = 0u64;
+            while cursor < files.len() {
+                let fsize = files[cursor].size;
+                let count_in_batch = cursor - batch_start;
+                if count_in_batch > 0
+                    && (count_in_batch >= RAR_SHRINK_BATCH_MAX_FILES
+                        || batch_bytes.saturating_add(fsize) > RAR_SHRINK_BATCH_MAX_BYTES)
+                {
+                    break;
+                }
+                batch_bytes = batch_bytes.saturating_add(fsize);
+                cursor += 1;
+                if batch_bytes >= RAR_SHRINK_BATCH_MAX_BYTES {
+                    break;
+                }
+            }
+            let batch = &files[batch_start..cursor];
+
+            let mut builder = make_rar_batch_builder(level, password);
+            for item in batch {
+                builder
+                    .add_source(
+                        item.archive_name.as_bytes().to_vec(),
+                        rars::EntrySource::from_path(&item.path),
+                        item.mtime,
+                        item.mode,
+                    )
+                    .map_err(|e| anyhow::anyhow!("adding {}: {e}", item.archive_name))?;
+            }
+
+            work_file.seek(SeekFrom::Start(committed_end))?;
+            work_file.set_len(committed_end)?;
+            let progress = CronosRarProgress::new(stop, base_done, total_bytes, on_progress);
+            {
+                let mut splice = Rar5SpliceWriter::new(&mut work_file);
+                match builder.write_to(&mut splice, &resources, Some(&progress)) {
+                    Ok(()) => splice.finish()?,
+                    Err(rars::Error::Cancelled) => bail!("Compression cancelled."),
+                    Err(err) => {
+                        if stop.load(Ordering::Relaxed) {
+                            bail!("Compression cancelled.");
+                        }
+                        return Err(anyhow::anyhow!("creating RAR5 archive: {err}"));
+                    }
+                }
+            }
+            work_file.sync_all()?;
+
+            let new_end = work_file.metadata()?.len();
+            let (written_blocks, endarc_off) =
+                verify_rar5_appended_blocks(&mut work_file, committed_end, new_end)?;
+            if written_blocks != batch.len() {
+                bail!(
+                    "RAR5 batch verification mismatch (expected {}, wrote {}).",
+                    batch.len(),
+                    written_blocks
+                );
+            }
+            committed_end = endarc_off;
+            base_done = base_done.saturating_add(batch_bytes);
+            packed_bytes = packed_bytes.saturating_add(batch_bytes);
+            packed_entries += batch.len();
+            if let Some(last) = batch.last() {
+                on_progress(base_done.min(total_bytes), total_bytes, &last.archive_name);
+            }
+
+            // Verified & synced on disk — safe to free this batch's original files now!
+            for item in batch {
+                if fs::remove_file(&item.path).is_ok() {
+                    deleted_any = true;
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = run_result {
+        // Restore a valid RAR5 ENDARC at the last verified checkpoint
+        let _ = work_file.seek(SeekFrom::Start(committed_end));
+        let _ = work_file.set_len(committed_end);
+        let _ = work_file.write_all(&RAR5_END_HEADER);
+        let _ = work_file.sync_all();
+        drop(work_file);
+
+        if !deleted_any {
+            let _ = fs::remove_file(&work_path);
+            return Err(err);
+        }
+
+        let partial = unique_partial_rar_path(output);
+        let saved_name = if fs::rename(&work_path, &partial).is_ok() {
+            file_name_of(&partial)
+        } else {
+            file_name_of(&work_path)
+        };
+        bail!(
+            "{err} Already-packed files were safely saved in {saved_name}; remaining files are still in the source folder."
+        );
+    }
+
+    drop(work_file);
+    fs::rename(&work_path, output).with_context(|| format!("saving {}", output.display()))?;
+
+    // Clean up now-empty source directories bottom-up (preserves anything skipped like symlinks)
+    for d in dirs.iter().rev() {
+        let _ = fs::remove_dir(&d.path);
+    }
+    if !skipped_any {
+        for input in inputs {
+            let p = Path::new(input);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(p);
+            }
+        }
+    }
+
+    on_progress(total_bytes, total_bytes, "");
+    Ok((packed_entries, packed_bytes))
 }
