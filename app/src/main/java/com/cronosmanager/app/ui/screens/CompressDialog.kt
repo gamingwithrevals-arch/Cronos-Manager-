@@ -273,7 +273,7 @@ private fun estimateFromMeasuredRatio(
 private fun formatCapabilityHint(format: ArchiveFormat): String = when (format) {
     ArchiveFormat.Zip -> "Universal · Shrink-in-place"
     ArchiveFormat.SevenZ -> "LZMA2 · High ratio"
-    ArchiveFormat.Rar -> "RAR5 · AES-256 & Split"
+    ArchiveFormat.Rar -> "RAR5 · Shrink-in-place & AES"
     ArchiveFormat.Tar -> "Uncompressed bundle"
     ArchiveFormat.TarGz -> "Gzip tarball"
 }
@@ -308,7 +308,7 @@ private fun levelEngineHint(
     CompressionLevel.Extreme -> when (format) {
         ArchiveFormat.Zip -> if (isShrinkInPlaceZip) "Deflate 9 · Shrink-in-place" else "Zstd 19 · Ultra-tight"
         ArchiveFormat.SevenZ -> "LZMA2 L9 · Max ratio"
-        ArchiveFormat.Rar -> "RAR5 L5 Solid · Max ratio"
+        ArchiveFormat.Rar -> if (isShrinkInPlaceZip) "RAR5 L5 · Shrink-in-place" else "RAR5 L5 Solid · Max ratio"
         ArchiveFormat.TarGz -> "Gzip 9 · Max ratio"
         ArchiveFormat.Tar -> "No compression"
     }
@@ -377,11 +377,14 @@ fun CompressDialog(
         onName(currentBase + next.extension)
     }
 
+    val supportsShrinkInPlace = when (format) {
+        ArchiveFormat.Zip -> password.isEmpty() && isSingleDirectory && totalEntries > 1
+        ArchiveFormat.Rar -> totalEntries > 1
+        else -> false
+    }
     val isTrueShrinkInPlace = !keepSources &&
-        format == ArchiveFormat.Zip &&
-        password.isEmpty() &&
         split.bytes == 0L &&
-        isSingleDirectory
+        supportsShrinkInPlace
 
     val effectiveLevel = if (format == ArchiveFormat.Tar) CompressionLevel.Store else level
     val estOutputBytes = estimateFromMeasuredRatio(
@@ -400,8 +403,8 @@ fun CompressDialog(
     }
     val reclaimedBytes = (totalSourceBytes - estOutputBytes).coerceAtLeast(0L)
 
-    // True journaled shrink-in-place only needs working room for the single largest file's
-    // compressed copy + small header/journal overhead, and never more than the full archive size.
+    // True shrink-in-place only needs working room for one batch (largest single file's packed
+    // size or 256 MB batch cap for RAR) + small header/journal overhead, never more than estOutputBytes.
     val largestEstPacked = if (totalSourceBytes > 0L && largestFileBytes > 0L) {
         ((largestFileBytes.toDouble() / totalSourceBytes.toDouble()) * estOutputBytes.toDouble())
             .toLong()
@@ -410,12 +413,14 @@ fun CompressDialog(
         largestFileBytes
     }
     val shrinkOverhead = (largestFileBytes / 20L).coerceIn(4L * 1024L, 8L * 1024L * 1024L)
-    val peakNeeded = if (isTrueShrinkInPlace && totalEntries > 1) {
-        (largestEstPacked + shrinkOverhead).coerceAtMost(estOutputBytes)
-    } else {
-        estOutputBytes
-    }
-    val fits = freeBytes >= peakNeeded + keepFree
+    val shrinkWorkingPeak = when (format) {
+        ArchiveFormat.Rar -> maxOf(largestEstPacked, minOf(estOutputBytes, 256L * 1024L * 1024L)) + shrinkOverhead
+        else -> largestEstPacked + shrinkOverhead
+    }.coerceAtMost(estOutputBytes)
+    val peakNeeded = if (isTrueShrinkInPlace) shrinkWorkingPeak else estOutputBytes
+    val requiredTotal = peakNeeded + keepFree
+    val fits = freeBytes >= requiredTotal
+    val shortByBytes = (requiredTotal - freeBytes).coerceAtLeast(0L)
     val dividerColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
@@ -506,11 +511,11 @@ fun CompressDialog(
                         valueColor = if (!scanning && savedPercent > 0) CronosCyan else TextPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    val impactLabel = if (keepSources) "EXTRA USED" else "DISK FREED"
+                    val impactLabel = if (keepSources) "EXTRA" else "SAVED"
                     val impactValue = when {
                         scanning -> "…"
-                        keepSources -> "+${formatBytes(estOutputBytes)}"
-                        reclaimedBytes > 0L -> "+${formatBytes(reclaimedBytes)}"
+                        keepSources -> formatBytes(estOutputBytes)
+                        reclaimedBytes > 0L -> formatBytes(reclaimedBytes)
                         else -> "0 B"
                     }
                     val impactColor = when {
@@ -527,37 +532,118 @@ fun CompressDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 val spaceColor = if (scanning) CronosCyan else if (fits) Success else Danger
+                val spaceRatio = if (freeBytes > 0L) {
+                    (requiredTotal.toFloat() / freeBytes.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(spaceColor.copy(alpha = 0.10f))
-                        .border(0.8.dp, spaceColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        .border(0.8.dp, spaceColor.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                 ) {
-                    Text(
-                        text = when {
-                            scanning -> "Checking free space…"
-                            !fits -> "Low space · Needs ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} reserve)"
-                            isTrueShrinkInPlace -> "Shrink in place · Peak ${formatBytes(peakNeeded)} · Frees ~${formatBytes(reclaimedBytes)}"
-                            !keepSources && reclaimedBytes > 0L -> "Peak ${formatBytes(peakNeeded)} · Frees ~${formatBytes(reclaimedBytes)} after packing"
-                            !keepSources -> "Peak ${formatBytes(peakNeeded)} · Replaces originals after packing"
-                            else -> "Fits safely · Needs ${formatBytes(peakNeeded)} / Free ${formatBytes(freeBytes)}"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (scanning) TextSecondary else spaceColor,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!scanning && !fits && !keepSources && !isTrueShrinkInPlace && isSingleDirectory && format != ArchiveFormat.Zip && password.isEmpty() && split.bytes == 0L) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Tip: Switch to ZIP for journaled shrink-in-place on low storage.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            fontSize = 10.sp,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(spaceColor),
                         )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = when {
+                                scanning -> "Checking storage…"
+                                !fits -> "Not enough space"
+                                isTrueShrinkInPlace -> "Fits · Shrink in place"
+                                else -> "Fits safely"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (scanning) TextSecondary else spaceColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!scanning) {
+                            Text(
+                                text = "Free ${formatBytes(freeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (!scanning) {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { spaceRatio },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = spaceColor,
+                            trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isTrueShrinkInPlace) {
+                                    "Peak needed: ${formatBytes(peakNeeded)}"
+                                } else {
+                                    "Needs: ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} buffer)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!fits) {
+                                Text(
+                                    text = "Short ${formatBytes(shortByBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Danger,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            } else if (!keepSources && reclaimedBytes > 0L) {
+                                Text(
+                                    text = "Frees ~${formatBytes(reclaimedBytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Success,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        val tipText = when {
+                            !fits && keepSources && supportsShrinkInPlace && split.bytes == 0L ->
+                                "Turn off Keep source files below for shrink-in-place (~${formatBytes(shrinkWorkingPeak)} peak)."
+                            !fits && !keepSources && !isTrueShrinkInPlace && totalEntries > 1 && split.bytes == 0L ->
+                                "${format.label} packs as one stream. Switch to ZIP or RAR for shrink-in-place."
+                            else -> null
+                        }
+                        if (tipText != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = tipText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (keepSources) CronosCyan else TextSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                            )
+                        }
                     }
                 }
             }
@@ -699,9 +785,14 @@ fun CompressDialog(
                         Text(
                             text = when {
                                 keepSources -> "Originals stay untouched after packing."
-                                isTrueShrinkInPlace -> "Journaled shrink-in-place — verifies & frees space as files pack."
-                                format == ArchiveFormat.Zip -> "Safely deletes originals once packing finishes."
-                                else -> "Deletes originals after archive finishes (live shrink-in-place is ZIP-only)."
+                                isTrueShrinkInPlace && format == ArchiveFormat.Rar ->
+                                    "Batched RAR5 shrink-in-place — verifies & frees space as files pack."
+                                isTrueShrinkInPlace ->
+                                    "Journaled shrink-in-place — verifies & frees space as files pack."
+                                format == ArchiveFormat.Zip || format == ArchiveFormat.Rar ->
+                                    "Safely deletes originals once packing finishes."
+                                else ->
+                                    "Deletes originals after packing finishes (shrink-in-place: ZIP or RAR)."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isTrueShrinkInPlace) Success else TextSecondary,
@@ -898,14 +989,16 @@ private fun CompressStatTile(
                 color = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(16.dp),
             )
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 9.dp),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
             fontSize = 10.sp,
+            letterSpacing = 0.5.sp,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(3.dp))
@@ -913,8 +1006,10 @@ private fun CompressStatTile(
             text = value,
             style = MaterialTheme.typography.titleSmall,
             color = animatedValueColor,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
