@@ -129,14 +129,64 @@ fun isArchive(name: String): Boolean {
         lower.endsWith(".tar.gz") || lower.endsWith(".tgz") || lower.endsWith(".tar.xz") ||
         lower.endsWith(".txz") || lower.endsWith(".tar.zst") || lower.endsWith(".tzst") ||
         lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") ||
-        lower.endsWith(".rar") || lower.endsWith(".pkg") || lower.endsWith(".dmg") || lower.endsWith(".iso") || lower.endsWith(".z01") ||
-        lower.endsWith(".exe")
+        lower.endsWith(".rar") || lower.endsWith(".pkg") || lower.endsWith(".dmg") ||
+        lower.endsWith(".iso") || lower.endsWith(".z01")
     ) {
         return true
     }
     val tail = lower.substringAfterLast('.', "")
     return tail.length == 3 && tail.all { it.isDigit() }
 }
+
+/** Fast magic-byte check to verify whether a local file is actually a supported archive container. */
+fun hasArchiveSignature(file: File): Boolean = runCatching {
+    if (!file.isFile || !file.canRead() || file.length() < 4L) return@runCatching false
+    val head = ByteArray(512)
+    val n = FileInputStream(file).use { it.read(head) }
+    if (n < 4) return@runCatching false
+    fun b(i: Int) = head[i].toInt() and 0xFF
+    // ZIP (PK / PK / PK)
+    if (b(0) == 0x50 && b(1) == 0x4B && (b(2) == 0x03 || b(2) == 0x05 || b(2) == 0x07)) return@runCatching true
+    // 7z (37 7A BC AF 27 1C)
+    if (n >= 6 && b(0) == 0x37 && b(1) == 0x7A && b(2) == 0xBC && b(3) == 0xAF && b(4) == 0x27 && b(5) == 0x1C) return@runCatching true
+    // RAR4 / RAR5 (Rar!)
+    if (n >= 6 && b(0) == 0x52 && b(1) == 0x61 && b(2) == 0x72 && b(3) == 0x21 && b(4) == 0x1A && b(5) == 0x07) return@runCatching true
+    // GZIP (1F 8B)
+    if (b(0) == 0x1F && b(1) == 0x8B) return@runCatching true
+    // BZIP2 (BZh)
+    if (b(0) == 0x42 && b(1) == 0x5A && b(2) == 0x68) return@runCatching true
+    // XZ (FD 37 7A 58 5A 00)
+    if (n >= 6 && b(0) == 0xFD && b(1) == 0x37 && b(2) == 0x7A && b(3) == 0x58 && b(4) == 0x5A && b(5) == 0x00) return@runCatching true
+    // ZSTD (28 B5 2F FD)
+    if (b(0) == 0x28 && b(1) == 0xB5 && b(2) == 0x2F && b(3) == 0xFD) return@runCatching true
+    // XAR / macOS PKG (xar!)
+    if (b(0) == 0x78 && b(1) == 0x61 && b(2) == 0x72 && b(3) == 0x21) return@runCatching true
+    // PS4 PKG (CNT)
+    if (b(0) == 0x7F && b(1) == 0x43 && b(2) == 0x4E && b(3) == 0x54) return@runCatching true
+    // TAR ("ustar" at offset 257)
+    if (n >= 262 && head[257] == 'u'.code.toByte() && head[258] == 's'.code.toByte() &&
+        head[259] == 't'.code.toByte() && head[260] == 'a'.code.toByte() && head[261] == 'r'.code.toByte()
+    ) return@runCatching true
+    // ISO 9660 ("CD001" at 0x8001) or Apple DMG ("koly" in last 512 bytes)
+    val lower = file.name.lowercase(Locale.US)
+    if (lower.endsWith(".iso") && file.length() >= 0x8006L) {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            raf.seek(0x8001L)
+            val sig = ByteArray(5)
+            raf.readFully(sig)
+            if (String(sig, Charsets.US_ASCII) == "CD001") return@runCatching true
+        }
+    }
+    if (lower.endsWith(".dmg") && file.length() >= 512L) {
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            raf.seek(file.length() - 512L)
+            val sig = ByteArray(4)
+            raf.readFully(sig)
+            if (String(sig, Charsets.US_ASCII) == "koly") return@runCatching true
+        }
+    }
+    false
+}.getOrDefault(false)
 
 /** Exponential moving-average speed smoother for jitter-free extraction/compression ETAs. */
 class RollingEta(private val alpha: Double = 0.28) {

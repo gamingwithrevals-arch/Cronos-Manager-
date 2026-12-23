@@ -122,7 +122,7 @@ object FileOpener {
         try {
             context.startActivity(intent)
         } catch (error: ActivityNotFoundException) {
-            throw IllegalStateException("No app on this phone can open ${extension(file.name)} files.")
+            throw IllegalStateException("${file.name} can't be viewed directly. Long-press and use Open as… to inspect it.")
         }
     }
 
