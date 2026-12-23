@@ -1580,8 +1580,11 @@ mod tests {
             platform.join("unix.rs"),
             platform.join("linux.rs"),
         ];
-        let mut dirs = vec![root.join("../android/src")];
+        let mut dirs = vec![root.join("../cronoszip-jni/src")];
         while let Some(dir) = dirs.pop() {
+            if !dir.is_dir() {
+                continue;
+            }
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
