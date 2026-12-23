@@ -305,6 +305,55 @@ private class FtpSession(
         }
     }
 
+    private fun listMlsd(argument: String) {
+        val cleanArg = argument.trim()
+        val dir = if (cleanArg.isEmpty()) target(cwd) else target(cleanArg)
+        if (dir == null || !dir.isDirectory) {
+            reply(550, "No such folder")
+            return
+        }
+        val entries = dir.listFiles()
+            ?.filterNot {
+                it.name.startsWith(".cronos-part-") ||
+                    it.name.startsWith(".cronos-bak-") ||
+                    it.name.endsWith(".cronos-part")
+            }
+            ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.US) }))
+            .orEmpty()
+        data("Opening MLSD directory listing", "Listing complete") { socket ->
+            val out = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+            for (item in entries) {
+                out.write(formatMlsFact(item, item.name))
+                out.write("\r\n")
+            }
+            out.flush()
+        }
+    }
+
+    private fun replyMlst(argument: String) {
+        val cleanArg = argument.trim()
+        val file = if (cleanArg.isEmpty()) target(cwd) else target(cleanArg)
+        if (file == null || !file.exists()) {
+            reply(550, "No such file or folder")
+            return
+        }
+        val display = if (cleanArg.isEmpty()) cwd else file.name
+        send("250-Listing $display\r\n ${formatMlsFact(file, display)}\r\n250 End\r\n")
+    }
+
+    private fun formatMlsFact(item: File, name: String): String {
+        val type = if (item.isDirectory) "dir" else "file"
+        val sizePart = if (item.isDirectory) "" else "size=${item.length().coerceAtLeast(0L)};"
+        val mod = MLS_TIME_FMT.format(Instant.ofEpochMilli(item.lastModified().coerceAtLeast(0L)))
+        val perm = when {
+            item.isDirectory && readOnly -> "el"
+            item.isDirectory -> "cdeflmp"
+            readOnly -> "r"
+            else -> "adfrw"
+        }
+        return "type=$type;${sizePart}modify=$mod;perm=$perm; $name"
+    }
+
     private fun retrieve(argument: String) {
         val offset = restartOffset
         restartOffset = 0L
