@@ -71,8 +71,7 @@ class FtpServer(
             if (current > connectionLimit) {
                 activeConnections.decrementAndGet()
                 runCatching {
-                    client.getOutputStream().write("421 Too many active connections. Try again later.
-".toByteArray(Charsets.UTF_8))
+                    client.getOutputStream().write("421 Too many active connections. Try again later.\r\n".toByteArray(Charsets.UTF_8))
                     client.getOutputStream().flush()
                 }
                 runCatching { client.close() }
@@ -172,12 +171,7 @@ private class FtpSession(
                 return false
             }
             "SYST" -> reply(215, "UNIX Type: L8")
-            "FEAT" -> send("211-Features
- UTF8
- SIZE
- REST STREAM
-211 End
-")
+            "FEAT" -> send("211-Features\r\n UTF8\r\n SIZE\r\n REST STREAM\r\n211 End\r\n")
             "NOOP", "TYPE", "OPTS" -> reply(200, "OK")
             else -> if (!loggedIn) reply(530, "Please log in first") else authorised(command, argument)
         }
@@ -296,8 +290,7 @@ private class FtpSession(
                 if (child.name.startsWith(".cronos-part-") || child.name.startsWith(".cronos-bak-") || child.name.endsWith(".cronos-part")) {
                     continue
                 }
-                append(if (namesOnly) child.name else unixLine(child)).append("
-")
+                append(if (namesOnly) child.name else unixLine(child)).append("\r\n")
             }
         }.toString()
         data("Opening data connection for the listing", "Listing sent") { socket ->
@@ -449,8 +442,7 @@ private class FtpSession(
         return "$type$perms 1 owner group ${size.toString().padStart(12)} $date ${file.name}"
     }
 
-    private fun reply(code: Int, message: String) = send("$code $message
-")
+    private fun reply(code: Int, message: String) = send("$code $message\r\n")
 
     private fun send(text: String) {
         writer.write(text)
