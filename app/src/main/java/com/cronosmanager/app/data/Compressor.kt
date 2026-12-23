@@ -24,6 +24,18 @@ enum class ArchiveFormat(val id: String, val label: String, val extension: Strin
 
     val supportsPassword: Boolean
         get() = this == Zip || this == SevenZ || this == Rar
+
+    val rawFormatId: String?
+        get() = when (this) {
+            TarGz -> "gz"
+            TarBz2 -> "bz2"
+            TarXz -> "xz"
+            TarZst -> "zst"
+            else -> null
+        }
+
+    val rawExtension: String?
+        get() = rawFormatId?.let { ".$it" }
 }
 
 enum class ZipEncryptionMode(val id: String, val label: String) {
@@ -66,6 +78,7 @@ object Compressor {
         password: String? = null,
         encryption: ZipEncryptionMode = ZipEncryptionMode.Aes256,
         encryptHeaders: Boolean = true,
+        rawSingleFile: Boolean = false,
         splitBytes: Long = 0L,
         keepSources: Boolean = true,
         keepFree: Long = DEFAULT_KEEP_FREE,
@@ -80,7 +93,8 @@ object Compressor {
                 inputs.forEach { add(JsonPrimitive(it)) }
             }
             put("store", level == CompressionLevel.Store)
-            put("format", format.id)
+            val effectiveFmt = if (rawSingleFile && inputs.size == 1 && format.rawFormatId != null) format.rawFormatId!! else format.id
+            put("format", effectiveFmt)
             put("level", level.level)
             if (!password.isNullOrEmpty() && format.supportsPassword) {
                 put("password", password)
