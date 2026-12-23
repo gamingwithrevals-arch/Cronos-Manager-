@@ -3,9 +3,11 @@ package com.cronosmanager.app.ui.components
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.Window
@@ -32,23 +34,25 @@ enum class WindowBlurTier {
 /**
  * Cross-OEM real hardware blur bridge for translucent popup activities (QuickExtractActivity).
  *
- * - On Pixel / Xiaomi / OnePlus / AOSP Android 12+: uses public WindowManager cross-window blur
- *   (FLAG_BLUR_BEHIND + blurBehindRadius) with live enable/disable listening.
- * - On Samsung One UI (where AOSP cross-window blur is disabled for 3rd-party apps): uses
- *   Samsung native android.view.SemBlurInfo$Builder (BLUR_MODE_WINDOW = 0) and
- *   View.semSetBlurInfo with HiddenApiBypass and Android 15/16 hidden_ method fallbacks,
- *   providing hardware SurfaceFlinger frosted glass clipped to the exact rounded sheet bounds.
- * - On Android 8-11, Battery Saver, or Reduce Transparency: cleanly falls back to a rich
- *   high-opacity smoked surface so underlying icons never bleed through unblurred.
+ * - On Pixel / Xiaomi / OnePlus / Nothing / AOSP Android 12+: uses public WindowManager
+ *   cross-window blur (FLAG_BLUR_BEHIND + blurBehindRadius) with live enable/disable listening.
+ * - On Samsung One UI (4.1 through 8.5 / Android 11-16, where AOSP cross-window blur is disabled
+ *   for third-party apps): uses Samsung native android.view.SemBlurInfo$Builder (BLUR_MODE_WINDOW = 0)
+ *   and View.semSetBlurInfo with full HiddenApiBypass exemption, a non-empty rounded GradientDrawable
+ *   plus setWillNotDraw(false) so hardware display-list recording always uploads the blur region
+ *   to SurfaceFlinger, and 4-corner radius priority for Android 15/16.
+ * - On Android 8-11, Battery Saver, or Reduce Transparency: cleanly falls back to a rich 97%
+ *   smoked obsidian surface so underlying icons never bleed through unblurred.
  */
 object NativeWindowBlur {
+    private const val TAG = "CronosWindowBlur"
 
     private class SemBlurHandles(
         val builderCtor: Constructor<*>,
         val setRadius: Method,
         val setBackgroundColor: Method?,
-        val setCornerRadiusSingle: Method?,
         val setCornerRadiusQuad: Method?,
+        val setCornerRadiusSingle: Method?,
         val build: Method,
         val semSetBlurInfo: Method,
     )
@@ -96,6 +100,7 @@ object NativeWindowBlur {
                     lp.blurBehindRadius = aospRadiusPx
                     window.attributes = lp
                 }
+                Log.d(TAG, "Tier=AndroidCrossWindow radius=$aospRadiusPx")
                 onTierChanged(WindowBlurTier.AndroidCrossWindow)
             } else {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -111,6 +116,7 @@ object NativeWindowBlur {
                 } else {
                     WindowBlurTier.None
                 }
+                Log.d(TAG, "Tier=$fallbackTier allowed=$allowed aosp=$aospEnabled sem=${isSamsungSemBlurAvailable()}")
                 onTierChanged(fallbackTier)
             }
         }
@@ -147,8 +153,8 @@ object NativeWindowBlur {
             val builder = h.builderCtor.newInstance(0) // BLUR_MODE_WINDOW = 0
             h.setRadius.invoke(builder, radiusPx.coerceIn(1, 400))
             h.setBackgroundColor?.invoke(builder, backgroundColor)
+            // Prefer 4-corner overload (Android 15/16 One UI 7 & 8.5), fall back to 1-corner overload
             when {
-                h.setCornerRadiusSingle != null -> h.setCornerRadiusSingle.invoke(builder, cornerRadiusPx)
                 h.setCornerRadiusQuad != null -> h.setCornerRadiusQuad.invoke(
                     builder,
                     cornerRadiusPx,
@@ -156,28 +162,30 @@ object NativeWindowBlur {
                     cornerRadiusPx,
                     cornerRadiusPx,
                 )
+                h.setCornerRadiusSingle != null -> h.setCornerRadiusSingle.invoke(builder, cornerRadiusPx)
             }
             val blurInfo = h.build.invoke(builder) ?: return false
             h.semSetBlurInfo.invoke(view, blurInfo)
+            view.invalidate()
             true
+        }.onFailure { err ->
+            Log.d(TAG, "applySemBlur failed: ${err.message}")
         }.getOrDefault(false)
     }
 
     fun clearSemBlur(view: View) {
         val h = semHandles ?: return
-        runCatching { h.semSetBlurInfo.invoke(view, null) }
+        runCatching {
+            h.semSetBlurInfo.invoke(view, null)
+            view.invalidate()
+        }
     }
 
     private fun resolveSemBlurHandles(): SemBlurHandles? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching {
-                    HiddenApiBypass.addHiddenApiExemptions(
-                        "Landroid/view/SemBlurInfo",
-                        "Landroid/view/View",
-                    )
-                }
+                runCatching { HiddenApiBypass.addHiddenApiExemptions("") }
             }
             val blurInfoClass = Class.forName("android.view.SemBlurInfo")
             val builderClass = Class.forName("android.view.SemBlurInfo\$Builder")
@@ -188,49 +196,54 @@ object NativeWindowBlur {
             val builderMethods = collectMethods(builderClass)
             val viewMethods = collectMethods(View::class.java)
 
-            val preferHidden = Build.VERSION.SDK_INT >= 35
             val setRadius = findMethod(
                 builderMethods,
-                if (preferHidden) listOf("hidden_setRadius", "setRadius") else listOf("setRadius", "hidden_setRadius"),
+                listOf("setRadius", "hidden_setRadius"),
                 intType,
             ) ?: return null
             val setBackgroundColor = findMethod(
                 builderMethods,
-                if (preferHidden) listOf("hidden_setBackgroundColor", "setBackgroundColor") else listOf("setBackgroundColor", "hidden_setBackgroundColor"),
+                listOf("setBackgroundColor", "hidden_setBackgroundColor"),
                 intType,
-            )
-            val setCornerSingle = findMethod(
-                builderMethods,
-                if (preferHidden) listOf("hidden_setBackgroundCornerRadius", "setBackgroundCornerRadius") else listOf("setBackgroundCornerRadius", "hidden_setBackgroundCornerRadius"),
-                floatType,
             )
             val setCornerQuad = findMethod(
                 builderMethods,
-                if (preferHidden) listOf("hidden_setBackgroundCornerRadius", "setBackgroundCornerRadius") else listOf("setBackgroundCornerRadius", "hidden_setBackgroundCornerRadius"),
+                listOf("setBackgroundCornerRadius", "hidden_setBackgroundCornerRadius"),
                 floatType,
                 floatType,
                 floatType,
+                floatType,
+            )
+            val setCornerSingle = findMethod(
+                builderMethods,
+                listOf("setBackgroundCornerRadius", "hidden_setBackgroundCornerRadius"),
                 floatType,
             )
             val build = findMethod(
                 builderMethods,
-                if (preferHidden) listOf("hidden_build", "build") else listOf("build", "hidden_build"),
+                listOf("build", "hidden_build"),
             ) ?: return null
             val semSetBlurInfo = findMethod(
                 viewMethods,
-                if (preferHidden) listOf("hidden_semSetBlurInfo", "semSetBlurInfo") else listOf("semSetBlurInfo", "hidden_semSetBlurInfo"),
+                listOf("semSetBlurInfo", "hidden_semSetBlurInfo"),
                 blurInfoClass,
             ) ?: return null
 
+            Log.d(
+                TAG,
+                "Resolved SemBlurInfo: radius=${setRadius.name} corner4=${setCornerQuad?.name} corner1=${setCornerSingle?.name} set=${semSetBlurInfo.name}",
+            )
             SemBlurHandles(
                 builderCtor = ctor,
                 setRadius = setRadius,
                 setBackgroundColor = setBackgroundColor,
-                setCornerRadiusSingle = setCornerSingle,
                 setCornerRadiusQuad = setCornerQuad,
+                setCornerRadiusSingle = setCornerSingle,
                 build = build,
                 semSetBlurInfo = semSetBlurInfo,
             )
+        }.onFailure { err ->
+            Log.d(TAG, "SemBlurInfo unavailable: ${err.message}")
         }.getOrNull()
     }
 
@@ -283,9 +296,10 @@ object NativeWindowBlur {
 }
 
 /**
- * Transparent native Android View mounted behind a rounded Compose sheet or card on Samsung One UI
- * (WindowBlurTier.SamsungSemBlur). Applies View.semSetBlurInfo once attached and laid out so
- * SurfaceFlinger GPU-blurs whatever app or wallpaper sits behind the translucent activity window.
+ * Native Android View mounted as an unclipped sibling behind a rounded Compose sheet or card on
+ * Samsung One UI (WindowBlurTier.SamsungSemBlur). Uses setWillNotDraw(false) + a rounded
+ * 1/255-alpha GradientDrawable so Android hardware display-list recording never skips the view
+ * and SurfaceFlinger GPU-blurs whatever app or wallpaper sits behind the translucent activity.
  */
 @Composable
 fun SamsungSemBlurBackdrop(
@@ -298,7 +312,7 @@ fun SamsungSemBlurBackdrop(
     val density = LocalDensity.current
     val cornerPx = with(density) { cornerRadius.toPx() }
     val blurRadiusPx = remember(density.density) {
-        (46f * density.density).roundToInt().coerceIn(96, 190)
+        (58f * density.density).roundToInt().coerceIn(120, 240)
     }
     val viewHolder = remember { arrayOfNulls<View>(1) }
 
@@ -313,7 +327,13 @@ fun SamsungSemBlurBackdrop(
         modifier = modifier,
         factory = { ctx ->
             View(ctx).apply {
-                background = null
+                setWillNotDraw(false)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setCornerRadius(cornerPx)
+                    // 1/255 alpha is invisible to the eye but guarantees Android records a draw op
+                    setColor(Color.argb(1, 0, 0, 0))
+                }
                 isClickable = false
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -323,11 +343,17 @@ fun SamsungSemBlurBackdrop(
                         outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
                     }
                 }
+                val applyNow: (View) -> Unit = { v ->
+                    if (v.isAttachedToWindow) {
+                        val ok = NativeWindowBlur.applySemBlur(v, blurRadiusPx, cornerPx)
+                        onAppliedChanged(ok)
+                    }
+                }
                 addOnAttachStateChangeListener(
                     object : View.OnAttachStateChangeListener {
                         override fun onViewAttachedToWindow(v: View) {
-                            val ok = NativeWindowBlur.applySemBlur(v, blurRadiusPx, cornerPx)
-                            onAppliedChanged(ok)
+                            applyNow(v)
+                            v.post { applyNow(v) }
                         }
 
                         override fun onViewDetachedFromWindow(v: View) {
@@ -339,8 +365,7 @@ fun SamsungSemBlurBackdrop(
                     val sizeChanged = (r - l) != (or - ol) || (b - t) != (ob - ot)
                     if (sizeChanged && v.width > 0 && v.height > 0 && v.isAttachedToWindow) {
                         v.invalidateOutline()
-                        val ok = NativeWindowBlur.applySemBlur(v, blurRadiusPx, cornerPx)
-                        onAppliedChanged(ok)
+                        applyNow(v)
                     }
                 }
                 viewHolder[0] = this
@@ -348,6 +373,7 @@ fun SamsungSemBlurBackdrop(
         },
         update = { view ->
             viewHolder[0] = view
+            (view.background as? GradientDrawable)?.setCornerRadius(cornerPx)
             view.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(v: View, outline: Outline) {
                     outline.setRoundRect(0, 0, v.width, v.height, cornerPx)

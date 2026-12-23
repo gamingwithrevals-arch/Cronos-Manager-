@@ -72,15 +72,21 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -415,6 +421,9 @@ fun CronosBottomSheetSurface(
     val scrimProgress = remember { Animatable(if (MotionPrefs.enabled) 0f else 1f) }
     var dragPx by remember { mutableFloatStateOf(0f) }
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
+    var scrimOrigin by remember { mutableStateOf(Offset.Zero) }
+    var sheetCutout by remember { mutableStateOf<Rect?>(null) }
+    val sheetCornerPx = with(density) { 28.dp.toPx() }
     var dismissing by remember { mutableStateOf(false) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var semBlurApplied by remember(windowBlurTier) { mutableStateOf(false) }
@@ -564,15 +573,20 @@ fun CronosBottomSheetSurface(
             )
             .border(1.dp, sheetBorderBrush, sheetShape)
 
+        hasActiveWindowBlur -> Modifier
+            .clip(sheetShape)
+            .background(
+                if (IsLightTheme) Color(0xFFF2F5FA).copy(alpha = 0.66f)
+                else Color(0xFF05070C).copy(alpha = 0.42f),
+            )
+            .border(1.dp, sheetBorderBrush, sheetShape)
+
         else -> Modifier
             .shadow(elevation = if (IsLightTheme) 16.dp else 22.dp, shape = sheetShape, clip = false)
             .clip(sheetShape)
             .background(
-                when {
-                    IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = if (hasActiveWindowBlur) 0.74f else 0.97f)
-                    hasActiveWindowBlur -> Color(0xFF05070C).copy(alpha = 0.56f)
-                    else -> Color(0xFF0A0C12).copy(alpha = 0.97f)
-                },
+                if (IsLightTheme) Color(0xFFF2F5FA).copy(alpha = 0.97f)
+                else Color(0xFF0A0C12).copy(alpha = 0.97f),
             )
             .border(1.dp, sheetBorderBrush, sheetShape)
     }
@@ -580,11 +594,27 @@ fun CronosBottomSheetSurface(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { coords -> scrimOrigin = coords.positionInRoot() }
             .drawBehind {
                 val dragFrac = if (sheetHeightPx > 0f) (dragPx / sheetHeightPx).coerceIn(0f, 1f) else 0f
                 val scrimAlpha = (targetScrim * scrimProgress.value * (1f - dragFrac)).coerceIn(0f, 1f)
                 if (scrimAlpha > 0.002f) {
-                    drawRect(Color.Black.copy(alpha = scrimAlpha))
+                    val hole = sheetCutout
+                    if (hasActiveWindowBlur && hole != null && hole.width > 0f && hole.height > 0f) {
+                        val cutoutPath = Path().apply {
+                            addRoundRect(
+                                RoundRect(
+                                    rect = hole,
+                                    cornerRadius = CornerRadius(sheetCornerPx, sheetCornerPx),
+                                ),
+                            )
+                        }
+                        clipPath(cutoutPath, clipOp = ClipOp.Difference) {
+                            drawRect(Color.Black.copy(alpha = scrimAlpha))
+                        }
+                    } else {
+                        drawRect(Color.Black.copy(alpha = scrimAlpha))
+                    }
                 }
             }
             .clickable(
@@ -608,7 +638,6 @@ fun CronosBottomSheetSurface(
                 .widthIn(max = maxSheetWidth)
                 .fillMaxWidth()
                 .heightIn(max = maxSheetHeight)
-                .onSizeChanged { sheetHeightPx = it.height.toFloat() }
                 .then(
                     if (useSemBlur) {
                         Modifier.offset { IntOffset(0, (dragPx + semEntrance.value).roundToInt()) }
@@ -618,17 +647,21 @@ fun CronosBottomSheetSurface(
                             .graphicsLayer { translationY = dragPx }
                     },
                 )
+                .onGloballyPositioned { coords ->
+                    sheetHeightPx = coords.size.height.toFloat()
+                    val pos = coords.positionInRoot() - scrimOrigin
+                    sheetCutout = Rect(
+                        left = pos.x,
+                        top = pos.y,
+                        right = pos.x + coords.size.width.toFloat(),
+                        bottom = pos.y + coords.size.height.toFloat(),
+                    )
+                }
                 .nestedScroll(nestedScrollConnection)
                 .draggable(
                     state = dragState,
                     orientation = Orientation.Vertical,
                     onDragStopped = { velocity -> settleDrag(velocity) },
-                )
-                .then(surfaceMod)
-                .clickable(
-                    interactionSource = sheetInteraction,
-                    indication = null,
-                    onClick = {},
                 )
                 .animateContentSize(
                     animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
@@ -646,6 +679,12 @@ fun CronosBottomSheetSurface(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(surfaceMod)
+                        .clickable(
+                            interactionSource = sheetInteraction,
+                            indication = null,
+                            onClick = {},
+                        )
                         .padding(entry.paddingState.value),
                 ) {
                     Box(
