@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.util.hasArchiveSignature
+import com.cronosmanager.app.ui.viewer.ViewerTypes
+import com.cronosmanager.app.ui.viewer.MediaKinds
+import com.cronosmanager.app.docs.DocKind
+import com.cronosmanager.app.docs.DocFormats
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Description
@@ -330,7 +336,7 @@ private val KNOWN_BINARY_EXTENSIONS = setOf(
     "bz2", "zst", "pkg", "dmg", "iso", "img", "bin", "exe", "dll", "so", "o", "a", "dex",
     "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "ico", "mp4", "mkv", "avi",
     "mov", "webm", "3gp", "mp3", "m4a", "flac", "ogg", "wav", "aac", "opus", "pdf",
-    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "ttf", "otf", "woff", "woff2", "db", "sqlite",
+    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "fodt", "rtf", "epub", "svgz", "ttf", "otf", "ttc", "woff", "woff2", "db", "sqlite",
 )
 
 private fun isTextEditable(name: String): Boolean {
@@ -420,6 +426,7 @@ private data class FilesChipSpec(
     val selected: Boolean,
     val icon: ImageVector,
     val accent: Color = CronosCyan,
+    val onLongClick: (() -> Unit)? = null,
     val onClick: () -> Unit,
 )
 
@@ -1691,9 +1698,10 @@ fun FileManagerScreen(
         }
     }
 
-    val isSystemRootPath = activePane.category == null && activeMount == null &&
+    val activeBookmarkPath = if (activePane.category == null) bookmarks.firstOrNull { it.path == activePane.path }?.path else null
+    val isSystemRootPath = activeBookmarkPath == null && activePane.category == null && activeMount == null &&
         !SafStorage.isSaf(activePane.path) && !insideRoot(activePane.path)
-    val internalSelected = activePane.category == null && activeMount == null &&
+    val internalSelected = activeBookmarkPath == null && activePane.category == null && activeMount == null &&
         !SafStorage.isSaf(activePane.path) && insideRoot(activePane.path)
     val showRootChip = accessStatus.rootActive || accessStatus.shizukuPermission
     val unifiedLocationChips = buildList {
@@ -1726,7 +1734,7 @@ fun FileManagerScreen(
             )
         }
         removableVolumes.forEach { vol ->
-            val volSelected = activePane.category == null && activeMount == null &&
+            val volSelected = activeBookmarkPath == null && activePane.category == null && activeMount == null &&
                 !SafStorage.isSaf(activePane.path) &&
                 (activePane.path == vol.path || activePane.path.startsWith("${vol.path}/"))
             add(
@@ -1742,12 +1750,55 @@ fun FileManagerScreen(
             add(
                 FilesChipSpec(
                     text = mountLabels[uri] ?: "Storage",
-                    selected = activeMount == uri,
+                    selected = activeBookmarkPath == null && activeMount == uri,
                     icon = Icons.Rounded.FolderOpen,
                     accent = CronosCyan,
                 ) { openMount(uri) },
             )
         }
+        bookmarks.forEach { bm ->
+            val bmSelected = activeBookmarkPath == bm.path
+            add(
+                FilesChipSpec(
+                    text = bm.label,
+                    selected = bmSelected,
+                    icon = Icons.Rounded.Bookmark,
+                    accent = Warning,
+                    onLongClick = {
+                        BookmarkStore.remove(context, bm.path)
+                        bookmarks = BookmarkStore.list(context)
+                        message = "Removed bookmark: ${bm.label}"
+                    },
+                ) {
+                    if (bm.isSaf) {
+                        val targetPane = currentActivePane()
+                        targetPane.history.clear()
+                        targetPane.category = null
+                        targetPane.path = bm.path
+                    } else if (bm.isDirectory) {
+                        jumpToPath(bm.path)
+                    } else {
+                        val parent = File(bm.path).parent
+                        if (!parent.isNullOrBlank()) jumpToPath(parent)
+                    }
+                },
+            )
+        }
+    }
+
+    val isCurrentBookmarked = activePane.category == null && bookmarks.any { it.path == activePane.path }
+    val toggleCurrentBookmark: () -> Unit = {
+        val added = BookmarkStore.toggle(
+            context,
+            BookmarkEntry(
+                path = activePane.path,
+                label = pathTitle(context, activePane.path),
+                isSaf = SafStorage.isSaf(activePane.path),
+                isDirectory = true,
+            ),
+        )
+        bookmarks = BookmarkStore.list(context)
+        message = if (added) "Pinned bookmark: ${pathTitle(context, activePane.path)}" else "Removed bookmark."
     }
 
     val upA = if (paneA.category == null) upTargetOf(paneA) else null
@@ -1767,8 +1818,18 @@ fun FileManagerScreen(
             title = activePane.category?.label ?: "Files",
             itemCount = if (granted) activeData.entries.size else null,
             split = split,
+            selecting = sel.selecting,
             searchOpen = searchOpen,
             compact = isWideLayout,
+            onToggleSelect = {
+                if (sel.selecting) {
+                    sel.selecting = false
+                    sel.selected.clear()
+                    sel.sourcePaneIndex = null
+                } else {
+                    sel.selecting = true
+                }
+            },
             onToggleSearch = {
                 if (searchOpen) {
                     query = ""
@@ -1793,6 +1854,9 @@ fun FileManagerScreen(
                         canGoUp = upTarget != null,
                         onUp = { up(activePane) },
                         onNavigate = { target -> navigate(activePane, target) },
+                        showBookmark = activePane.category == null,
+                        bookmarked = isCurrentBookmarked,
+                        onToggleBookmark = toggleCurrentBookmark,
                     )
                 }
             } else {
@@ -1821,6 +1885,9 @@ fun FileManagerScreen(
                                 canGoUp = upTarget != null,
                                 onUp = { up(activePane) },
                                 onNavigate = { target -> navigate(activePane, target) },
+                                showBookmark = activePane.category == null,
+                                bookmarked = isCurrentBookmarked,
+                                onToggleBookmark = toggleCurrentBookmark,
                             )
                         }
                     }
@@ -1853,6 +1920,9 @@ fun FileManagerScreen(
                         canGoUp = upTarget != null,
                         onUp = { up(activePane) },
                         onNavigate = { target -> navigate(activePane, target) },
+                        showBookmark = activePane.category == null,
+                        bookmarked = isCurrentBookmarked,
+                        onToggleBookmark = toggleCurrentBookmark,
                     )
                     Spacer(Modifier.height(6.dp))
                 }
@@ -2449,40 +2519,81 @@ fun FileManagerScreen(
                 action(target.path)
             }
         }
+        val ext = target.name.substringAfterLast('.', "").lowercase()
+        val isLocal = !SafStorage.isSaf(target.path) && !needsPrivilegedStage(target.path)
+        val detectedArchive by produceState(initialValue = isArchive(target.name), target.path) {
+            value = when {
+                isArchive(target.name) -> true
+                !isLocal -> false
+                else -> withContext(Dispatchers.IO) { hasArchiveSignature(File(target.path)) }
+            }
+        }
+        val detectedText by produceState(initialValue = isTextEditable(target.name), target.path) {
+            value = when {
+                isTextEditable(target.name) -> true
+                isKnownBinary(target.name) -> false
+                !isLocal -> true
+                else -> withContext(Dispatchers.IO) { sniffFileIsText(File(target.path)) }
+            }
+        }
+        val docKind = remember(target.name) { DocFormats.kindOf(target.name, null) }
+        val isPdf = ext == "pdf"
+        val isSvg = ext == "svg" || ext == "svgz"
+        val isFont = ext in setOf("ttf", "otf", "ttc", "woff", "woff2")
+        val isImg = ViewerTypes.isImage(target.name)
+        val isMedia = MediaKinds.isMedia(target.name)
+        val isOfficeDoc = docKind != null && docKind != DocKind.PDF && docKind != DocKind.TEXT && docKind != DocKind.LEGACY_OFFICE
+
         CronosBottomSheet(onDismissRequest = { openAsItem = null }, glow = CronosCyan) {
             Text("Open as…", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
             Text(target.name, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(10.dp))
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                ActionSheetRow(Icons.Rounded.Edit, "Text / Config editor", CronosCyan) {
-                    openAsItem = null
-                    editingTextItem = target
+                if (isPdf) {
+                    ActionSheetRow(Icons.Rounded.PictureAsPdf, "PDF reader", CronosCyan) {
+                        openStagedOrDirect { p -> FileOpener.openAsPdf(context, p).onFailure { message = it.message } }
+                    }
                 }
-                ActionSheetRow(Icons.Rounded.DataObject, "Hex editor (raw bytes)", CronosCyan) {
+                if (isOfficeDoc) {
+                    ActionSheetRow(Icons.Rounded.Description, "Document viewer (${docKind?.label ?: "Document"})", CronosCyan) {
+                        openStagedOrDirect { p -> FileOpener.openAsDocument(context, p).onFailure { message = it.message } }
+                    }
+                }
+                if (isImg) {
+                    ActionSheetRow(Icons.Rounded.Photo, "Image viewer", CronosCyan) {
+                        openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_IMAGE).onFailure { message = it.message } }
+                    }
+                }
+                if (isSvg) {
+                    ActionSheetRow(Icons.Rounded.Code, "SVG vector viewer", CronosCyan) {
+                        openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_SVG).onFailure { message = it.message } }
+                    }
+                }
+                if (isMedia) {
+                    ActionSheetRow(Icons.Rounded.Movie, "Video / Audio player", CronosCyan) {
+                        openStagedOrDirect { p -> FileOpener.openAsMedia(context, p).onFailure { message = it.message } }
+                    }
+                }
+                if (isFont) {
+                    ActionSheetRow(Icons.Rounded.FontDownload, "Font preview", CronosCyan) {
+                        openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_FONT).onFailure { message = it.message } }
+                    }
+                }
+                if (detectedArchive) {
+                    ActionSheetRow(Icons.Rounded.Archive, "Archive viewer", CronosBlue) {
+                        openAsItem = null
+                        handleOpenArchive(target)
+                    }
+                }
+                if (detectedText || ext == "svg" || ext == "rtf") {
+                    ActionSheetRow(Icons.Rounded.Edit, "Text / Config editor", CronosCyan) {
+                        openAsItem = null
+                        editingTextItem = target
+                    }
+                }
+                ActionSheetRow(Icons.Rounded.DataObject, "Hex editor (raw bytes)", CronosBlue) {
                     openAsItem = null
                     hexEditItem = target
-                }
-                ActionSheetRow(Icons.Rounded.Archive, "Archive viewer", CronosBlue) {
-                    openAsItem = null
-                    handleOpenArchive(target)
-                }
-                ActionSheetRow(Icons.Rounded.Description, "Document viewer (Office / EPUB / Markdown)", CronosBlue) {
-                    openStagedOrDirect { p -> FileOpener.openAsDocument(context, p).onFailure { message = it.message } }
-                }
-                ActionSheetRow(Icons.Rounded.PictureAsPdf, "PDF reader", CronosCyan) {
-                    openStagedOrDirect { p -> FileOpener.openAsPdf(context, p).onFailure { message = it.message } }
-                }
-                ActionSheetRow(Icons.Rounded.Photo, "Image viewer", CronosCyan) {
-                    openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_IMAGE).onFailure { message = it.message } }
-                }
-                ActionSheetRow(Icons.Rounded.Code, "SVG vector viewer", CronosBlue) {
-                    openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_SVG).onFailure { message = it.message } }
-                }
-                ActionSheetRow(Icons.Rounded.Movie, "Video / Audio player", CronosCyan) {
-                    openStagedOrDirect { p -> FileOpener.openAsMedia(context, p).onFailure { message = it.message } }
-                }
-                ActionSheetRow(Icons.Rounded.FontDownload, "Font preview", CronosBlue) {
-                    openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_FONT).onFailure { message = it.message } }
                 }
                 ActionSheetRow(Icons.Rounded.OpenInNew, "Other app", TextSecondary) {
                     openStagedOrDirect { p -> FileOpener.openExternal(context, p).onFailure { message = it.message ?: "No app available." } }
@@ -2550,29 +2661,13 @@ fun FileManagerScreen(
     }
 
     if (showBrowserMenu) {
-        val currentBookmarked = BookmarkStore.isBookmarked(context, activePane.path)
         BrowserActionsDialog(
             showHidden = showHiddenGlobal,
             onToggleHidden = { AppPrefs.setShowHidden(context, it) },
             viewMode = AppPrefs.fileViewMode,
             onViewMode = { AppPrefs.setFileViewMode(context, it) },
             hasMount = activeMount != null,
-            currentBookmarked = currentBookmarked,
             bookmarkCount = bookmarks.size,
-            onToggleBookmarkCurrent = {
-                showBrowserMenu = false
-                val added = BookmarkStore.toggle(
-                    context,
-                    BookmarkEntry(
-                        path = activePane.path,
-                        label = pathTitle(context, activePane.path),
-                        isSaf = SafStorage.isSaf(activePane.path),
-                        isDirectory = true,
-                    ),
-                )
-                bookmarks = BookmarkStore.list(context)
-                message = if (added) "Bookmarked current folder." else "Removed bookmark."
-            },
             onOpenBookmarks = {
                 showBrowserMenu = false
                 bookmarks = BookmarkStore.list(context)
@@ -2581,10 +2676,6 @@ fun FileManagerScreen(
             onDiscoverAppStorage = {
                 showBrowserMenu = false
                 showAppStorageSheet = true
-            },
-            onSelectMode = {
-                showBrowserMenu = false
-                sel.selecting = true
             },
             onAddStorage = {
                 showBrowserMenu = false
@@ -2607,7 +2698,7 @@ fun FileManagerScreen(
             Spacer(Modifier.height(10.dp))
             if (bookmarks.isEmpty()) {
                 Text(
-                    text = "No bookmarks yet. Bookmark the current folder from Browser actions.",
+                    text = "No bookmarks yet. Tap the bookmark icon on the path bar to pin any folder for 1-tap access.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     modifier = Modifier.padding(vertical = 12.dp),
@@ -3367,15 +3458,33 @@ private fun PaneView(
                                     for (item in row) {
                                         val isChecked = item.path in selectedSet
                                         val isVideo = category == Category.Movies
+                                        val visualPreview = hasVisualThumbPreview(item)
+                                        val iconPreview = hasIconThumbPreview(item)
+                                        val extLabel = remember(item.name, item.directory) {
+                                            if (item.directory) "" else item.name.substringAfterLast('.', "").uppercase().take(4)
+                                        }
+                                        val subCaption = remember(item.size, item.directory) {
+                                            when {
+                                                item.directory && item.size > 0L -> formatBytes(item.size)
+                                                item.directory -> "Folder"
+                                                else -> formatBytes(item.size)
+                                            }
+                                        }
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(if (isChecked) CronosCyan.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f))
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(
+                                                    when {
+                                                        isChecked -> CronosCyan.copy(alpha = 0.18f)
+                                                        IsLightTheme -> Color.White.copy(alpha = 0.72f)
+                                                        else -> GlassWhite.copy(alpha = 0.045f)
+                                                    },
+                                                )
                                                 .border(
                                                     width = if (isChecked) 1.5.dp else 0.7.dp,
-                                                    color = if (isChecked) CronosCyan else GlassWhite.copy(alpha = 0.10f),
-                                                    shape = RoundedCornerShape(14.dp),
+                                                    color = if (isChecked) CronosCyan else if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.08f) else GlassWhite.copy(alpha = 0.09f),
+                                                    shape = RoundedCornerShape(18.dp),
                                                 )
                                                 .combinedClickable(
                                                     onClick = {
@@ -3397,41 +3506,79 @@ private fun PaneView(
                                                         actionItem = item
                                                     },
                                                 )
-                                                .padding(6.dp),
+                                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(if (compact) 84.dp else 102.dp)
-                                                    .clip(RoundedCornerShape(10.dp)),
+                                                    .height(if (compact) 74.dp else 86.dp),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                FileThumb(
-                                                    item = item,
-                                                    size = if (compact) 84.dp else 102.dp,
-                                                )
-                                                if (isVideo) {
+                                                if (visualPreview) {
+                                                    FileThumb(
+                                                        item = item,
+                                                        size = if (compact) 74.dp else 86.dp,
+                                                        fillContainer = true,
+                                                    )
+                                                } else {
+                                                    FileThumb(
+                                                        item = item,
+                                                        size = when {
+                                                            iconPreview -> if (compact) 48.dp else 54.dp
+                                                            item.directory -> if (compact) 46.dp else 52.dp
+                                                            else -> if (compact) 44.dp else 48.dp
+                                                        },
+                                                    )
+                                                }
+                                                if (extLabel.isNotEmpty() && (visualPreview || isVideo)) {
                                                     Box(
                                                         modifier = Modifier
                                                             .align(Alignment.BottomEnd)
                                                             .padding(4.dp)
                                                             .clip(RoundedCornerShape(6.dp))
-                                                            .background(Color.Black.copy(alpha = 0.65f))
-                                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                                            .background(Color.Black.copy(alpha = 0.72f))
+                                                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
                                                     ) {
                                                         Text(
-                                                            text = formatBytes(item.size),
+                                                            text = extLabel,
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = Color.White,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
                                                         )
                                                     }
                                                 }
+                                                if (sel.selecting) {
+                                                    Icon(
+                                                        imageVector = if (isChecked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                                        contentDescription = null,
+                                                        tint = if (isChecked) CronosCyan else TextSecondary,
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(2.dp)
+                                                            .size(18.dp),
+                                                    )
+                                                }
                                             }
-                                            Spacer(Modifier.height(5.dp))
+                                            Spacer(Modifier.height(7.dp))
                                             Text(
                                                 text = item.name,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelMedium,
                                                 color = TextPrimary,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 2,
+                                                minLines = 1,
+                                                textAlign = TextAlign.Center,
+                                                overflow = TextOverflow.Ellipsis,
+                                                lineHeight = 15.sp,
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = subCaption,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary.copy(alpha = 0.78f),
+                                                fontSize = 10.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -3554,7 +3701,7 @@ private fun PaneView(
                         }
                     }
                     if (!item.directory) {
-                        ActionSheetRow(Icons.Rounded.OpenInNew, "Open as… (Text, Hex, Doc, PDF…)", CronosCyan) {
+                        ActionSheetRow(Icons.Rounded.OpenInNew, "Open as…", CronosCyan) {
                             actionItem = null
                             onOpenAs(item)
                         }
@@ -3866,6 +4013,7 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StorageSwitcherSegment(
     chip: FilesChipSpec,
@@ -3873,6 +4021,7 @@ private fun StorageSwitcherSegment(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val segHaptics = LocalHapticFeedback.current
     val bg by animateColorAsState(
         targetValue = if (showOwnPill && chip.selected) chip.accent.copy(alpha = 0.18f) else Color.Transparent,
         animationSpec = tween(170),
@@ -3903,7 +4052,19 @@ private fun StorageSwitcherSegment(
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(0.9.dp, borderColor, RoundedCornerShape(12.dp))
-            .bounceClick(pressedScale = 0.93f, onClick = onClick)
+            .then(
+                if (chip.onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = {
+                            segHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            chip.onLongClick.invoke()
+                        },
+                    )
+                } else {
+                    Modifier.bounceClick(pressedScale = 0.93f, onClick = onClick)
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -4017,6 +4178,9 @@ private fun BreadcrumbBar(
     canGoUp: Boolean,
     onUp: () -> Unit,
     onNavigate: (String) -> Unit,
+    showBookmark: Boolean = false,
+    bookmarked: Boolean = false,
+    onToggleBookmark: (() -> Unit)? = null,
 ) {
     val crumbs = remember(path, root, categoryLabel) {
         if (categoryLabel != null) emptyList() else buildBreadcrumbs(path, root)
@@ -4099,6 +4263,28 @@ private fun BreadcrumbBar(
                 }
             }
         }
+        if (showBookmark && onToggleBookmark != null) {
+            val bcHaptics = LocalHapticFeedback.current
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (bookmarked) Warning.copy(alpha = 0.18f) else Color.Transparent)
+                    .bounceClick(pressedScale = 0.86f) {
+                        bcHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleBookmark()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                    contentDescription = if (bookmarked) "Remove bookmark" else "Bookmark folder",
+                    tint = if (bookmarked) Warning else TextSecondary.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
     }
 }
 
@@ -4124,8 +4310,10 @@ private fun TopBar(
     title: String,
     itemCount: Int?,
     split: Boolean,
+    selecting: Boolean,
     searchOpen: Boolean,
     compact: Boolean = false,
+    onToggleSelect: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleSplit: () -> Unit,
     onSort: () -> Unit,
@@ -4206,6 +4394,12 @@ private fun TopBar(
             }
         }
         TopBarIconAction(
+            icon = Icons.Rounded.Checklist,
+            description = if (selecting) "Exit selection" else "Select items",
+            active = selecting,
+            onClick = onToggleSelect,
+        )
+        TopBarIconAction(
             icon = Icons.Rounded.Search,
             description = "Search",
             active = searchOpen,
@@ -4241,7 +4435,7 @@ private fun TopBarIconAction(
 ) {
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(36.dp)
             .clip(CircleShape)
             .background(if (active) CronosCyan.copy(alpha = 0.16f) else Color.Transparent)
             .bounceClick(pressedScale = 0.88f, onClick = onClick),
@@ -4753,19 +4947,16 @@ private fun BrowserActionsDialog(
     viewMode: FileViewMode,
     onViewMode: (FileViewMode) -> Unit,
     hasMount: Boolean,
-    currentBookmarked: Boolean,
     bookmarkCount: Int,
-    onToggleBookmarkCurrent: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onDiscoverAppStorage: () -> Unit,
-    onSelectMode: () -> Unit,
     onAddStorage: () -> Unit,
     onRemoveStorage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
             Text("Browser actions", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-            Text("Display, selection & external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text("Layout, visibility & external drives", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             Spacer(Modifier.height(10.dp))
 
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
@@ -4828,20 +5019,15 @@ private fun BrowserActionsDialog(
                     Switch(checked = showHidden, onCheckedChange = onToggleHidden)
                 }
 
-                BrowserActionRow(
-                    if (currentBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    if (currentBookmarked) "Remove folder bookmark" else "Bookmark this folder",
-                    "Pin the open folder for instant 1-tap access",
-                    onToggleBookmarkCurrent,
-                )
-                BrowserActionRow(
-                    Icons.Rounded.Bookmark,
-                    if (bookmarkCount > 0) "Bookmarks ($bookmarkCount)" else "Bookmarks",
-                    "Jump straight to saved local or SAF folders",
-                    onOpenBookmarks,
-                )
+                if (bookmarkCount > 0) {
+                    BrowserActionRow(
+                        Icons.Rounded.Bookmark,
+                        "Manage bookmarks ($bookmarkCount)",
+                        "View full paths or unpin saved folders",
+                        onOpenBookmarks,
+                    )
+                }
                 BrowserActionRow(Icons.Rounded.Apps, "App folders", "Connect folders shared by emulators & other apps", onDiscoverAppStorage)
-                BrowserActionRow(Icons.Rounded.SelectAll, "Select items", "Batch copy, move, rename, pack, extract or delete", onSelectMode)
                 BrowserActionRow(Icons.Rounded.Storage, "Add external storage", "Mount an SD card, USB drive or app storage folder", onAddStorage)
                 if (hasMount) BrowserActionRow(Icons.Rounded.Close, "Remove current storage", "Unmount this external drive from Files", onRemoveStorage)
             }
@@ -5367,7 +5553,7 @@ private fun InfoDialog(
                         activeColor = Success,
                         modifier = Modifier.weight(1f),
                     )
-                    val writableNow = attrSnap?.takeIf { it.supportsChmod }?.let { !it.readOnly } ?: d.writable
+                    val writableNow = attrSnap?.takeIf { it.canLockReadOnly }?.let { !it.readOnly } ?: d.writable
                     PropAttrPill(
                         label = if (writableNow) "Writable" else "Read-Only",
                         active = writableNow,
@@ -5383,9 +5569,11 @@ private fun InfoDialog(
                 )
             }
 
-            // Verified Read-Only Protection & 1-Tap Config Backup (adapted cleanly from BFE + FUSE verification)
+            // Root-only Read-Only Lock + Standalone Config Backup (zero dead switches on unrooted/SAF devices)
             val snap = attrSnap
-            if (snap != null && snap.supportsChmod) {
+            val showConfigBackup = snap != null && !item.directory && FileAttributes.isLikelyConfig(item.name, d?.size ?: item.size)
+            val showReadOnlyLock = snap != null && snap.canLockReadOnly
+            if (snap != null && (showReadOnlyLock || showConfigBackup)) {
                 Spacer(Modifier.height(10.dp))
                 Column(
                     modifier = Modifier
@@ -5395,60 +5583,62 @@ private fun InfoDialog(
                         .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = if (snap.readOnly) Warning else CronosCyan,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Read-only lock", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                    if (showReadOnlyLock) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = if (snap.readOnly) Warning else CronosCyan,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Read-only lock (Root)", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (snap.readOnly) "Locked immutable — apps and games can't overwrite it."
+                                    else "Locks file via root chmod + chattr +i.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            Switch(
+                                checked = snap.readOnly,
+                                enabled = !attrBusy,
+                                onCheckedChange = { want ->
+                                    attrBusy = true
+                                    attrNote = null
+                                    attrScope.launch {
+                                        val result = withContext(Dispatchers.IO) { FileAttributes.setReadOnly(item.path, want) }
+                                        val refreshed = withContext(Dispatchers.IO) { FileAttributes.inspect(context, item.path, item.directory) }
+                                        attrSnap = refreshed
+                                        attrBusy = false
+                                        when (result) {
+                                            is ReadOnlyResult.Applied -> {
+                                                onChanged()
+                                                attrNote = when {
+                                                    result.readOnly && result.viaImmutable -> "Locked read-only + immutable (root)."
+                                                    result.readOnly -> "Verified read-only ON."
+                                                    else -> "Writable restored."
+                                                }
+                                            }
+                                            is ReadOnlyResult.Failed -> attrNote = result.message
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    if (showConfigBackup) {
+                        if (showReadOnlyLock) Spacer(Modifier.height(8.dp))
+                        if (!showReadOnlyLock) {
+                            Text("Config snapshot", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = if (snap.readOnly) "Write-protected against apps overwriting it."
-                                else "Stops apps or games from overwriting this file.",
+                                text = "Save a clean copy of this config so you can restore it in 1 tap if a game resets it.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextSecondary,
                             )
+                            Spacer(Modifier.height(8.dp))
                         }
-                        Switch(
-                            checked = snap.readOnly,
-                            enabled = !attrBusy,
-                            onCheckedChange = { want ->
-                                attrBusy = true
-                                attrNote = null
-                                attrScope.launch {
-                                    val result = withContext(Dispatchers.IO) { FileAttributes.setReadOnly(item.path, want) }
-                                    val refreshed = withContext(Dispatchers.IO) { FileAttributes.inspect(context, item.path, item.directory) }
-                                    attrSnap = refreshed
-                                    attrBusy = false
-                                    when (result) {
-                                        is ReadOnlyResult.Applied -> {
-                                            onChanged()
-                                            attrNote = when {
-                                                result.readOnly && result.viaImmutable -> "Locked read-only + immutable (root)."
-                                                result.readOnly -> "Verified read-only ON."
-                                                else -> "Writable restored."
-                                            }
-                                        }
-                                        is ReadOnlyResult.FuseBlocked -> attrNote = result.message
-                                        is ReadOnlyResult.Failed -> attrNote = result.message
-                                    }
-                                }
-                            },
-                        )
-                    }
-                    attrNote?.let { note ->
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = note,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (note.startsWith("Verified") || note.startsWith("Locked") || note.startsWith("Writable")) Success else Warning,
-                        )
-                    }
-                    if (!item.directory && FileAttributes.isLikelyConfig(item.name, d?.size ?: item.size)) {
-                        Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SecondaryButton(
                                 text = if (snap.hasConfigBackup) "Update backup" else "Save backup",
@@ -5490,6 +5680,14 @@ private fun InfoDialog(
                                 )
                             }
                         }
+                    }
+                    attrNote?.let { note ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (note.startsWith("Verified") || note.startsWith("Locked") || note.startsWith("Writable") || note.startsWith("Clean") || note.startsWith("Restored")) Success else Warning,
+                        )
                     }
                 }
             }
@@ -5653,7 +5851,9 @@ private fun HashRow(label: String, digest: String, onCopy: () -> Unit) {
             style = MaterialTheme.typography.labelSmall,
             color = CronosCyan,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.width(56.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(64.dp),
         )
         Text(
             text = digest,

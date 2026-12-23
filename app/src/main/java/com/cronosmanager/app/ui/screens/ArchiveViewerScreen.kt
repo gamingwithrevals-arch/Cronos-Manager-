@@ -169,6 +169,14 @@ fun ArchiveViewerScreen(
         }
     }
 
+    LaunchedEffect(viewModel.lastCheckFailure, path) {
+        val failed = viewModel.lastCheckFailure ?: return@LaunchedEffect
+        if (failed.first == path) {
+            viewModel.clearCheckFailure()
+            onBack()
+        }
+    }
+
     LaunchedEffect(activeCheck?.archive, activeCheck?.encrypted) {
         if (activeCheck != null && listing == null && !detailsState.loading) {
             viewModel.openDetails()
