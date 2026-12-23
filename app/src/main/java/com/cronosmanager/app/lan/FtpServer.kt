@@ -1,5 +1,6 @@
 package com.cronosmanager.app.lan
 
+import java.time.ZoneOffset
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.Closeable
@@ -27,6 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger
 const val TRANSFER_BUFFER = 1024 * 1024
 const val SOCKET_BUFFER = 4 * 1024 * 1024
 const val DEFAULT_MAX_FTP_CONNECTIONS = 8
+
+private val MLS_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.US).withZone(ZoneOffset.UTC)
 
 class FtpServer(
     private val root: File,
@@ -171,7 +174,7 @@ private class FtpSession(
                 return false
             }
             "SYST" -> reply(215, "UNIX Type: L8")
-            "FEAT" -> send("211-Features\r\n UTF8\r\n SIZE\r\n REST STREAM\r\n211 End\r\n")
+            "FEAT" -> send("211-Features\r\n UTF8\r\n SIZE\r\n REST STREAM\r\n MLST type*;size*;modify*;perm*;\r\n211 End\r\n")
             "NOOP", "TYPE", "OPTS" -> reply(200, "OK")
             else -> if (!loggedIn) reply(530, "Please log in first") else authorised(command, argument)
         }
@@ -202,6 +205,8 @@ private class FtpSession(
                 }
             }
             "LIST", "NLST" -> listFolder(namesOnly = command == "NLST", argument = argument)
+            "MLSD" -> listMlsd(argument)
+            "MLST" -> replyMlst(argument)
             "RETR" -> retrieve(argument)
             "STOR" -> {
                 if (readOnly) {
