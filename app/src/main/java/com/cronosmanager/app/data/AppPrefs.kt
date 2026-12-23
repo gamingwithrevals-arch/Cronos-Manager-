@@ -13,6 +13,13 @@ enum class ThemeMode(val label: String, val description: String) {
     Custom("Custom color", "Pick any accent color with the color wheel across the app."),
 }
 
+/** Directory display layout in Files. */
+enum class FileViewMode(val label: String) {
+    List("List"),
+    Compact("Compact"),
+    Grid("Grid"),
+}
+
 /** App-wide display and browsing preferences, persisted immediately and restored on launch. */
 object AppPrefs {
     private const val PREFS = "cronoszip.prefs"
@@ -23,6 +30,7 @@ object AppPrefs {
     private const val KEY_SHOW_HIDDEN = "show_hidden"
     private const val KEY_ROOT_ACCESS_ENABLED = "root_access_enabled"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+    private const val KEY_FILE_VIEW_MODE = "file_view_mode"
     private var loaded = false
 
     var amoled by mutableStateOf(false)
@@ -46,6 +54,9 @@ object AppPrefs {
     var onboardingCompleted by mutableStateOf(false)
         private set
 
+    var fileViewMode by mutableStateOf(FileViewMode.List)
+        private set
+
 
     fun load(context: Context) {
         if (loaded) return
@@ -60,6 +71,9 @@ object AppPrefs {
         showHidden = prefs.getBoolean(KEY_SHOW_HIDDEN, false)
         rootAccessEnabled = prefs.getBoolean(KEY_ROOT_ACCESS_ENABLED, false)
         onboardingCompleted = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        fileViewMode = prefs.getString(KEY_FILE_VIEW_MODE, null)
+            ?.let { saved -> FileViewMode.entries.firstOrNull { it.name == saved } }
+            ?: FileViewMode.List
     }
 
     fun setAmoled(context: Context, value: Boolean) {
@@ -94,6 +108,12 @@ object AppPrefs {
         load(context)
         rootAccessEnabled = value
         preferences(context).edit().putBoolean(KEY_ROOT_ACCESS_ENABLED, value).apply()
+    }
+
+    fun setFileViewMode(context: Context, mode: FileViewMode) {
+        load(context)
+        fileViewMode = mode
+        preferences(context).edit().putString(KEY_FILE_VIEW_MODE, mode.name).apply()
     }
 
     fun setOnboardingCompleted(context: Context, value: Boolean) {
