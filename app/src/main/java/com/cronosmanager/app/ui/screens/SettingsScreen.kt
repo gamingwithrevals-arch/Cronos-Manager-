@@ -1,5 +1,16 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.cronosmanager.app.util.CrashLog
+import com.cronosmanager.app.ui.components.CronosBottomSheet
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.Manifest
 import android.app.AppOpsManager
 import android.content.Context
@@ -120,6 +131,10 @@ fun SettingsScreen(
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf(false) }
     var foundUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showCrashLogSheet by remember { mutableStateOf(false) }
+    var crashLogText by remember { mutableStateOf("") }
+    var crashLogCopied by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     val accConnected by CacheCleanerAccessibilityService.connected.collectAsState()
     var accInSettings by remember { mutableStateOf(CacheCleanerAccessibilityService.isEnabledInSettings(context)) }
     val scope = rememberCoroutineScope()
@@ -469,6 +484,19 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
+                SecondaryButton(
+                    text = "Diagnostics & crash log",
+                    icon = Icons.Rounded.BugReport,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        crashLogCopied = false
+                        showCrashLogSheet = true
+                        scope.launch {
+                            crashLogText = withContext(Dispatchers.IO) { CrashLog.read(context) }
+                        }
+                    },
+                )
+                Spacer(Modifier.height(10.dp))
                 PrimaryButton(
                     text = "Support on YouTube",
                     icon = Icons.Rounded.PlayArrow,
@@ -485,6 +513,57 @@ fun SettingsScreen(
             info = info,
             onDismiss = { foundUpdate = null },
         )
+    }
+
+    if (showCrashLogSheet) {
+        CronosBottomSheet(onDismissRequest = { showCrashLogSheet = false }, glow = CronosCyan) {
+            Text("Diagnostics & crash log", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text(
+                text = if (crashLogCopied) "Copied privacy-scrubbed log to clipboard." else "Automatic privacy-scrubbed crash & error log.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (crashLogCopied) Success else TextSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassWhite.copy(alpha = 0.05f))
+                    .padding(12.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = crashLogText.ifBlank { "No crashes or errors recorded. Everything is running clean!" },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp),
+                    color = if (crashLogText.isBlank()) TextSecondary else TextPrimary,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(
+                    text = "Clear",
+                    modifier = Modifier.weight(1f),
+                    enabled = crashLogText.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { CrashLog.clear(context) }
+                            crashLogText = ""
+                            crashLogCopied = false
+                        }
+                    },
+                )
+                PrimaryButton(
+                    text = if (crashLogCopied) "Copied" else "Copy log",
+                    modifier = Modifier.weight(1.2f),
+                    enabled = crashLogText.isNotBlank(),
+                    onClick = {
+                        clipboard.setText(AnnotatedString(crashLogText))
+                        crashLogCopied = true
+                    },
+                )
+            }
+        }
     }
 }
 

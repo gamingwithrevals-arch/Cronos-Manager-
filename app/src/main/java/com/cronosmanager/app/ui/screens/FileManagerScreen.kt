@@ -1,5 +1,24 @@
 package com.cronosmanager.app.ui.screens
 
+import dev.chrisbanes.haze.hazeChild
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.HazeStyle
+import com.cronosmanager.app.ui.viewer.ViewerActivity
+import com.cronosmanager.app.data.ReadOnlyResult
+import com.cronosmanager.app.data.FileViewMode
+import com.cronosmanager.app.data.FileAttributes
+import com.cronosmanager.app.data.FileAttrSnapshot
+import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.rounded.ViewList
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.DataObject
+import androidx.compose.material.icons.rounded.Code
 import com.cronosmanager.app.data.ExternalVolumeInfo
 import androidx.compose.runtime.Stable
 import androidx.compose.foundation.combinedClickable
@@ -1019,6 +1038,8 @@ fun FileManagerScreen(
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
+    var hexEditItem by remember { mutableStateOf<FileItem?>(null) }
+    var openAsItem by remember { mutableStateOf<FileItem?>(null) }
     var inspectApkPath by remember { mutableStateOf<String?>(null) }
     var stagedCompareApk by remember { mutableStateOf<String?>(null) }
     var activeApkCompare by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -1916,7 +1937,7 @@ fun FileManagerScreen(
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = ::handleInstallBundle,
-                        onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onEditText = { editingTextItem = it }, onOpenAs = { openAsItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -1927,7 +1948,7 @@ fun FileManagerScreen(
                         onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                         onShare = { sharePaths(listOf(it.path)) },
                         onInstallBundle = ::handleInstallBundle,
-                        onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                        onEditText = { editingTextItem = it }, onOpenAs = { openAsItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                         onClipboard = ::setClipboard, onDelete = ::deletePaths,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
@@ -1960,7 +1981,7 @@ fun FileManagerScreen(
                             onOpenFile = ::handleOpenFile, onExtractArchive = ::handleOpenArchive, onCompress = ::promptCompressSingle,
                             onShare = { sharePaths(listOf(it.path)) },
                             onInstallBundle = ::handleInstallBundle,
-                            onEditText = { editingTextItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
+                            onEditText = { editingTextItem = it }, onOpenAs = { openAsItem = it }, onInspectApk = { item -> inspectApkPath = item.path }, stagedDiffName = stagedDiffItem?.name, onCompareItem = { item -> val base = stagedDiffItem; if (base == null || base.path == item.path) { stagedDiffItem = item; message = "Selected ${item.name} for Diff — tap Compare on a second file." } else { activeDiffPair = base to item; stagedDiffItem = null } }, onMessage = { message = it }, onChanged = { refresh++ },
                             onClipboard = ::setClipboard, onDelete = ::deletePaths,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -2243,6 +2264,7 @@ fun FileManagerScreen(
         activeTransfer == null &&
         !searchOpen &&
         editingTextItem == null &&
+        hexEditItem == null &&
         activeDiffPair == null
     val fabHost = LocalFloatingFabHost.current
     val showFabState = rememberUpdatedState(showFab)
@@ -2253,14 +2275,28 @@ fun FileManagerScreen(
         val fabWide = isWideState.value
         val fabCompact = isCompactState.value
         val fabSize = if (fabWide && fabCompact) 50.dp else 56.dp
-        val fabBgBrush = remember(AppPrefs.themeMode, IsLightTheme, CronosBlue, CronosBlueDeep) {
+        val fabHazeStyle = remember(AppPrefs.themeMode, IsLightTheme, CronosBlue, CronosBlueDeep) {
             when {
-                AppPrefs.themeMode == ThemeMode.PureMaterial -> Brush.verticalGradient(listOf(CronosBlue, CronosBlue))
-                IsLightTheme -> Brush.verticalGradient(
-                    listOf(Color(0xF0FFFFFF), CronosBlue.copy(alpha = 0.26f)),
+                AppPrefs.themeMode == ThemeMode.PureMaterial -> HazeStyle(
+                    backgroundColor = CronosBlue,
+                    tints = listOf(HazeTint(CronosBlue.copy(alpha = 0.86f))),
+                    blurRadius = 20.dp,
                 )
-                else -> Brush.verticalGradient(
-                    listOf(CronosBlue.copy(alpha = 0.72f), CronosBlueDeep.copy(alpha = 0.90f)),
+                IsLightTheme -> HazeStyle(
+                    backgroundColor = Color(0xFFF2F5FA),
+                    tints = listOf(
+                        HazeTint(Color.White.copy(alpha = 0.36f)),
+                        HazeTint(CronosBlue.copy(alpha = 0.30f)),
+                    ),
+                    blurRadius = 20.dp,
+                )
+                else -> HazeStyle(
+                    backgroundColor = CronosBlueDeep,
+                    tints = listOf(
+                        HazeTint(CronosBlue.copy(alpha = 0.42f)),
+                        HazeTint(Color.Black.copy(alpha = 0.22f)),
+                    ),
+                    blurRadius = 20.dp,
                 )
             }
         }
@@ -2273,7 +2309,7 @@ fun FileManagerScreen(
                     listOf(CronosBlue.copy(alpha = 0.52f), CronosBlue.copy(alpha = 0.20f), CronosBlue.copy(alpha = 0.44f)),
                 )
                 else -> Brush.verticalGradient(
-                    listOf(CronosCyan.copy(alpha = 0.65f), CronosBlue.copy(alpha = 0.20f), CronosCyan.copy(alpha = 0.42f)),
+                    listOf(CronosCyan.copy(alpha = 0.62f), CronosBlue.copy(alpha = 0.18f), CronosCyan.copy(alpha = 0.40f)),
                 )
             }
         }
@@ -2282,11 +2318,21 @@ fun FileManagerScreen(
             IsLightTheme -> TextPrimary
             else -> Color.White
         }
-        val surfaceMod = Modifier
-            .size(fabSize)
-            .clip(CircleShape)
-            .background(fabBgBrush)
-            .border(1.dp, fabBorderBrush, CircleShape)
+        val surfaceMod = if (sharedHaze != null && AppPrefs.themeMode != ThemeMode.PureMaterial) {
+            Modifier
+                .size(fabSize)
+                .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .hazeChild(state = sharedHaze, style = fabHazeStyle)
+                .border(1.dp, fabBorderBrush, CircleShape)
+        } else {
+            Modifier
+                .size(fabSize)
+                .shadow(elevation = if (IsLightTheme) 12.dp else 18.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(CronosBlue.copy(alpha = 0.88f))
+                .border(1.dp, fabBorderBrush, CircleShape)
+        }
         AnimatedVisibility(
             visible = fabVisible,
             modifier = Modifier
@@ -2370,6 +2416,80 @@ fun FileManagerScreen(
         )
     }
 
+    hexEditItem?.let { target ->
+        HexEditorScreen(
+            item = target,
+            onSaved = { refresh++ },
+            onMessage = { message = it },
+            onDismiss = { hexEditItem = null },
+        )
+    }
+
+    openAsItem?.let { target ->
+        fun openStagedOrDirect(action: (String) -> Unit) {
+            openAsItem = null
+            if (SafStorage.isSaf(target.path)) {
+                message = "Copy from mounted storage first to use this viewer."
+                return
+            }
+            if (needsPrivilegedStage(target.path)) {
+                message = "Preparing ${target.name}…"
+                scope.launch {
+                    FileOpener.stageForAccess(context, target.path, target.size)
+                        .onSuccess { staged ->
+                            message = null
+                            action(staged.absolutePath)
+                        }
+                        .onFailure { err -> message = err.message ?: "Could not stage file." }
+                }
+            } else {
+                action(target.path)
+            }
+        }
+        CronosBottomSheet(onDismissRequest = { openAsItem = null }, glow = CronosCyan) {
+            Text("Open as…", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text(target.name, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(10.dp))
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                ActionSheetRow(Icons.Rounded.Edit, "Text / Config editor", CronosCyan) {
+                    openAsItem = null
+                    editingTextItem = target
+                }
+                ActionSheetRow(Icons.Rounded.DataObject, "Hex editor (raw bytes)", CronosCyan) {
+                    openAsItem = null
+                    hexEditItem = target
+                }
+                ActionSheetRow(Icons.Rounded.Archive, "Archive viewer", CronosBlue) {
+                    openAsItem = null
+                    handleOpenArchive(target)
+                }
+                ActionSheetRow(Icons.Rounded.Description, "Document viewer (Office / EPUB / Markdown)", CronosBlue) {
+                    openStagedOrDirect { p -> FileOpener.openAsDocument(context, p).onFailure { message = it.message } }
+                }
+                ActionSheetRow(Icons.Rounded.PictureAsPdf, "PDF reader", CronosCyan) {
+                    openStagedOrDirect { p -> FileOpener.openAsPdf(context, p).onFailure { message = it.message } }
+                }
+                ActionSheetRow(Icons.Rounded.Photo, "Image viewer", CronosCyan) {
+                    openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_IMAGE).onFailure { message = it.message } }
+                }
+                ActionSheetRow(Icons.Rounded.Code, "SVG vector viewer", CronosBlue) {
+                    openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_SVG).onFailure { message = it.message } }
+                }
+                ActionSheetRow(Icons.Rounded.Movie, "Video / Audio player", CronosCyan) {
+                    openStagedOrDirect { p -> FileOpener.openAsMedia(context, p).onFailure { message = it.message } }
+                }
+                ActionSheetRow(Icons.Rounded.FontDownload, "Font preview", CronosBlue) {
+                    openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_FONT).onFailure { message = it.message } }
+                }
+                ActionSheetRow(Icons.Rounded.OpenInNew, "Other app", TextSecondary) {
+                    openStagedOrDirect { p -> FileOpener.openExternal(context, p).onFailure { message = it.message ?: "No app available." } }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth()) { openAsItem = null }
+        }
+    }
+
     inspectApkPath?.let { apkPath ->
         ApkInspectorSheet(
             apkPath = apkPath,
@@ -2431,6 +2551,8 @@ fun FileManagerScreen(
         BrowserActionsDialog(
             showHidden = showHiddenGlobal,
             onToggleHidden = { AppPrefs.setShowHidden(context, it) },
+            viewMode = AppPrefs.fileViewMode,
+            onViewMode = { AppPrefs.setFileViewMode(context, it) },
             hasMount = activeMount != null,
             currentBookmarked = currentBookmarked,
             bookmarkCount = bookmarks.size,
@@ -3002,6 +3124,7 @@ fun FileManagerScreen(
         }
     }
 }
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaneView(
     pane: PaneState,
@@ -3024,6 +3147,7 @@ private fun PaneView(
     onShare: (FileItem) -> Unit,
     onInstallBundle: (FileItem) -> Unit,
     onEditText: (FileItem) -> Unit,
+    onOpenAs: (FileItem) -> Unit,
     onInspectApk: (FileItem) -> Unit,
     stagedDiffName: String?,
     onCompareItem: (FileItem) -> Unit,
@@ -3193,7 +3317,9 @@ private fun PaneView(
                     val isNarrowPane = LocalConfiguration.current.screenWidthDp < 600
                     val selectedSet by remember(sel) { derivedStateOf { sel.selected.toHashSet() } }
                     val highlightSet by remember { derivedStateOf { RecentHighlightStore.paths.toHashSet() } }
-                    val isMediaGrid = category == Category.Images || category == Category.Movies
+                    val viewMode = AppPrefs.fileViewMode
+                    val isMediaGrid = category == Category.Images || category == Category.Movies || (!compact && viewMode == FileViewMode.Grid)
+                    val isCompactRow = compact || viewMode == FileViewMode.Compact
                     val gridCols = if (compact) 2 else 3
                     val gridRows = remember(data.entries, isMediaGrid, gridCols) {
                         if (isMediaGrid) data.entries.chunked(gridCols) else emptyList()
@@ -3248,16 +3374,26 @@ private fun PaneView(
                                                     color = if (isChecked) CronosCyan else GlassWhite.copy(alpha = 0.10f),
                                                     shape = RoundedCornerShape(14.dp),
                                                 )
-                                                .bounceClick(pressedScale = 0.96f) {
-                                                    RecentHighlightStore.clear(item.path)
-                                                    if (compact) onActivate()
-                                                    if (sel.selecting) {
-                                                        toggleSelect(sel, item.path)
-                                                        sel.sourcePaneIndex = if (sel.selected.isEmpty()) null else paneIndex
-                                                    } else {
-                                                        onOpenFile(item)
-                                                    }
-                                                }
+                                                .combinedClickable(
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        RecentHighlightStore.clear(item.path)
+                                                        if (compact) onActivate()
+                                                        when {
+                                                            sel.selecting -> {
+                                                                toggleSelect(sel, item.path)
+                                                                sel.sourcePaneIndex = if (sel.selected.isEmpty()) null else paneIndex
+                                                            }
+                                                            item.directory -> onNavigate(item.path)
+                                                            else -> onOpenFile(item)
+                                                        }
+                                                    },
+                                                    onLongClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        if (compact) onActivate()
+                                                        actionItem = item
+                                                    },
+                                                )
                                                 .padding(6.dp),
                                         ) {
                                             Box(
@@ -3323,7 +3459,7 @@ private fun PaneView(
                                 checked = item.path in selectedSet,
                                 isNew = item.path in highlightSet,
                                 returnHighlightSeq = if (item.path == pane.lastExitedPath) pane.lastExitedSeq else 0,
-                                compact = compact,
+                                compact = isCompactRow,
                                 subtitle = rowSubtitle,
                                 divider = index < data.entries.lastIndex,
                                 onTap = {
@@ -3415,6 +3551,10 @@ private fun PaneView(
                         }
                     }
                     if (!item.directory) {
+                        ActionSheetRow(Icons.Rounded.OpenInNew, "Open as… (Text, Hex, Doc, PDF…)", CronosCyan) {
+                            actionItem = null
+                            onOpenAs(item)
+                        }
                         ActionSheetRow(Icons.Rounded.Share, "Share", CronosCyan) {
                             actionItem = null
                             onShare(item)
@@ -3459,7 +3599,7 @@ private fun PaneView(
         }
     }
 
-    infoItem?.let { InfoDialog(item = it, onCopied = { onMessage(it) }, onDismiss = { infoItem = null }) }
+    infoItem?.let { InfoDialog(item = it, onCopied = { onMessage(it) }, onChanged = onChanged, onDismiss = { infoItem = null }) }
 
     if (showNewFile) {
         NewFileDialog(pane.path, { onMessage(it); onChanged() }) { showNewFile = false }
@@ -4607,6 +4747,8 @@ private fun SelectionActionTile(
 private fun BrowserActionsDialog(
     showHidden: Boolean,
     onToggleHidden: (Boolean) -> Unit,
+    viewMode: FileViewMode,
+    onViewMode: (FileViewMode) -> Unit,
     hasMount: Boolean,
     currentBookmarked: Boolean,
     bookmarkCount: Int,
@@ -4624,6 +4766,46 @@ private fun BrowserActionsDialog(
             Spacer(Modifier.height(10.dp))
 
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FileViewMode.entries.forEach { mode ->
+                        val picked = mode == viewMode
+                        val modeIcon = when (mode) {
+                            FileViewMode.List -> Icons.Rounded.ViewList
+                            FileViewMode.Compact -> Icons.Rounded.ViewAgenda
+                            FileViewMode.Grid -> Icons.Rounded.GridView
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (picked) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.05f))
+                                .border(
+                                    0.8.dp,
+                                    if (picked) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .bounceClick(pressedScale = 0.95f) { onViewMode(mode) }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(modeIcon, contentDescription = null, tint = if (picked) CronosCyan else TextSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (picked) TextPrimary else TextSecondary,
+                                fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4936,10 +5118,20 @@ private fun BatchRow(item: BatchItem) {
 private fun InfoDialog(
     item: FileItem,
     onCopied: (String) -> Unit,
+    onChanged: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val attrScope = rememberCoroutineScope()
+    var attrSnap by remember(item.path) { mutableStateOf<FileAttrSnapshot?>(null) }
+    var attrBusy by remember(item.path) { mutableStateOf(false) }
+    var attrNote by remember(item.path) { mutableStateOf<String?>(null) }
+    LaunchedEffect(item.path) {
+        if (!SafStorage.isSaf(item.path)) {
+            attrSnap = withContext(Dispatchers.IO) { FileAttributes.inspect(context, item.path, item.directory) }
+        }
+    }
     val cachedDirSize = remember(item.path, item.modified, item.directory) {
         if (item.directory) FolderSizeCache.cached(item.path, item.modified) else null
     }
@@ -5185,6 +5377,117 @@ private fun InfoDialog(
                     activeColor = Warning,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            // Verified Read-Only Protection & 1-Tap Config Backup (adapted cleanly from BFE + FUSE verification)
+            val snap = attrSnap
+            if (snap != null && snap.supportsChmod) {
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(GlassWhite.copy(alpha = 0.05f))
+                        .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = if (snap.readOnly) Warning else CronosCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Read-only lock", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (snap.readOnly) "Write-protected against apps overwriting it."
+                                else "Stops apps or games from overwriting this file.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = snap.readOnly,
+                            enabled = !attrBusy,
+                            onCheckedChange = { want ->
+                                attrBusy = true
+                                attrNote = null
+                                attrScope.launch {
+                                    val result = withContext(Dispatchers.IO) { FileAttributes.setReadOnly(item.path, want) }
+                                    val refreshed = withContext(Dispatchers.IO) { FileAttributes.inspect(context, item.path, item.directory) }
+                                    attrSnap = refreshed
+                                    attrBusy = false
+                                    when (result) {
+                                        is ReadOnlyResult.Applied -> {
+                                            onChanged()
+                                            attrNote = when {
+                                                result.readOnly && result.viaImmutable -> "Locked read-only + immutable (root)."
+                                                result.readOnly -> "Verified read-only ON."
+                                                else -> "Writable restored."
+                                            }
+                                        }
+                                        is ReadOnlyResult.FuseBlocked -> attrNote = result.message
+                                        is ReadOnlyResult.Failed -> attrNote = result.message
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    attrNote?.let { note ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (note.startsWith("Verified") || note.startsWith("Locked") || note.startsWith("Writable")) Success else Warning,
+                        )
+                    }
+                    if (!item.directory && FileAttributes.isLikelyConfig(item.name, d?.size ?: item.size)) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton(
+                                text = if (snap.hasConfigBackup) "Update backup" else "Save backup",
+                                icon = Icons.Rounded.Save,
+                                modifier = Modifier.weight(1f),
+                                enabled = !attrBusy,
+                                onClick = {
+                                    attrBusy = true
+                                    attrScope.launch {
+                                        val r = withContext(Dispatchers.IO) { FileAttributes.saveConfigBackup(context, item.path) }
+                                        attrSnap = withContext(Dispatchers.IO) { FileAttributes.inspect(context, item.path, item.directory) }
+                                        attrBusy = false
+                                        attrNote = r.fold(
+                                            onSuccess = { "Clean config backup saved." },
+                                            onFailure = { it.message ?: "Could not save backup." },
+                                        )
+                                    }
+                                },
+                            )
+                            if (snap.hasConfigBackup) {
+                                PrimaryButton(
+                                    text = "Restore",
+                                    icon = Icons.Rounded.Restore,
+                                    modifier = Modifier.weight(1f),
+                                    enabled = !attrBusy,
+                                    onClick = {
+                                        attrBusy = true
+                                        attrScope.launch {
+                                            val r = withContext(Dispatchers.IO) { FileAttributes.restoreConfigBackup(context, item.path) }
+                                            attrBusy = false
+                                            r.onSuccess {
+                                                onChanged()
+                                                attrNote = "Restored your saved config backup."
+                                            }.onFailure { err ->
+                                                attrNote = err.message ?: "Could not restore backup."
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Tappable Location card with 1-tap Copy

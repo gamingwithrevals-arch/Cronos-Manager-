@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import java.io.File
+import com.cronosmanager.app.util.PeIconExtractor
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -47,7 +49,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
-private enum class ThumbKind { Apk, Image, Video, Other }
+private enum class ThumbKind { Apk, Exe, Image, Video, Other }
 
 // Adaptive byte-bounded thumbnail cache (8 MB on low-RAM devices up to 24 MB on high-RAM devices)
 private val thumbCacheLimitKb: Int =
@@ -77,6 +79,7 @@ private fun thumbKindOf(item: FileItem): ThumbKind {
     if (item.directory || item.path.startsWith("content://")) return ThumbKind.Other
     return when (item.name.substringAfterLast('.', "").lowercase()) {
         "apk" -> ThumbKind.Apk
+        "exe" -> ThumbKind.Exe
         "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic" -> ThumbKind.Image
         "mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v" -> ThumbKind.Video
         else -> ThumbKind.Other
@@ -165,6 +168,7 @@ private fun loadThumb(context: Context, item: FileItem, kind: ThumbKind, px: Int
             ThumbKind.Image -> decodeImage(item.path, item.name, px)
             ThumbKind.Video -> videoFrame(item.path, px)
             ThumbKind.Apk -> apkIcon(context, item.path, px)
+            ThumbKind.Exe -> PeIconExtractor.extract(File(item.path))
             ThumbKind.Other -> null
         }
     } catch (_: Throwable) {
