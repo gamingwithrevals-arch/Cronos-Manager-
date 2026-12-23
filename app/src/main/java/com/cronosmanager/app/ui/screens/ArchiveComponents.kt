@@ -214,23 +214,20 @@ fun ArchivePlanCard(
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 PlanLegendDot(
                     color = if (plan.fits) CronosCyan else Danger,
                     label = "Peak ${formatBytes(plan.needed)}",
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 PlanLegendDot(
                     color = Warning,
                     label = "Reserve ${formatBytes(plan.keepFree)}",
-                    modifier = Modifier.weight(1f, fill = false),
                 )
                 PlanLegendDot(
                     color = TextPrimary.copy(alpha = 0.72f),
                     label = "Free ${formatBytes(plan.free)}",
-                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
 
@@ -239,7 +236,7 @@ fun ArchivePlanCard(
                 PlanHighlightTile(
                     label = "Peak needed",
                     value = formatBytes(plan.needed),
-                    caption = "With reserve: ${formatBytes(plan.required)}",
+                    caption = "Total: ${formatBytes(plan.required)}",
                     valueColor = TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
