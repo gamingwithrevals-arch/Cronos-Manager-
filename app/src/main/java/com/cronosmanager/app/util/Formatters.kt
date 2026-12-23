@@ -137,3 +137,32 @@ fun isArchive(name: String): Boolean {
     val tail = lower.substringAfterLast('.', "")
     return tail.length == 3 && tail.all { it.isDigit() }
 }
+
+/** Exponential moving-average speed smoother for jitter-free extraction/compression ETAs. */
+class RollingEta(private val alpha: Double = 0.28) {
+    private var lastBytes: Long = -1L
+    private var lastAtMs: Long = 0L
+    private var emaSpeed: Double = 0.0
+
+    fun reset(nowMs: Long = 0L) {
+        lastBytes = -1L
+        lastAtMs = nowMs
+        emaSpeed = 0.0
+    }
+
+    fun update(doneBytes: Long, nowMs: Long = System.currentTimeMillis()): Double {
+        if (lastBytes < 0L || doneBytes < lastBytes) {
+            lastBytes = doneBytes
+            lastAtMs = nowMs
+            return emaSpeed
+        }
+        val dtMs = nowMs - lastAtMs
+        if (dtMs < 220L) return emaSpeed
+        val delta = (doneBytes - lastBytes).coerceAtLeast(0L)
+        val instant = delta.toDouble() * 1000.0 / dtMs.toDouble()
+        emaSpeed = if (emaSpeed <= 0.0) instant else (alpha * instant) + ((1.0 - alpha) * emaSpeed)
+        lastBytes = doneBytes
+        lastAtMs = nowMs
+        return emaSpeed
+    }
+}

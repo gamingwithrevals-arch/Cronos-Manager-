@@ -1,5 +1,6 @@
 package com.cronosmanager.app.util
 
+import android.system.Os
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -24,6 +25,7 @@ object UriResolver {
         resolveExternalStoragePath(uri)?.takeIf { it.isFile }?.let { return it }
         resolveMediaStorePath(context, uri)?.takeIf { it.isFile }?.let { return it }
         resolveFileProviderPath(uri)?.takeIf { it.isFile }?.let { return it }
+        resolveDescriptorRealPath(context, uri)?.takeIf { it.isFile && it.canRead() }?.let { return it }
 
         val displayName = queryDisplayName(context, uri)
             ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -130,4 +132,16 @@ object UriResolver {
             if (c.moveToFirst()) c.getString(0) else uri.lastPathSegment
         }
     }
+
+    /** Zero-copy backing-path lookup via /proc/self/fd/<fd> so huge external archives open instantly without caching. */
+    private fun resolveDescriptorRealPath(context: Context, uri: Uri): File? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val link = Os.readlink("/proc/self/fd/${pfd.fd}")
+            if (link.isNullOrBlank() || link.startsWith("/proc/") || link.contains("(deleted)")) {
+                return@use null
+            }
+            val candidate = File(link)
+            if (candidate.isFile && candidate.canRead()) candidate else null
+        }
+    }.getOrNull()
 }

@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.Settings
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +27,38 @@ data class XapkInstallState(
     val done: Boolean = false,
 )
 
-/** Installs .xapk, .apks, and .apkm split-APK bundles (including OBB payloads) via Android PackageInstaller. */
+enum class XapkSplitKind(val label: String) {
+    Base("Base"),
+    Abi("ABI"),
+    Dpi("Display"),
+    Language("Language"),
+    Feature("Split"),
+}
+
+data class XapkSplitEntry(
+    val entryName: String,
+    val displayName: String,
+    val size: Long,
+    val kind: XapkSplitKind,
+    val recommended: Boolean,
+)
+
+data class XapkObbEntry(
+    val entryName: String,
+    val displayName: String,
+    val size: Long,
+)
+
+data class XapkBundlePreview(
+    val path: String,
+    val fileName: String,
+    val splits: List<XapkSplitEntry>,
+    val obbs: List<XapkObbEntry>,
+) {
+    val totalBytes: Long get() = splits.sumOf { it.size } + obbs.sumOf { it.size }
+}
+
+/** Inspects and installs .xapk, .apks, and .apkm split-APK bundles (including OBB payloads) via Android PackageInstaller. */
 object XapkInstaller {
     private const val COPY_BUFFER_SIZE = 256 * 1024
 
@@ -40,6 +72,78 @@ object XapkInstaller {
 
     fun dismiss() {
         _state.value = XapkInstallState()
+    }
+
+    /** Inspects splits and OBBs inside a bundle and marks device-compatible splits as recommended. */
+    suspend fun inspectBundle(bundlePath: String): Result<XapkBundlePreview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val file = File(bundlePath)
+            if (!file.isFile) throw IllegalStateException("Bundle file not found.")
+            val deviceAbis = Build.SUPPORTED_ABIS.map { it.lowercase(Locale.US).replace('-', '_') }.toSet()
+            val deviceLang = Locale.getDefault().language.lowercase(Locale.US)
+
+            ZipFile(file).use { zip ->
+                val all = zip.entries().asSequence().filter { !it.isDirectory }.toList()
+                val apkEntries = all.filter { it.name.lowercase(Locale.US).endsWith(".apk") }
+                if (apkEntries.isEmpty()) {
+                    throw IllegalStateException("No installable APK splits found in ${file.name}.")
+                }
+                val splits = apkEntries.map { entry ->
+                    val name = entry.name.substringAfterLast('/').ifBlank { entry.name }
+                    val lower = name.lowercase(Locale.US)
+                    val (kind, recommended) = classifySplit(lower, deviceAbis, deviceLang)
+                    XapkSplitEntry(
+                        entryName = entry.name,
+                        displayName = name,
+                        size = entry.size.coerceAtLeast(0L),
+                        kind = kind,
+                        recommended = recommended,
+                    )
+                }.sortedWith(compareBy<XapkSplitEntry>({ it.kind.ordinal }, { it.displayName.lowercase(Locale.US) }))
+
+                val obbs = all.filter {
+                    it.name.replace('\\', '/').startsWith("Android/obb/", ignoreCase = true)
+                }.map { entry ->
+                    XapkObbEntry(
+                        entryName = entry.name,
+                        displayName = entry.name.substringAfterLast('/').ifBlank { entry.name },
+                        size = entry.size.coerceAtLeast(0L),
+                    )
+                }
+
+                XapkBundlePreview(
+                    path = bundlePath,
+                    fileName = file.name,
+                    splits = splits,
+                    obbs = obbs,
+                )
+            }
+        }
+    }
+
+    private fun classifySplit(
+        lowerName: String,
+        deviceAbis: Set<String>,
+        deviceLang: String,
+    ): Pair<XapkSplitKind, Boolean> {
+        if (lowerName == "base.apk" || (!lowerName.startsWith("config.") && !lowerName.startsWith("split_config."))) {
+            return XapkSplitKind.Base to true
+        }
+        val tag = lowerName
+            .removePrefix("split_config.")
+            .removePrefix("config.")
+            .removeSuffix(".apk")
+        val abiTokens = setOf("arm64_v8a", "armeabi_v7a", "armeabi", "x86_64", "x86")
+        if (tag in abiTokens) {
+            return XapkSplitKind.Abi to (tag in deviceAbis || deviceAbis.isEmpty())
+        }
+        if (tag.endsWith("dpi") || tag == "tvdpi" || tag == "nodpi" || tag == "anydpi") {
+            return XapkSplitKind.Dpi to true
+        }
+        if (tag.length in 2..3 && tag.all { it in 'a'..'z' }) {
+            return XapkSplitKind.Language to (tag == deviceLang || tag == "en")
+        }
+        return XapkSplitKind.Feature to true
     }
 
     internal fun onSystemStatus(status: Int, message: String?) {
@@ -58,7 +162,12 @@ object XapkInstaller {
         }
     }
 
-    suspend fun install(context: Context, bundlePath: String) {
+    suspend fun install(
+        context: Context,
+        bundlePath: String,
+        selectedEntries: Set<String>? = null,
+        includeObb: Boolean = true,
+    ) {
         val file = File(bundlePath)
         if (!file.isFile) {
             _state.value = XapkInstallState(error = "Bundle file not found.")
@@ -87,14 +196,20 @@ object XapkInstaller {
             runCatching {
                 ZipFile(file).use { zip ->
                     val allEntries = zip.entries().asSequence().filter { !it.isDirectory }.toList()
-                    val apkEntries = allEntries.filter { it.name.lowercase().endsWith(".apk") }
+                    val apkEntries = allEntries.filter { entry ->
+                        entry.name.lowercase(Locale.US).endsWith(".apk") &&
+                            (selectedEntries == null || entry.name in selectedEntries)
+                    }
                     if (apkEntries.isEmpty()) {
-                        throw IllegalStateException("No installable APK files found inside ${file.name}.")
+                        throw IllegalStateException("No installable APK files selected in ${file.name}.")
                     }
 
-                    // Extract Android/obb/* entries if present in .xapk
-                    val obbEntries = allEntries.filter {
-                        it.name.replace('\\', '/').startsWith("Android/obb/", ignoreCase = true)
+                    val obbEntries = if (includeObb) {
+                        allEntries.filter {
+                            it.name.replace('\\', '/').startsWith("Android/obb/", ignoreCase = true)
+                        }
+                    } else {
+                        emptyList()
                     }
                     if (obbEntries.isNotEmpty()) {
                         _state.value = _state.value.copy(stage = "Copying OBB game data…", progress = 0.22f)
@@ -156,10 +271,9 @@ object XapkInstaller {
 
 class XapkInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_INSTALL_STATUS) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            val confirmIntent: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
             } else {
                 @Suppress("DEPRECATION")
@@ -169,13 +283,13 @@ class XapkInstallReceiver : BroadcastReceiver() {
                 confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(confirmIntent) }
             }
-        } else {
-            val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-            XapkInstaller.onSystemStatus(status, message)
+            return
         }
+        val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        XapkInstaller.onSystemStatus(status, msg)
     }
 
     companion object {
-        const val ACTION_INSTALL_STATUS = "com.cronosmanager.app.ACTION_XAPK_INSTALL_STATUS"
+        const val ACTION_INSTALL_STATUS = "com.cronosmanager.app.XAPK_INSTALL_STATUS"
     }
 }
