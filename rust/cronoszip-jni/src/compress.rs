@@ -154,6 +154,15 @@ pub fn compress(
         "tbz2" | "tar.bz2" => write_tarbz2(&part, &cfg.inputs, effective_level.clamp(1, 9) as u32, total_bytes, stop, on_progress),
         "txz" | "tar.xz" => write_tarxz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
         "tzst" | "tar.zst" => write_tarzst(&part, &cfg.inputs, effective_level, total_bytes, stop, on_progress),
+        "gz" | "bz2" | "xz" | "zst" => write_single_stream(
+            &part,
+            &cfg.inputs,
+            &fmt,
+            effective_level,
+            total_bytes,
+            stop,
+            on_progress,
+        ),
         _ => write_zip(
             &part,
             &cfg.inputs,
@@ -610,6 +619,7 @@ fn write_tarzst(
     encoder
         .set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
         .context("enabling Zstd checksums")?;
+    let _ = encoder.multithread(compress_worker_threads());
     let mut builder = tar::Builder::new(encoder);
     let mut count = 0usize;
     let mut bytes = 0u64;
@@ -622,6 +632,102 @@ fn write_tarzst(
     let mut buffered = encoder.finish().context("finishing Zstd archive")?;
     buffered.flush().context("flushing Zstd archive")?;
     Ok((count, bytes))
+}
+
+fn copy_stream_with_progress<R: Read, W: Write>(
+    src: &mut R,
+    dst: &mut W,
+    name: &str,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &dyn Fn(u64, u64, &str),
+) -> Result<u64> {
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut written = 0u64;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            bail!("Compression cancelled.");
+        }
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n])?;
+        written = written.saturating_add(n as u64);
+        on_progress(written, total_bytes, name);
+    }
+    Ok(written)
+}
+
+fn write_single_stream(
+    part: &Path,
+    inputs: &[String],
+    fmt: &str,
+    level: i64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &dyn Fn(u64, u64, &str),
+) -> Result<(usize, u64)> {
+    if inputs.len() != 1 {
+        bail!("Raw .{fmt} compression supports a single file.");
+    }
+    let src_path = PathBuf::from(&inputs[0]);
+    if !src_path.is_file() {
+        bail!("Raw .{fmt} compression requires a single file (not a folder).");
+    }
+    let name = file_name_of(&src_path);
+    let mut src = File::open(&src_path).with_context(|| format!("opening {}", src_path.display()))?;
+    let out_file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+    let buffered_out = BufWriter::with_capacity(COMPRESS_WRITE_BUF, out_file);
+    let bytes = match fmt {
+        "gz" => {
+            let mut enc = GzEncoder::new(buffered_out, Compression::new(level.clamp(0, 9) as u32));
+            let n = copy_stream_with_progress(&mut src, &mut enc, &name, total_bytes, stop, on_progress)?;
+            let mut inner = enc.finish().context("finishing GZIP stream")?;
+            inner.flush().context("flushing GZIP stream")?;
+            n
+        }
+        "bz2" => {
+            let mut enc = bzip2::write::BzEncoder::new(
+                buffered_out,
+                bzip2::Compression::new(level.clamp(1, 9) as u32),
+            );
+            let n = copy_stream_with_progress(&mut src, &mut enc, &name, total_bytes, stop, on_progress)?;
+            let mut inner = enc.finish().context("finishing BZIP2 stream")?;
+            inner.flush().context("flushing BZIP2 stream")?;
+            n
+        }
+        "xz" => {
+            let mut opts = lzma_rust2::XzOptions::with_preset(level.clamp(0, 9) as u32);
+            opts.set_block_size(std::num::NonZeroU64::new(4 << 20));
+            let mut enc = lzma_rust2::XzWriterMt::new(buffered_out, opts, compress_worker_threads())
+                .context("starting XZ stream compressor")?;
+            let n = copy_stream_with_progress(&mut src, &mut enc, &name, total_bytes, stop, on_progress)?;
+            let mut inner = enc.finish().context("finishing XZ stream")?;
+            inner.flush().context("flushing XZ stream")?;
+            n
+        }
+        "zst" => {
+            let zstd_level = match level {
+                0 => 1,
+                1..=2 => 1,
+                3..=6 => 3,
+                7..=9 => 10,
+                _ => 19,
+            };
+            let mut enc = zstd::stream::write::Encoder::new(buffered_out, zstd_level)
+                .context("starting Zstd stream compressor")?;
+            enc.set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
+                .context("enabling Zstd checksums")?;
+            let _ = enc.multithread(compress_worker_threads());
+            let n = copy_stream_with_progress(&mut src, &mut enc, &name, total_bytes, stop, on_progress)?;
+            let mut inner = enc.finish().context("finishing Zstd stream")?;
+            inner.flush().context("flushing Zstd stream")?;
+            n
+        }
+        _ => bail!("Unsupported raw stream format: {fmt}"),
+    };
+    Ok((1, bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
