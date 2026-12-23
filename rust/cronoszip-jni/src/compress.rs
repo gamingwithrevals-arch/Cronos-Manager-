@@ -1,10 +1,11 @@
-//! Builds ZIP, 7Z, TAR, and TAR.GZ archives from files and folders with compression levels,
-//! optional AES-256 ZIP encryption, and optional multi-volume splitting (.001, .002, ...).
+//! Builds ZIP, 7Z, RAR (RAR5), TAR, and TAR.GZ archives from files and folders with compression
+//! levels, optional AES-256 encryption, and optional multi-volume splitting.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use anyhow::{bail, Context, Result};
 use flate2::write::GzEncoder;
@@ -52,7 +53,11 @@ fn default_level() -> i64 {
 }
 
 /// Returns (entries written, uncompressed bytes).
-pub fn compress(cfg: CompressConfig, stop: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64, &str)) -> Result<(usize, u64)> {
+pub fn compress(
+    cfg: CompressConfig,
+    stop: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64, &str) + Send + Sync),
+) -> Result<(usize, u64)> {
     if cfg.inputs.is_empty() {
         bail!("Nothing to compress.");
     }
@@ -70,6 +75,28 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool, on_progress: &mut dyn Fn
         && Path::new(&cfg.inputs[0]).is_dir()
     {
         return pack_in_place(Path::new(&cfg.inputs[0]), &output, effective_level, cfg.keep_free, stop, on_progress);
+    }
+
+    if fmt == "rar" {
+        if cfg.split_bytes == 0 && output.exists() {
+            bail!("A file named {} already exists. Choose another name.", output.display());
+        }
+        let total_bytes = calc_total_bytes(&cfg.inputs);
+        on_progress(0, total_bytes, "");
+        let (count, bytes) = write_rar(
+            &output,
+            &cfg.inputs,
+            effective_level,
+            cfg.password.as_deref(),
+            cfg.split_bytes,
+            total_bytes,
+            stop,
+            on_progress,
+        )?;
+        if !cfg.keep_sources {
+            remove_sources(&cfg.inputs);
+        }
+        return Ok((count, bytes));
     }
 
     if output.exists() {
@@ -113,14 +140,7 @@ pub fn compress(cfg: CompressConfig, stop: &AtomicBool, on_progress: &mut dyn Fn
     }
 
     if !cfg.keep_sources {
-        for input in &cfg.inputs {
-            let p = Path::new(input);
-            if p.is_dir() {
-                let _ = fs::remove_dir_all(p);
-            } else if p.exists() {
-                let _ = fs::remove_file(p);
-            }
-        }
+        remove_sources(&cfg.inputs);
     }
 
     Ok((count, bytes))
@@ -132,7 +152,7 @@ fn pack_in_place(
     level: i64,
     keep_free: u64,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<(usize, u64)> {
     let method = if level <= 0 {
         hatchzip_core::pack::Method::Store
@@ -213,7 +233,7 @@ fn write_7z(
     level: i64,
     total_bytes: u64,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<(usize, u64)> {
     let mut writer = ArchiveWriter::create(part)
         .map_err(|e| anyhow::anyhow!("creating {}: {e}", part.display()))?;
@@ -249,7 +269,7 @@ fn add_7z_path(
     bytes: &mut u64,
     total_bytes: u64,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<()> {
     check_stop(stop)?;
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
@@ -291,7 +311,7 @@ fn copy_buffered<R: Read, W: Write>(
     total_bytes: u64,
     name: &str,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<()> {
     loop {
         check_stop(stop)?;
@@ -312,7 +332,7 @@ fn write_zip(
     password: Option<&str>,
     total_bytes: u64,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut writer = ZipWriter::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
@@ -351,7 +371,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
     bytes: &mut u64,
     total_bytes: u64,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<()> {
     check_stop(stop)?;
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
@@ -406,7 +426,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
     Ok(())
 }
 
-fn write_tar(part: &Path, inputs: &[String], total_bytes: u64, stop: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64, &str)) -> Result<(usize, u64)> {
+fn write_tar(part: &Path, inputs: &[String], total_bytes: u64, stop: &AtomicBool, on_progress: &dyn Fn(u64, u64, &str)) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let mut builder = tar::Builder::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
     let mut count = 0usize;
@@ -421,7 +441,7 @@ fn write_tar(part: &Path, inputs: &[String], total_bytes: u64, stop: &AtomicBool
     Ok((count, bytes))
 }
 
-fn write_targz(part: &Path, inputs: &[String], level: u32, total_bytes: u64, stop: &AtomicBool, on_progress: &mut dyn FnMut(u64, u64, &str)) -> Result<(usize, u64)> {
+fn write_targz(part: &Path, inputs: &[String], level: u32, total_bytes: u64, stop: &AtomicBool, on_progress: &dyn Fn(u64, u64, &str)) -> Result<(usize, u64)> {
     let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
     let encoder = GzEncoder::new(
         BufWriter::with_capacity(COMPRESS_WRITE_BUF, file),
@@ -450,7 +470,7 @@ fn add_tar_path<W: Write>(
     bytes: &mut u64,
     total_bytes: u64,
     stop: &AtomicBool,
-    on_progress: &mut dyn FnMut(u64, u64, &str),
+    on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<()> {
     check_stop(stop)?;
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
@@ -583,4 +603,218 @@ fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "item".to_string())
+}
+
+const RAR_MOBILE_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
+
+struct CronosRarProgress<'a> {
+    stop: &'a AtomicBool,
+    total_bytes: u64,
+    max_done: AtomicU64,
+    current_name: Mutex<String>,
+    on_progress: &'a (dyn Fn(u64, u64, &str) + Send + Sync),
+}
+
+impl<'a> CronosRarProgress<'a> {
+    fn new(
+        stop: &'a AtomicBool,
+        total_bytes: u64,
+        on_progress: &'a (dyn Fn(u64, u64, &str) + Send + Sync),
+    ) -> Self {
+        Self {
+            stop,
+            total_bytes,
+            max_done: AtomicU64::new(0),
+            current_name: Mutex::new(String::new()),
+            on_progress,
+        }
+    }
+
+    fn current_label(&self) -> String {
+        self.current_name
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl rars::WriteProgress for CronosRarProgress<'_> {
+    fn report(&self, event: rars::WriteProgressEvent<'_>) {
+        match event {
+            rars::WriteProgressEvent::EntryStarted { name, .. } => {
+                let label = String::from_utf8_lossy(name).into_owned();
+                if let Ok(mut guard) = self.current_name.lock() {
+                    *guard = label.clone();
+                }
+                let done = self.max_done.load(Ordering::Relaxed);
+                (self.on_progress)(done, self.total_bytes, &label);
+            }
+            rars::WriteProgressEvent::Advanced {
+                completed_bytes,
+                total_bytes,
+                ..
+            } => {
+                let denom = self.total_bytes.max(total_bytes);
+                let capped = if denom > 0 {
+                    completed_bytes.min(denom)
+                } else {
+                    completed_bytes
+                };
+                let prev = self.max_done.fetch_max(capped, Ordering::Relaxed);
+                let done = prev.max(capped);
+                let label = self.current_label();
+                (self.on_progress)(done, denom, &label);
+            }
+            rars::WriteProgressEvent::BytesWritten { completed_bytes } => {
+                if self.max_done.load(Ordering::Relaxed) == 0 && self.total_bytes > 0 {
+                    let done = completed_bytes.min(self.total_bytes);
+                    let label = self.current_label();
+                    (self.on_progress)(done, self.total_bytes, &label);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_rar(
+    output: &Path,
+    inputs: &[String],
+    level: i64,
+    password: Option<&str>,
+    split_bytes: u64,
+    total_bytes: u64,
+    stop: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64, &str) + Send + Sync),
+) -> Result<(usize, u64)> {
+    let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50);
+    builder = match level {
+        0 => builder.store(true),
+        1..=2 => builder.compression_level(Some(1)),
+        3..=6 => builder.compression_level(Some(3)),
+        7..=9 => builder.compression_level(Some(4)),
+        _ => builder.compression_level(Some(5)).solid(true),
+    };
+
+    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+        builder = builder.password(Some(pwd.as_bytes().to_vec()));
+    }
+
+    if split_bytes > 0 {
+        let vol_size = usize::try_from(split_bytes).map_err(|_| {
+            anyhow::anyhow!("Split volume size is too large for 32-bit devices. Choose 2 GB or smaller.")
+        })?;
+        builder = builder.volume_size(Some(vol_size));
+    }
+
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for input in inputs {
+        let path = PathBuf::from(input);
+        let name = file_name_of(&path);
+        add_rar_path(&mut builder, &path, &name, &mut count, &mut bytes, stop)?;
+    }
+
+    if count == 0 {
+        bail!("Nothing to compress.");
+    }
+
+    let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        resources = resources.with_temp_dir(parent);
+    }
+
+    let progress = CronosRarProgress::new(stop, total_bytes, on_progress);
+    let write_res = if split_bytes > 0 {
+        builder
+            .write_volumes_to_path(output, false, &resources, Some(&progress))
+            .map(|_| ())
+    } else {
+        builder.write_to_path_with_resources(output, &resources, Some(&progress))
+    };
+
+    match write_res {
+        Ok(()) => {
+            on_progress(total_bytes, total_bytes, "");
+            Ok((count, bytes))
+        }
+        Err(rars::Error::Cancelled) => bail!("Compression cancelled."),
+        Err(err) => {
+            if stop.load(Ordering::Relaxed) {
+                bail!("Compression cancelled.");
+            }
+            Err(anyhow::anyhow!("creating RAR5 archive: {err}"))
+        }
+    }
+}
+
+fn add_rar_path(
+    builder: &mut rars::Builder,
+    path: &Path,
+    name: &str,
+    count: &mut usize,
+    bytes: &mut u64,
+    stop: &AtomicBool,
+) -> Result<()> {
+    check_stop(stop)?;
+    let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| rars::Timestamp::try_from(t).ok())
+        .map(|t| rars::Timestamp::from_unix_seconds(t.unix_seconds()));
+    let mode = rar_unix_mode(&meta);
+
+    if meta.is_dir() {
+        builder
+            .add_directory(name.as_bytes().to_vec(), mtime, mode)
+            .map_err(|e| anyhow::anyhow!("adding folder {name}: {e}"))?;
+        *count += 1;
+        for child in sorted_children(path)? {
+            let child_name = file_name_of(&child);
+            add_rar_path(builder, &child, &format!("{name}/{child_name}"), count, bytes, stop)?;
+        }
+    } else if meta.is_file() {
+        builder
+            .add_source(
+                name.as_bytes().to_vec(),
+                rars::EntrySource::from_path(path),
+                mtime,
+                mode,
+            )
+            .map_err(|e| anyhow::anyhow!("adding {name}: {e}"))?;
+        *bytes = bytes.saturating_add(meta.len());
+        *count += 1;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn rar_unix_mode(meta: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(meta.permissions().mode())
+}
+
+#[cfg(not(unix))]
+fn rar_unix_mode(_meta: &fs::Metadata) -> Option<u32> {
+    None
+}
+
+fn remove_sources(inputs: &[String]) {
+    for input in inputs {
+        let p = Path::new(input);
+        if p.is_dir() {
+            let _ = fs::remove_dir_all(p);
+        } else if p.exists() {
+            let _ = fs::remove_file(p);
+        }
+    }
 }

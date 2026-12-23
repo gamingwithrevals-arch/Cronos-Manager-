@@ -770,7 +770,7 @@ fn restore_inner(cfg: RestoreConfig) -> Result<Value> {
 fn compress_inner(cfg: compress::CompressConfig, emitter: Arc<Emitter>) -> Result<Value> {
     ensure_state_dir();
     STOP.store(false, Ordering::SeqCst);
-    let mut on_progress = |done: u64, total: u64, current: &str| {
+    let on_progress = |done: u64, total: u64, current: &str| {
         emitter.emit_throttled(|| {
             json!({
                 "type": "progress",
@@ -780,7 +780,7 @@ fn compress_inner(cfg: compress::CompressConfig, emitter: Arc<Emitter>) -> Resul
             })
         });
     };
-    let (entries, bytes) = compress::compress(cfg, &STOP, &mut on_progress)?;
+    let (entries, bytes) = compress::compress(cfg, &STOP, &on_progress)?;
     Ok(json!({ "entries": entries, "bytes": bytes }))
 }
 
