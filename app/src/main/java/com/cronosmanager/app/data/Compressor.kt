@@ -15,6 +15,7 @@ import kotlinx.serialization.json.putJsonArray
 enum class ArchiveFormat(val id: String, val label: String, val extension: String) {
     Zip("zip", "ZIP", ".zip"),
     SevenZ("7z", "7Z", ".7z"),
+    Rar("rar", "RAR", ".rar"),
     Tar("tar", "TAR", ".tar"),
     TarGz("tgz", "TAR.GZ", ".tar.gz"),
 }
@@ -35,7 +36,7 @@ data class CompressProgress(
     val current: String? = null,
 )
 
-/** Builds ZIP, 7Z, TAR, or TAR.GZ archives with compression levels, AES-256 passwords, volume splitting, and live progress. */
+/** Builds ZIP, 7Z, RAR (RAR5), TAR, or TAR.GZ archives with compression levels, AES-256 passwords, volume splitting, and live progress. */
 object Compressor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -67,7 +68,7 @@ object Compressor {
             put("store", level == CompressionLevel.Store)
             put("format", format.id)
             put("level", level.level)
-            if (!password.isNullOrEmpty() && format == ArchiveFormat.Zip) {
+            if (!password.isNullOrEmpty() && (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar)) {
                 put("password", password)
             }
             if (splitBytes > 0L) {
