@@ -33,6 +33,8 @@ internal object NativeBridge {
 
     external fun nativeSalvage(config: String): String
 
+    external fun nativeExtractEntry(config: String): String
+
     external fun nativeCompress(config: String, callback: NativeEventCallback): String
 
     external fun nativeCancel()
