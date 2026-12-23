@@ -98,6 +98,8 @@ data class AdvancedCompressRequest(
     val password: String?,
     val splitBytes: Long,
     val keepSources: Boolean = true,
+    val encryption: ZipEncryptionMode = ZipEncryptionMode.Aes256,
+    val encryptHeaders: Boolean = true,
 )
 
 private data class SplitPreset(val label: String, val bytes: Long)

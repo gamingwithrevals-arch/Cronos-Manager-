@@ -136,7 +136,7 @@ fun ArchiveViewerScreen(
     var selectedEntries by remember(path) { mutableStateOf<Set<String>>(emptySet()) }
 
     fun previewEntry(entryPath: String) {
-        if (previewingEntry != null || running) return
+        if (previewingEntry != null || extraction.running) return
         previewingEntry = entryPath
         previewMessage = null
         viewModel.extractEntryToCache(path, entryPath) { res ->
