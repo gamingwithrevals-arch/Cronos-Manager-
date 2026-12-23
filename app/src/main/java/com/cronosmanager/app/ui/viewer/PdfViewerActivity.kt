@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.viewer
 
+import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.runtime.mutableLongStateOf
@@ -174,7 +176,7 @@ private class PdfSession(
     val pageCount: Int,
 ) {
     val closed = AtomicBoolean(false)
-    val cache = LruCache<Int, RenderedPage>(if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 4 else 6)
+    val cache = LruCache<String, RenderedPage>(if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 4 else 6)
 
     fun close() {
         if (!closed.compareAndSet(false, true)) return
@@ -201,6 +203,7 @@ private fun PdfViewerScreen(
     val scope = rememberCoroutineScope()
 
     var scale by remember { mutableFloatStateOf(1f) }
+    var renderTier by remember { mutableIntStateOf(1) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var rotationDeg by remember { mutableFloatStateOf(0f) }
     val animatedRotation by animateFloatAsState(
@@ -242,6 +245,19 @@ private fun PdfViewerScreen(
         PdfReadingMode.Day -> null
         PdfReadingMode.Dark -> darkFilter
         PdfReadingMode.Sepia -> sepiaFilter
+    }
+
+    // Debounced sharp zoom tier: re-renders PDF pages crisp up to 5x after pinch/zoom settles
+    LaunchedEffect(scale) {
+        val targetTier = when {
+            scale >= 2.8f -> 3
+            scale >= 1.6f -> 2
+            else -> 1
+        }
+        if (targetTier != renderTier) {
+            delay(220L)
+            renderTier = targetTier
+        }
     }
 
     val currentPage by remember {
@@ -310,7 +326,7 @@ private fun PdfViewerScreen(
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 if (zoomChange != 1f || (scale > 1.02f && panChange != Offset.Zero)) {
-                                    val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                    val nextScale = (scale * zoomChange).coerceIn(1f, 5f)
                                     scale = nextScale
                                     offset = if (nextScale > 1.02f) {
                                         Offset(offset.x + panChange.x, offset.y + panChange.y)
@@ -372,6 +388,7 @@ private fun PdfViewerScreen(
                         PdfPageView(
                             session = activeSession,
                             pageIndex = pageIndex,
+                            renderTier = renderTier,
                             renderDispatcher = renderDispatcher,
                             colorFilter = activeFilter,
                         )
@@ -513,9 +530,9 @@ private fun PdfViewerScreen(
                 PdfToolBtn(
                     icon = Icons.Rounded.ZoomIn,
                     desc = "Zoom in",
-                    enabled = scale < 3.95f,
+                    enabled = scale < 4.95f,
                 ) {
-                    scale = (scale + 0.35f).coerceAtMost(4f)
+                    scale = (scale + 0.5f).coerceAtMost(5f)
                 }
                 PdfToolBtn(
                     icon = when (readingMode) {
@@ -720,30 +737,43 @@ private fun printPdfFile(context: Context, file: File) {
 private fun PdfPageView(
     session: PdfSession,
     pageIndex: Int,
+    renderTier: Int,
     renderDispatcher: kotlinx.coroutines.CoroutineDispatcher,
     colorFilter: ColorFilter? = null,
 ) {
-    val cached = session.cache.get(pageIndex)
-    var rendered by remember(session, pageIndex) { mutableStateOf(cached) }
+    val cacheKey = "$pageIndex@$renderTier"
+    val initial = session.cache.get(cacheKey) ?: session.cache.get("$pageIndex@1")
+    var rendered by remember(session, pageIndex) { mutableStateOf(initial) }
 
-    LaunchedEffect(session, pageIndex) {
-        if (rendered != null) return@LaunchedEffect
+    LaunchedEffect(session, pageIndex, renderTier) {
+        val hit = session.cache.get(cacheKey)
+        if (hit != null) {
+            rendered = hit
+            return@LaunchedEffect
+        }
         val loaded = withContext(renderDispatcher) {
             if (session.closed.get()) return@withContext null
-            session.cache.get(pageIndex) ?: try {
+            session.cache.get(cacheKey) ?: try {
                 session.renderer.openPage(pageIndex).use { page ->
-                    val baseWidth = if (Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L) 960 else 1280
+                    val lowRam = Runtime.getRuntime().maxMemory() < 256L * 1024L * 1024L
+                    val baseWidth = if (lowRam) 960 else 1280
+                    val zoomMul = when (renderTier) {
+                        3 -> if (lowRam) 1.75f else 2.25f
+                        2 -> if (lowRam) 1.4f else 1.65f
+                        else -> 1f
+                    }
+                    val maxDim = if (lowRam) 2400 else 3600
                     val ratio = (page.width.toFloat() / page.height.toFloat().coerceAtLeast(1f)).coerceIn(0.2f, 5f)
-                    var targetWidth = baseWidth
+                    var targetWidth = (baseWidth * zoomMul).toInt().coerceAtMost(maxDim)
                     var targetHeight = (targetWidth / ratio).toInt().coerceAtLeast(1)
-                    if (targetHeight > 2800) {
-                        targetHeight = 2800
+                    if (targetHeight > maxDim) {
+                        targetHeight = maxDim
                         targetWidth = (targetHeight * ratio).toInt().coerceAtLeast(1)
                     }
                     val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
                     Canvas(bmp).drawColor(android.graphics.Color.WHITE)
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    RenderedPage(bmp.asImageBitmap(), ratio).also { session.cache.put(pageIndex, it) }
+                    RenderedPage(bmp.asImageBitmap(), ratio).also { session.cache.put(cacheKey, it) }
                 }
             } catch (_: Throwable) {
                 null
