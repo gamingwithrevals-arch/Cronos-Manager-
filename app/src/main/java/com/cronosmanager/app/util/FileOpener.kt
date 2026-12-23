@@ -1,5 +1,6 @@
 package com.cronosmanager.app.util
 
+import com.cronosmanager.app.ui.viewer.DocumentViewerActivity
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
@@ -73,13 +74,24 @@ object FileOpener {
             return@runCatching
         }
 
-        if (extension(file.name) == "pdf") {
-            context.startActivity(
-                Intent(context, PdfViewerActivity::class.java).apply {
-                    putExtra(PdfViewerActivity.EXTRA_PATH, file.absolutePath)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                },
-            )
+        val ext = extension(file.name)
+        if (ext == "pdf") {
+            openAsPdf(context, file.absolutePath).getOrThrow()
+            return@runCatching
+        }
+
+        if (ext in OFFICE_EBOOK_EXTS) {
+            openAsDocument(context, file.absolutePath).getOrThrow()
+            return@runCatching
+        }
+
+        if (ext == "svg" || ext == "svgz") {
+            openAsViewer(context, file.absolutePath, ViewerActivity.MODE_SVG).getOrThrow()
+            return@runCatching
+        }
+
+        if (ext in FONT_EXTS) {
+            openAsViewer(context, file.absolutePath, ViewerActivity.MODE_FONT).getOrThrow()
             return@runCatching
         }
 
@@ -112,6 +124,57 @@ object FileOpener {
         } catch (error: ActivityNotFoundException) {
             throw IllegalStateException("No app on this phone can open ${extension(file.name)} files.")
         }
+    }
+
+    private val OFFICE_EBOOK_EXTS = setOf(
+        "docx", "docm", "dotx", "dotm",
+        "xlsx", "xlsm", "xltx", "xltm",
+        "pptx", "pptm", "ppsx", "ppsm", "potx",
+        "odt", "ott", "fodt", "ods", "ots", "fods", "odp", "otp", "fodp",
+        "rtf", "epub",
+    )
+    private val FONT_EXTS = setOf("ttf", "otf", "ttc", "woff", "woff2")
+
+    fun openAsPdf(context: Context, path: String): Result<Unit> = runCatching {
+        context.startActivity(
+            Intent(context, PdfViewerActivity::class.java).apply {
+                putExtra(PdfViewerActivity.EXTRA_PATH, path)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
+
+    fun openAsDocument(context: Context, path: String): Result<Unit> = runCatching {
+        context.startActivity(
+            Intent(context, DocumentViewerActivity::class.java).apply {
+                putExtra(DocumentViewerActivity.EXTRA_PATH, path)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
+
+    fun openAsViewer(context: Context, path: String, forceMode: String? = null): Result<Unit> = runCatching {
+        context.startActivity(
+            Intent(context, ViewerActivity::class.java).apply {
+                putExtra(ViewerActivity.EXTRA_PATH, path)
+                if (forceMode != null) putExtra(ViewerActivity.EXTRA_FORCE_MODE, forceMode)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
+
+    fun openAsMedia(context: Context, path: String): Result<Unit> = runCatching {
+        openMedia(context, File(path))
+    }
+
+    fun openExternal(context: Context, path: String): Result<Unit> = runCatching {
+        val file = File(path)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeFor(file.name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "Open ${file.name}"))
     }
 
     fun share(context: Context, paths: List<String>): Result<Unit> = runCatching {
