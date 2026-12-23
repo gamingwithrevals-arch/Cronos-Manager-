@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.docs.EpubConverter
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
@@ -156,6 +157,7 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
     var loading by remember(path) { mutableStateOf(true) }
     var error by remember(path) { mutableStateOf<String?>(null) }
     var activePage by remember(path) { mutableIntStateOf(0) }
+    var activeAnchor by remember(path) { mutableStateOf<String?>(null) }
     var textZoom by remember { mutableIntStateOf(100) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -194,7 +196,7 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                         notes = if (idx == 0) converted.notes else emptyList(),
                         wide = wide,
                     )
-                    File(workDir, "page_$idx.html").also { it.writeText(html, Charsets.UTF_8) }
+                    File(workDir, EpubConverter.pageFile(idx)).also { it.writeText(html, Charsets.UTF_8) }
                 }
                 ConvertedDocBundle(converted, workDir, pageFiles, file.length())
             }
@@ -209,6 +211,8 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
         }
         loading = false
     }
+
+    val pages = bundle?.result?.pages.orEmpty()
 
     Column(
         modifier = Modifier
@@ -284,7 +288,6 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
             }
         }
 
-        val pages = bundle?.result?.pages.orEmpty()
         if (pages.size > 1) {
             LazyRow(
                 modifier = Modifier
@@ -300,6 +303,7 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                     ) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         activePage = idx
+                        activeAnchor = null
                     }
                 }
             }
@@ -314,10 +318,14 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                     Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Warning)
                 }
                 else -> {
-                    val curFile = bundle?.pageFiles?.getOrNull(activePage)
-                    if (curFile != null) {
-                        val targetUrl = "file://${curFile.absolutePath}"
+                    val curBundle = bundle
+                    val curFile = curBundle?.pageFiles?.getOrNull(activePage)
+                    if (curBundle != null && curFile != null) {
+                        val anchorSuffix = activeAnchor?.takeIf { it.isNotBlank() }?.let { "#$it" }.orEmpty()
+                        val targetUrl = "file://${curFile.absolutePath}$anchorSuffix"
                         val bgArgb = pageBg.toArgb()
+                        val allowedRoot = curBundle.cacheDir.absolutePath
+                        val pageFilesSnapshot = curBundle.pageFiles
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
@@ -336,7 +344,17 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                                         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                                             val u = req.url
                                             return when (u.scheme) {
-                                                "file", "about", "data" -> false
+                                                "file" -> {
+                                                    val p = u.path.orEmpty()
+                                                    if (!p.startsWith(allowedRoot)) return true
+                                                    val matchedIdx = pageFilesSnapshot.indexOfFirst { it.absolutePath == p }
+                                                    if (matchedIdx >= 0) {
+                                                        activePage = matchedIdx
+                                                        activeAnchor = u.fragment
+                                                    }
+                                                    false
+                                                }
+                                                "about", "data" -> false
                                                 "http", "https", "mailto", "tel" -> {
                                                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                                                     true
@@ -386,6 +404,7 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                             .clickable {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 activePage = entry.page.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                                activeAnchor = entry.anchor
                                 showTocSheet = false
                             }
                             .padding(start = (12 + entry.depth.coerceAtMost(3) * 14).dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
