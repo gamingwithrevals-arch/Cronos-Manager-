@@ -18,6 +18,18 @@ enum class ArchiveFormat(val id: String, val label: String, val extension: Strin
     Rar("rar", "RAR", ".rar"),
     Tar("tar", "TAR", ".tar"),
     TarGz("tgz", "TAR.GZ", ".tar.gz"),
+    TarBz2("tbz2", "TAR.BZ2", ".tar.bz2"),
+    TarXz("txz", "TAR.XZ", ".tar.xz"),
+    TarZst("tzst", "TAR.ZST", ".tar.zst");
+
+    val supportsPassword: Boolean
+        get() = this == Zip || this == SevenZ || this == Rar
+}
+
+enum class ZipEncryptionMode(val id: String, val label: String) {
+    Aes256("aes256", "AES-256"),
+    Aes128("aes128", "AES-128"),
+    ZipCrypto("zipcrypto", "ZipCrypto"),
 }
 
 enum class CompressionLevel(val level: Int, val label: String) {
@@ -36,7 +48,7 @@ data class CompressProgress(
     val current: String? = null,
 )
 
-/** Builds ZIP, 7Z, RAR (RAR5), TAR, or TAR.GZ archives with compression levels, AES-256 passwords, volume splitting, and live progress. */
+/** Builds ZIP, 7Z, RAR5, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and TAR.ZST archives with encryption, volume splitting, and shrink-in-place packing. */
 object Compressor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -52,6 +64,8 @@ object Compressor {
         format: ArchiveFormat = ArchiveFormat.Zip,
         level: CompressionLevel = CompressionLevel.Normal,
         password: String? = null,
+        encryption: ZipEncryptionMode = ZipEncryptionMode.Aes256,
+        encryptHeaders: Boolean = true,
         splitBytes: Long = 0L,
         keepSources: Boolean = true,
         keepFree: Long = DEFAULT_KEEP_FREE,
@@ -68,8 +82,14 @@ object Compressor {
             put("store", level == CompressionLevel.Store)
             put("format", format.id)
             put("level", level.level)
-            if (!password.isNullOrEmpty() && (format == ArchiveFormat.Zip || format == ArchiveFormat.Rar)) {
+            if (!password.isNullOrEmpty() && format.supportsPassword) {
                 put("password", password)
+                if (format == ArchiveFormat.Zip) {
+                    put("encryption", encryption.id)
+                }
+                if (format == ArchiveFormat.SevenZ) {
+                    put("encryptHeaders", encryptHeaders)
+                }
             }
             if (splitBytes > 0L) {
                 put("splitBytes", splitBytes)

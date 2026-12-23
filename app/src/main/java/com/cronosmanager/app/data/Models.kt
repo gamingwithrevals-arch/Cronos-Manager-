@@ -24,6 +24,7 @@ data class CheckConfig(
     val keepArchive: Boolean = false,
     val keepFree: Long = DEFAULT_KEEP_FREE,
     val password: String? = null,
+    val nameEncoding: String? = null,
 )
 
 @Serializable
@@ -35,12 +36,31 @@ data class ExtractConfig(
     val verifyFirst: Boolean = false,
     val keepFree: Long = DEFAULT_KEEP_FREE,
     val password: String? = null,
+    val nameEncoding: String? = null,
+    val skipDamaged: Boolean = false,
+    val only: List<String> = emptyList(),
 )
 
 @Serializable
 data class ArchiveConfig(
     val archive: String,
     val password: String? = null,
+    val nameEncoding: String? = null,
+)
+
+@Serializable
+data class ExtractEntryConfig(
+    val archive: String,
+    val entry: String,
+    val destDir: String,
+    val password: String? = null,
+    val nameEncoding: String? = null,
+)
+
+@Serializable
+data class ExtractEntryResult(
+    val path: String,
+    val entry: String,
 )
 
 @Serializable
@@ -86,6 +106,7 @@ data class CheckData(
     val existingCount: Int = 0,
     val singleRoot: Boolean = false,
     val inPlaceRefusal: String? = null,
+    val detectedEncoding: String? = null,
     val plan: PlanData,
 )
 
@@ -98,6 +119,7 @@ data class ExtractSummary(
     val output: String = "",
     val archive: String = "",
     val orphanCleaned: Boolean = false,
+    val damagedCount: Int = 0,
 )
 
 @Serializable
@@ -127,6 +149,7 @@ data class ListData(
     val entryCount: Int,
     val encrypted: Boolean,
     val resuming: Boolean,
+    val detectedEncoding: String? = null,
     val entries: List<EntryData>,
     val truncated: Boolean,
 )
@@ -207,6 +230,8 @@ data class SetupOptions(
     val replaceMode: String = "none",
     val verifyFirst: Boolean = false,
     val keepFree: Long = DEFAULT_KEEP_FREE,
+    val skipDamaged: Boolean = false,
+    val nameEncoding: String? = null,
 )
 
 data class ExtractionState(

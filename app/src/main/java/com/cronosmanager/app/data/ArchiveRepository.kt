@@ -72,6 +72,9 @@ class ArchiveRepository {
     fun salvage(config: SalvageConfig): SalvageResult =
         decode(native { NativeBridge.nativeSalvage(json.encodeToString(config)) })
 
+    fun extractEntry(config: ExtractEntryConfig): ExtractEntryResult =
+        decode(native { NativeBridge.nativeExtractEntry(json.encodeToString(config)) })
+
     fun cancel() {
         DmgArchiveEngine.cancel()
         XarPkgEngine.cancel()
