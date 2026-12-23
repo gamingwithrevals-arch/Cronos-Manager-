@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.components
 
+import dev.chrisbanes.haze.haze
+import androidx.compose.runtime.key
+import androidx.compose.runtime.CompositionLocalProvider
 import android.graphics.drawable.ColorDrawable
 import android.view.Gravity
 import android.view.WindowManager
@@ -159,9 +162,56 @@ class FloatingFabHost {
     var slot by mutableStateOf<FloatingFabSlot?>(null)
 }
 
+/** Tracks active fullscreen overlays (Text Editor, File Diff) so BottomNav & FAB hide cleanly. */
+class ChromeVisibilityHost {
+    private val blockers = mutableStateListOf<Any>()
+    val hideBottomChrome: Boolean get() = blockers.isNotEmpty()
+
+    fun acquire(token: Any) {
+        if (token !in blockers) blockers.add(token)
+    }
+
+    fun release(token: Any) {
+        blockers.remove(token)
+    }
+}
+
 val LocalContentHazeState = compositionLocalOf<HazeState?> { null }
 val LocalSheetOverlayHost = compositionLocalOf<SheetOverlayHost?> { null }
 val LocalFloatingFabHost = compositionLocalOf<FloatingFabHost?> { null }
+val LocalChromeVisibilityHost = compositionLocalOf<ChromeVisibilityHost?> { null }
+
+/**
+ * Provides in-window Haze smoked-blur and 120Hz swipe-down CronosBottomSheet hosting for
+ * standalone activities (Photo Viewer, PDF Viewer, External Text Viewer) so every sheet
+ * matches Cronos Manager's frosted glass look with zero solid fallbacks.
+ */
+@Composable
+fun CronosSmokedActivityHost(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.(HazeState) -> Unit,
+) {
+    val hazeState = remember { HazeState() }
+    val sheetHost = remember { SheetOverlayHost() }
+    CompositionLocalProvider(
+        LocalContentHazeState provides hazeState,
+        LocalSheetOverlayHost provides sheetHost,
+    ) {
+        Box(modifier = modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().haze(state = hazeState)) {
+                content(hazeState)
+            }
+            sheetHost.entries.forEach { entry ->
+                key(entry.key) {
+                    CronosBottomSheetSurface(
+                        entry = entry,
+                        hazeState = hazeState,
+                    )
+                }
+            }
+        }
+    }
+}
 
 fun cronosSpecularBorder(isLight: Boolean): Brush = if (isLight) {
     Brush.verticalGradient(
