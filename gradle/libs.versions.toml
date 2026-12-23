@@ -14,6 +14,7 @@ zxingEmbedded = "4.3.0"
 zxingCore = "3.5.4"
 apksig = "8.7.3"
 haze = "1.1.1"
+hiddenapibypass = "6.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -40,6 +41,7 @@ zxing-android-embedded = { group = "com.journeyapps", name = "zxing-android-embe
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 android-apksig = { group = "com.android.tools.build", name = "apksig", version.ref = "apksig" }
 haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+hiddenapibypass = { group = "org.lsposed.hiddenapibypass", name = "hiddenapibypass", version.ref = "hiddenapibypass" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
