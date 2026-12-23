@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 
@@ -201,6 +202,7 @@ data class StorageRoot(
     val path: String,
 )
 
+@Immutable
 data class FileItem(
     val name: String,
     val path: String,

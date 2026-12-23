@@ -93,7 +93,8 @@ object Compressor {
                 inputs.forEach { add(JsonPrimitive(it)) }
             }
             put("store", level == CompressionLevel.Store)
-            val effectiveFmt = if (rawSingleFile && inputs.size == 1 && format.rawFormatId != null) format.rawFormatId!! else format.id
+            val rawId = format.rawFormatId
+            val effectiveFmt = if (rawSingleFile && inputs.size == 1 && rawId != null) rawId else format.id
             put("format", effectiveFmt)
             put("level", level.level)
             if (!password.isNullOrEmpty() && format.supportsPassword) {
