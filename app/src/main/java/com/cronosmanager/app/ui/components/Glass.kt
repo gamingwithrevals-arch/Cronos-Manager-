@@ -393,6 +393,7 @@ fun CronosBottomSheet(
 fun CronosBottomSheetSurface(
     entry: SheetOverlayEntry,
     hazeState: HazeState?,
+    translucentForWindowBlur: Boolean = false,
 ) {
     val sheetShape = RoundedCornerShape(28.dp)
     val cfg = LocalConfiguration.current
@@ -545,9 +546,15 @@ fun CronosBottomSheetSurface(
             .border(1.dp, sheetBorderBrush, sheetShape)
 
         else -> Modifier
-            .shadow(elevation = 18.dp, shape = sheetShape, clip = false)
+            .shadow(elevation = if (IsLightTheme) 16.dp else 22.dp, shape = sheetShape, clip = false)
             .clip(sheetShape)
-            .background(if (IsLightTheme) Color(0xFFF2F5FA).copy(alpha = 0.94f) else Color(0xFF0A0A0D).copy(alpha = 0.92f))
+            .background(
+                when {
+                    IsLightTheme -> Color(0xFFF2F5FA).copy(alpha = if (translucentForWindowBlur) 0.82f else 0.94f)
+                    translucentForWindowBlur -> Color(0xFF07090F).copy(alpha = 0.78f)
+                    else -> Color(0xFF0A0A0D).copy(alpha = 0.92f)
+                },
+            )
             .border(1.dp, sheetBorderBrush, sheetShape)
     }
 
