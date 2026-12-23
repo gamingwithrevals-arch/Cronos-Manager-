@@ -30,8 +30,7 @@ class FtpServerTest {
         fun readLine(): String = reader.readLine().orEmpty()
 
         fun command(cmd: String): String {
-            writer.write("$cmd
-")
+            writer.write("$cmd\r\n")
             writer.flush()
             return readLine()
         }
