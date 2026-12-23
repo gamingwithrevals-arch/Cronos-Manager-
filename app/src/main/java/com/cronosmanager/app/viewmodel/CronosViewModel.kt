@@ -76,6 +76,13 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
     var isChecking by mutableStateOf(false)
         private set
 
+    var lastCheckFailure by mutableStateOf<Pair<String, String>?>(null)
+        private set
+
+    fun clearCheckFailure() {
+        lastCheckFailure = null
+    }
+
     var isRefreshingPlan by mutableStateOf(false)
         private set
 
@@ -205,7 +212,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         remember: Boolean = false,
     ) {
         viewModelScope.launch {
-            if (full) isChecking = true else isRefreshingPlan = true
+            if (full) { isChecking = true; lastCheckFailure = null } else isRefreshingPlan = true
             try {
                 val data = withContext(Dispatchers.IO) { repository.check(config) }
                 currentCheck = data
@@ -237,12 +244,16 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                         pendingCheck = config
                         _effects.tryEmit(UiEffect.PasswordNeeded(wrong = true))
                     }
-                    else -> _effects.tryEmit(UiEffect.Message(error.message))
+                    else -> {
+                        val msg = error.message.ifBlank { "This file can't be viewed as an archive." }
+                        lastCheckFailure = config.archive to msg
+                        _effects.tryEmit(UiEffect.Message(msg))
+                    }
                 }
             } catch (error: Exception) {
-                _effects.tryEmit(
-                    UiEffect.Message(error.message ?: "The archive could not be opened."),
-                )
+                val msg = error.message?.takeIf { it.isNotBlank() } ?: "This file can't be viewed as an archive."
+                lastCheckFailure = config.archive to msg
+                _effects.tryEmit(UiEffect.Message(msg))
             } finally {
                 if (full) isChecking = false else isRefreshingPlan = false
             }
