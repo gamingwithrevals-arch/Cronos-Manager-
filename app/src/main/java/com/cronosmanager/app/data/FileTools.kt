@@ -32,6 +32,12 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
+data class FolderMeasure(
+    val bytes: Long,
+    val files: Int,
+    val folders: Int,
+)
+
 data class FileDetails(
     val path: String,
     val isDirectory: Boolean,
@@ -181,14 +187,15 @@ private val ARCHIVE_EXTS = setOf("zip", "7z", "tar", "gz", "tgz", "rar", "xz", "
 private val DOC_EXTS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "ods", "odp", "csv", "md", "epub")
 
 object FileTools {
-    fun details(path: String): FileDetails? {
+    /** Instant metadata + direct item count without waiting for a recursive folder walk. */
+    fun quickDetails(path: String): FileDetails? {
         val file = File(path)
         if (!file.exists()) return null
         val isDir = file.isDirectory
         return FileDetails(
             path = file.absolutePath,
             isDirectory = isDir,
-            size = if (isDir) folderSize(file) else file.length(),
+            size = if (isDir) 0L else file.length().coerceAtLeast(0L),
             items = if (isDir) (file.list()?.size ?: 0) else 0,
             modified = file.lastModified(),
             hidden = file.name.startsWith("."),
@@ -198,30 +205,62 @@ object FileTools {
         )
     }
 
-    fun folderSize(dir: File): Long {
-        if (!dir.isDirectory || !dir.canRead()) return 0L
-        var total = 0L
+    fun details(path: String): FileDetails? {
+        val quick = quickDetails(path) ?: return null
+        return if (quick.isDirectory) quick.copy(size = folderSize(File(path))) else quick
+    }
+
+    /**
+     * Cancellable, live-streaming folder measurement. Immediately terminates when [isCancelled]
+     * returns true (e.g. when the Properties sheet is closed) and throttles progress callbacks.
+     */
+    fun measureFolderStreaming(
+        dir: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (FolderMeasure) -> Unit = {},
+    ): FolderMeasure {
+        if (!dir.isDirectory || !dir.canRead()) return FolderMeasure(0L, 0, 0)
+        val rootPath = dir.toPath()
+        var totalBytes = 0L
+        var fileCount = 0
+        var folderCount = 0
+        var lastReportAt = 0L
         runCatching {
             Files.walkFileTree(
-                dir.toPath(),
+                rootPath,
                 object : SimpleFileVisitor<Path>() {
-                    override fun preVisitDirectory(p: Path, attrs: BasicFileAttributes): FileVisitResult =
-                        if (attrs.isSymbolicLink) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
+                    override fun preVisitDirectory(p: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (isCancelled()) return FileVisitResult.TERMINATE
+                        if (attrs.isSymbolicLink) return FileVisitResult.SKIP_SUBTREE
+                        if (p != rootPath) folderCount++
+                        return FileVisitResult.CONTINUE
+                    }
 
                     override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (isCancelled()) return FileVisitResult.TERMINATE
                         if (!attrs.isSymbolicLink && attrs.isRegularFile) {
-                            total += attrs.size().coerceAtLeast(0L)
+                            totalBytes += attrs.size().coerceAtLeast(0L)
+                            fileCount++
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportAt >= 110L) {
+                                lastReportAt = now
+                                onProgress(FolderMeasure(totalBytes, fileCount, folderCount))
+                            }
                         }
                         return FileVisitResult.CONTINUE
                     }
 
                     override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult =
-                        FileVisitResult.CONTINUE
+                        if (isCancelled()) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
                 },
             )
         }
-        return total
+        val result = FolderMeasure(totalBytes, fileCount, folderCount)
+        if (!isCancelled()) onProgress(result)
+        return result
     }
+
+    fun folderSize(dir: File): Long = measureFolderStreaming(dir).bytes
 
     fun createFile(dir: File, name: String): Result<File> = runCatching {
         val problem = nameProblem(name)

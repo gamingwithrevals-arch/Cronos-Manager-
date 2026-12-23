@@ -1,6 +1,7 @@
 package com.cronosmanager.app.data
 
 import android.util.Base64
+import com.cronosmanager.app.util.FileOpener
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -518,6 +519,74 @@ object PrivilegedFileAccess {
             if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("The file operation failed."))
             !result.stdout.contains("CRONOS_SKIPPED")
         }
+    }
+
+    /** Instant metadata + direct child count for protected Android/data, Android/obb, or Root paths. */
+    fun quickDetails(path: String): FileDetails? {
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        if (!canUseElevatedAccess()) return null
+        val script = """
+            p=${'$'}1
+            [ -e "${'$'}p" ] || exit 2
+            if [ -d "${'$'}p" ]; then
+                kind=d
+                size=0
+                items=${'$'}(ls -1A "${'$'}p" 2>/dev/null | wc -l)
+            else
+                kind=f
+                size=${'$'}(stat -c '%s' "${'$'}p" 2>/dev/null || wc -c < "${'$'}p" 2>/dev/null || echo 0)
+                items=0
+            fi
+            mtime=${'$'}(stat -c '%Y' "${'$'}p" 2>/dev/null || echo 0)
+            r=0; [ -r "${'$'}p" ] && r=1
+            w=0; [ -w "${'$'}p" ] && w=1
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${'$'}kind" "${'$'}size" "${'$'}items" "${'$'}mtime" "${'$'}r" "${'$'}w"
+        """.trimIndent()
+        val out = runScript(script, listOf(normalized), timeoutMillis = 12_000L).getOrNull() ?: return null
+        if (out.exitCode != 0) return null
+        val parts = out.stdout.trim().split('\t')
+        if (parts.size < 6) return null
+        val isDir = parts[0] == "d"
+        val size = parts[1].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val items = parts[2].trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val modified = (parts[3].trim().toLongOrNull() ?: 0L) * 1000L
+        val readable = parts[4].trim() == "1"
+        val writable = parts[5].trim() == "1"
+        val name = normalized.substringAfterLast('/').ifEmpty { "/" }
+        return FileDetails(
+            path = normalized,
+            isDirectory = isDir,
+            size = size,
+            items = items,
+            modified = modified,
+            hidden = name.startsWith("."),
+            readable = readable,
+            writable = writable,
+            mime = if (isDir) "Folder" else FileOpener.mimeFor(name),
+        )
+    }
+
+    /** Fast single-shot recursive size & item counts for protected folders via `du -sk` + `find`. */
+    fun measureFolder(path: String): FolderMeasure? {
+        val normalized = path.trimEnd('/').ifEmpty { "/" }
+        if (!canUseElevatedAccess()) return null
+        val script = """
+            p=${'$'}1
+            [ -d "${'$'}p" ] || exit 2
+            set -- ${'$'}(du -sk "${'$'}p" 2>/dev/null)
+            kb=${'$'}{1:-0}
+            files=${'$'}(find "${'$'}p" -mindepth 1 -type f 2>/dev/null | wc -l)
+            dirs=${'$'}(find "${'$'}p" -mindepth 1 -type d 2>/dev/null | wc -l)
+            printf '%s\t%s\t%s\n' "${'$'}{kb:-0}" "${'$'}{files:-0}" "${'$'}{dirs:-0}"
+        """.trimIndent()
+        val out = runScript(script, listOf(normalized), timeoutMillis = 30_000L).getOrNull() ?: return null
+        if (out.exitCode != 0) return null
+        val parts = out.stdout.trim().split('\t')
+        if (parts.size < 3) return null
+        val kb = parts[0].trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val files = parts[1].trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val dirs = parts[2].trim().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        return FolderMeasure(bytes = kb * 1024L, files = files, folders = dirs)
     }
 
     fun runElevatedShell(script: String, timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS): Result<String> =
