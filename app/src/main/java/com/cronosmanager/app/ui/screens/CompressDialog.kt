@@ -100,6 +100,7 @@ data class AdvancedCompressRequest(
     val keepSources: Boolean = true,
     val encryption: ZipEncryptionMode = ZipEncryptionMode.Aes256,
     val encryptHeaders: Boolean = true,
+    val rawSingleFile: Boolean = false,
 )
 
 private data class SplitPreset(val label: String, val bytes: Long)
@@ -374,7 +375,9 @@ fun CompressDialog(
     var password by remember { mutableStateOf("") }
     var zipEncryption by remember { mutableStateOf(ZipEncryptionMode.Aes256) }
     var encryptHeaders by remember { mutableStateOf(true) }
+    var rawSingleFile by remember { mutableStateOf(false) }
     var split by remember { mutableStateOf(splitPresets.first()) }
+    val isSingleFile = remember(inputs) { inputs.size == 1 && File(inputs[0]).isFile }
     var keepSources by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
 
@@ -404,17 +407,30 @@ fun CompressDialog(
         scanning = false
     }
 
+    fun stripArchiveExtension(raw: String): String {
+        val suffixes = listOf(
+            ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst",
+            ".tgz", ".tbz2", ".txz", ".tzst",
+            ".tar", ".zip", ".7z", ".rar",
+            ".gz", ".bz2", ".xz", ".zst",
+        )
+        var s = raw.trim()
+        for (ext in suffixes) {
+            if (s.endsWith(ext, ignoreCase = true) && s.length > ext.length) {
+                s = s.dropLast(ext.length)
+                break
+            }
+        }
+        return s.ifBlank { "Archive" }
+    }
+
     fun switchFormat(next: ArchiveFormat) {
-        val currentBase = name.trim()
-            .removeSuffix(".tar.gz")
-            .removeSuffix(".tgz")
-            .removeSuffix(".tar")
-            .removeSuffix(".zip")
-            .removeSuffix(".7z")
-            .removeSuffix(".rar")
-            .ifBlank { "Archive" }
+        val currentBase = stripArchiveExtension(name)
         format = next
-        onName(currentBase + next.extension)
+        val useRaw = rawSingleFile && isSingleFile && next.rawExtension != null
+        if (!useRaw) rawSingleFile = false
+        val targetExt = if (useRaw) next.rawExtension!! else next.extension
+        onName(currentBase + targetExt)
     }
 
     val supportsShrinkInPlace = when (format) {
@@ -828,6 +844,51 @@ fun CompressDialog(
                     }
                 }
 
+                if (isSingleFile && format.rawExtension != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .bounceClick(enabled = !busy, pressedScale = 0.98f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val nextRaw = !rawSingleFile
+                                rawSingleFile = nextRaw
+                                val baseName = stripArchiveExtension(name)
+                                val ext = if (nextRaw) format.rawExtension!! else format.extension
+                                onName(baseName + ext)
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Raw ${format.rawExtension} stream (no TAR)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Direct single-file stream — ideal for .iso, .img, .sql or logs.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Switch(
+                            checked = rawSingleFile,
+                            enabled = !busy,
+                            onCheckedChange = { nextRaw ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                rawSingleFile = nextRaw
+                                val baseName = stripArchiveExtension(name)
+                                val ext = if (nextRaw) format.rawExtension!! else format.extension
+                                onName(baseName + ext)
+                            },
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(12.dp))
                 Box(Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
                 Spacer(Modifier.height(10.dp))
@@ -1047,10 +1108,12 @@ fun CompressDialog(
                 enabled = !busy && name.isNotBlank() && count > 0,
                 onClick = {
                     val trimmed = name.trim()
-                    val finalName = if (trimmed.endsWith(format.extension, ignoreCase = true)) {
+                    val useRaw = rawSingleFile && isSingleFile && format.rawExtension != null
+                    val wantExt = if (useRaw) format.rawExtension!! else format.extension
+                    val finalName = if (trimmed.endsWith(wantExt, ignoreCase = true)) {
                         trimmed
                     } else {
-                        trimmed + format.extension
+                        trimmed + wantExt
                     }
                     onCompress(
                         AdvancedCompressRequest(
@@ -1062,6 +1125,7 @@ fun CompressDialog(
                             keepSources = keepSources,
                             encryption = zipEncryption,
                             encryptHeaders = encryptHeaders,
+                            rawSingleFile = useRaw,
                         ),
                     )
                 },

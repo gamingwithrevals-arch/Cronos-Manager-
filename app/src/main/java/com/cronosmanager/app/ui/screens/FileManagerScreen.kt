@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.ArchivePickClip
+import com.cronosmanager.app.data.ArchiveClipboard
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material.icons.rounded.Usb
@@ -968,6 +970,8 @@ fun FileManagerScreen(
     var bookmarks by remember { mutableStateOf(BookmarkStore.list(context)) }
     var removableVolumes by remember { mutableStateOf(VolumeMonitor.listRemovableVolumes(context)) }
     var pendingXapkPreview by remember { mutableStateOf<XapkBundlePreview?>(null) }
+    val archiveClip by ArchiveClipboard.clip.collectAsState()
+    var pastingArchiveClip by remember { mutableStateOf(false) }
 
     DisposableEffect(context) {
         val unregister = VolumeMonitor.registerMediaReceiver(context) {
@@ -1995,6 +1999,91 @@ fun FileManagerScreen(
             }
         }
 
+        var lastArchiveClip by remember { mutableStateOf<ArchivePickClip?>(null) }
+        if (archiveClip != null) lastArchiveClip = archiveClip
+        AnimatedVisibility(
+            visible = archiveClip != null && sel.clipboard == null,
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            lastArchiveClip?.let { aClip ->
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    PasteBar(
+                        paths = aClip.entries,
+                        cut = false,
+                        destination = if (activePane.category == null) {
+                            if (pastingArchiveClip) "Extracting from ${aClip.archiveName}…" else "${aClip.archiveName} → ${pathTitle(context, activePane.path)}"
+                        } else {
+                            "Open a folder to paste into"
+                        },
+                        canPaste = activePane.category == null && !pastingArchiveClip,
+                        onPaste = {
+                            val destPath = activePane.path
+                            pastingArchiveClip = true
+                            message = "Extracting ${aClip.entries.size} item(s) from ${aClip.archiveName}…"
+                            val isSafDest = SafStorage.isSaf(destPath)
+                            val isPrivDest = !isSafDest && PrivilegedFileAccess.supports(destPath)
+                            if (isSafDest || isPrivDest) {
+                                val stageDir = File(context.cacheDir, "archive_paste_${System.currentTimeMillis()}").apply { mkdirs() }
+                                viewModel.pasteArchiveClip(aClip, stageDir.absolutePath) { res ->
+                                    scope.launch {
+                                        val finalRes = res.mapCatching { count ->
+                                            withContext(Dispatchers.IO) {
+                                                val stagedItems = stageDir.listFiles().orEmpty()
+                                                if (isSafDest) {
+                                                    val destUri = Uri.parse(destPath)
+                                                    stagedItems.forEach { child ->
+                                                        SafTree.copyToTree(context, child, destUri).getOrThrow()
+                                                    }
+                                                } else {
+                                                    stagedItems.forEach { child ->
+                                                        PrivilegedFileAccess.transfer(
+                                                            kind = TransferKind.Copy,
+                                                            source = child.absolutePath,
+                                                            destinationDirectory = destPath,
+                                                            policy = ConflictPolicy.KeepBoth,
+                                                        ).getOrThrow()
+                                                    }
+                                                }
+                                                stageDir.deleteRecursively()
+                                            }
+                                            count
+                                        }
+                                        pastingArchiveClip = false
+                                        finalRes.onSuccess { count ->
+                                            ArchiveClipboard.clear()
+                                            refresh++
+                                            message = "Pasted $count item(s) from ${aClip.archiveName}."
+                                        }.onFailure { err ->
+                                            stageDir.deleteRecursively()
+                                            message = err.message ?: "Could not paste archive items."
+                                        }
+                                    }
+                                }
+                            } else {
+                                viewModel.pasteArchiveClip(aClip, destPath) { res ->
+                                    pastingArchiveClip = false
+                                    res.onSuccess { count ->
+                                        ArchiveClipboard.clear()
+                                        refresh++
+                                        message = "Pasted $count item(s) from ${aClip.archiveName}."
+                                    }.onFailure { err ->
+                                        message = err.message ?: "Could not paste archive items."
+                                    }
+                                }
+                            }
+                        },
+                        onRemovePath = { ArchiveClipboard.removeEntry(it) },
+                        onCancel = {
+                            ArchiveClipboard.clear()
+                            message = "Archive clipboard cleared."
+                        },
+                    )
+                }
+            }
+        }
+
         AnimatedVisibility(
             visible = sel.selecting,
             enter = cronosDockEnter(),
@@ -2139,6 +2228,7 @@ fun FileManagerScreen(
         activePane.category == null &&
         !sel.selecting &&
         sel.clipboard == null &&
+        archiveClip == null &&
         activeTransfer == null &&
         !searchOpen &&
         editingTextItem == null &&
@@ -2270,7 +2360,7 @@ fun FileManagerScreen(
         Column(rootPadMod) {
             header()
             panes()
-            val hasBottomBar = sel.selecting || sel.clipboard != null || activeTransfer != null
+            val hasBottomBar = sel.selecting || sel.clipboard != null || archiveClip != null || activeTransfer != null
             if (hasBottomBar) {
                 Spacer(Modifier.navigationBarsPadding().height(if (isCompactHeight) 66.dp else 82.dp))
             }
@@ -2704,6 +2794,7 @@ fun FileManagerScreen(
                                         password = req.password,
                                         encryption = req.encryption,
                                         encryptHeaders = req.encryptHeaders,
+                                        rawSingleFile = req.rawSingleFile,
                                         splitBytes = req.splitBytes,
                                         keepSources = req.keepSources,
                                         keepFree = viewModel.defaultKeepFree(),

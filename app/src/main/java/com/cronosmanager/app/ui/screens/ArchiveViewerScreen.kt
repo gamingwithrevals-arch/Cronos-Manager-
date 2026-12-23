@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.material.icons.rounded.SwapHoriz
+import com.cronosmanager.app.data.ArchiveFormat
 import com.cronosmanager.app.util.FileOpener
 import com.cronosmanager.app.ui.components.GlassChip
 import androidx.compose.ui.platform.LocalContext
@@ -425,6 +427,58 @@ fun ArchiveViewerScreen(
             )
             }
 
+            val fmtLower = activeCheck?.format?.lowercase().orEmpty()
+            val canConvertInPlace = !running &&
+                !finished &&
+                activeCheck != null &&
+                !activeCheck.resuming &&
+                !activeCheck.orphan &&
+                activeCheck.inPlaceRefusal == null &&
+                (fmtLower.isNotEmpty() && fmtLower != "dmg" && fmtLower != "iso" && fmtLower != "pkg")
+            if (canConvertInPlace) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .liquidGlass(20.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SwapHoriz,
+                        contentDescription = null,
+                        tint = CronosCyan,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Convert in-place",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Repack directly on low storage",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    if (!fmtLower.startsWith("zip")) {
+                        GlassChip(text = "→ ZIP") {
+                            started = true
+                            viewModel.convertArchiveInPlace(ArchiveFormat.Zip)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    if (fmtLower != "rar") {
+                        GlassChip(text = "→ RAR5") {
+                            started = true
+                            viewModel.convertArchiveInPlace(ArchiveFormat.Rar)
+                        }
+                    }
+                }
+            }
+
             Box(Modifier.staggeredEntrance(3)) { ArchiveSectionLabel("Contents") }
             Column(modifier = Modifier.fillMaxWidth().liquidGlass(22.dp).padding(14.dp)) {
                 Row(
@@ -491,16 +545,30 @@ fun ArchiveViewerScreen(
                         }
                         if (selectingEntries && selectedEntries.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
-                            PrimaryButton(
-                                text = "Extract ${selectedEntries.size} selected",
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val chosen = selectedEntries.toList()
-                                    selectingEntries = false
-                                    selectedEntries = emptySet()
-                                    viewModel.extractSelectedEntries(chosen)
-                                },
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryButton(
+                                    text = "Copy (${selectedEntries.size})",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        val chosen = selectedEntries.toList()
+                                        selectingEntries = false
+                                        selectedEntries = emptySet()
+                                        viewModel.copyEntriesToClipboard(chosen)
+                                        previewMessage = "Copied ${chosen.size} item(s) — open any folder in Files and tap Paste."
+                                    },
+                                )
+                                PrimaryButton(
+                                    text = "Extract (${selectedEntries.size})",
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        val chosen = selectedEntries.toList()
+                                        selectingEntries = false
+                                        selectedEntries = emptySet()
+                                        started = true
+                                        viewModel.extractSelectedEntries(chosen)
+                                    },
+                                )
+                            }
                         }
                         Spacer(Modifier.height(10.dp))
                         OutlinedTextField(
@@ -662,6 +730,17 @@ fun ArchiveViewerScreen(
             entries = entries,
             currentDir = currentDir,
             onDirChange = { currentDir = it },
+            onPreviewFile = { entryPath -> previewEntry(entryPath) },
+            onCopySelected = { chosen ->
+                showFullscreenContents = false
+                viewModel.copyEntriesToClipboard(chosen)
+                previewMessage = "Copied ${chosen.size} item(s) — open any folder in Files and tap Paste."
+            },
+            onExtractSelected = { chosen ->
+                showFullscreenContents = false
+                started = true
+                viewModel.extractSelectedEntries(chosen)
+            },
             onDismiss = { showFullscreenContents = false },
         )
     }
@@ -876,6 +955,7 @@ private fun FullscreenArchiveBrowserDialog(
     currentDir: String,
     onDirChange: (String) -> Unit,
     onPreviewFile: (String) -> Unit = {},
+    onCopySelected: (List<String>) -> Unit = {},
     onExtractSelected: (List<String>) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -1046,11 +1126,18 @@ private fun FullscreenArchiveBrowserDialog(
             }
             if (selecting && selected.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
-                PrimaryButton(
-                    text = "Extract ${selected.size} selected",
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onExtractSelected(selected.toList()) },
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(
+                        text = "Copy (${selected.size})",
+                        modifier = Modifier.weight(1f),
+                        onClick = { onCopySelected(selected.toList()) },
+                    )
+                    PrimaryButton(
+                        text = "Extract (${selected.size})",
+                        modifier = Modifier.weight(1f),
+                        onClick = { onExtractSelected(selected.toList()) },
+                    )
+                }
             }
             }
         }

@@ -108,7 +108,9 @@ import com.cronosmanager.app.ui.theme.IsLightTheme
 private const val EDITOR_MAX_BYTES = 512L * 1024L
 private const val LARGE_CHUNK_BYTES = 256 * 1024
 private const val HIGHLIGHT_MAX_CHARS = 120_000
-private const val MAX_UNDO_STEPS = 40
+private const val MAX_UNDO_STEPS = 80
+private const val UNDO_CHAR_BUDGET = 4_000_000
+private const val UNDO_GROUP_WINDOW_MS = 850L
 
 private enum class TextEncoding(val label: String, val charset: Charset, val bom: ByteArray = ByteArray(0)) {
     Utf8("UTF-8", Charsets.UTF_8),
@@ -392,6 +394,23 @@ private fun writeEditableText(
     }
 }
 
+private val CODE_EXTENSIONS = setOf(
+    "kt", "kts", "java", "rs", "py", "js", "jsx", "ts", "tsx",
+    "c", "cc", "cpp", "h", "hpp", "go", "sh", "bash", "zsh",
+    "gradle", "groovy", "css", "scss", "sql", "dart", "swift",
+)
+
+private val CODE_KEYWORDS = setOf(
+    "fun", "val", "var", "class", "object", "interface", "enum", "sealed", "data",
+    "return", "if", "else", "when", "for", "while", "do", "try", "catch", "finally",
+    "import", "package", "private", "public", "internal", "protected", "override",
+    "suspend", "inline", "const", "companion", "true", "false", "null", "this", "super",
+    "fn", "let", "mut", "pub", "struct", "impl", "trait", "match", "use", "mod", "async", "await",
+    "def", "from", "as", "with", "yield", "lambda", "None", "True", "False", "pass", "break", "continue",
+    "function", "export", "default", "new", "switch", "case", "throw", "typeof", "void", "static", "final",
+    "select", "where", "insert", "update", "delete", "create", "table", "drop", "join",
+)
+
 private class ConfigSyntaxTransformation(
     private val fileName: String,
     private val findQuery: String,
@@ -412,10 +431,14 @@ private class ConfigSyntaxTransformation(
             val keyStyle = SpanStyle(color = Color(0xFF93C5FD))
             val stringStyle = SpanStyle(color = Color(0xFF86EFAC))
             val numberStyle = SpanStyle(color = Color(0xFFFBBF24))
-            val tagStyle = SpanStyle(color = Color(0xFFC084FC))
+            val tagStyle = SpanStyle(color = Color(0xFFC084FC), fontWeight = FontWeight.Medium)
+            val addedStyle = SpanStyle(color = Color(0xFF4ADE80), background = Color(0x204ADE80))
+            val removedStyle = SpanStyle(color = Color(0xFFF87171), background = Color(0x20F87171))
+            val warnStyle = SpanStyle(color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
+            val errStyle = SpanStyle(color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
 
-            when (ext) {
-                "json" -> {
+            when {
+                ext == "json" -> {
                     Regex("\"([^\"\\\\]|\\\\.)*\"\\s*:").findAll(raw).forEach { m ->
                         addStyle(keyStyle, m.range.first, m.range.last)
                     }
@@ -430,7 +453,7 @@ private class ConfigSyntaxTransformation(
                         addStyle(numberStyle, m.range.first, m.range.last + 1)
                     }
                 }
-                "xml", "html", "htm", "svg", "plist" -> {
+                ext in setOf("xml", "html", "htm", "svg", "plist") -> {
                     Regex("""<!--[\s\S]*?-->""").findAll(raw).forEach { m ->
                         addStyle(commentStyle, m.range.first, m.range.last + 1)
                     }
@@ -439,6 +462,163 @@ private class ConfigSyntaxTransformation(
                     }
                     Regex("\"[^\"]*\"").findAll(raw).forEach { m ->
                         addStyle(stringStyle, m.range.first, m.range.last + 1)
+                    }
+                }
+                ext == "diff" || ext == "patch" -> {
+                    var pos = 0
+                    while (pos < raw.length) {
+                        val nl = raw.indexOf('\n', pos)
+                        val end = if (nl < 0) raw.length else nl
+                        when {
+                            raw.startsWith("@@", pos) -> addStyle(sectionStyle, pos, end)
+                            raw.startsWith("+++", pos) || raw.startsWith("---", pos) -> addStyle(keyStyle, pos, end)
+                            raw.startsWith("+", pos) -> addStyle(addedStyle, pos, end)
+                            raw.startsWith("-", pos) -> addStyle(removedStyle, pos, end)
+                        }
+                        if (nl < 0) break
+                        pos = nl + 1
+                    }
+                }
+                ext == "md" || ext == "markdown" -> {
+                    var pos = 0
+                    var inFence = false
+                    while (pos < raw.length) {
+                        val nl = raw.indexOf('\n', pos)
+                        val end = if (nl < 0) raw.length else nl
+                        val line = raw.substring(pos, end)
+                        val trimmed = line.trimStart()
+                        when {
+                            trimmed.startsWith("```") -> {
+                                inFence = !inFence
+                                addStyle(tagStyle, pos, end)
+                            }
+                            inFence -> addStyle(stringStyle, pos, end)
+                            trimmed.startsWith("#") -> addStyle(sectionStyle, pos, end)
+                            trimmed.startsWith(">") -> addStyle(commentStyle, pos, end)
+                            else -> {
+                                var i = pos
+                                while (i < end) {
+                                    if (raw[i] == '`') {
+                                        val close = raw.indexOf('`', i + 1)
+                                        if (close in (i + 1) until end) {
+                                            addStyle(stringStyle, i, close + 1)
+                                            i = close + 1
+                                            continue
+                                        }
+                                    }
+                                    i++
+                                }
+                            }
+                        }
+                        if (nl < 0) break
+                        pos = nl + 1
+                    }
+                }
+                ext == "log" -> {
+                    var pos = 0
+                    while (pos < raw.length) {
+                        val nl = raw.indexOf('\n', pos)
+                        val end = if (nl < 0) raw.length else nl
+                        val line = raw.substring(pos, end)
+                        when {
+                            line.contains("FATAL", true) || line.contains("ERROR", true) || line.contains("Exception") || line.contains(" E/") ->
+                                addStyle(errStyle, pos, end)
+                            line.contains("WARN", true) || line.contains(" W/") ->
+                                addStyle(warnStyle, pos, end)
+                            line.contains("INFO", true) || line.contains(" I/") ->
+                                addStyle(keyStyle, pos, end)
+                            line.contains("DEBUG", true) || line.contains("TRACE", true) || line.contains(" D/") ->
+                                addStyle(commentStyle, pos, end)
+                        }
+                        if (nl < 0) break
+                        pos = nl + 1
+                    }
+                }
+                ext in CODE_EXTENSIONS -> {
+                    val hashComment = ext in setOf("py", "sh", "bash", "zsh")
+                    val n = raw.length
+                    var i = 0
+                    while (i < n) {
+                        val c = raw[i]
+                        when {
+                            c == '/' && i + 1 < n && raw[i + 1] == '/' -> {
+                                val start = i
+                                val nl = raw.indexOf('\n', i + 2)
+                                i = if (nl < 0) n else nl
+                                addStyle(commentStyle, start, i)
+                            }
+                            c == '/' && i + 1 < n && raw[i + 1] == '*' -> {
+                                val start = i
+                                val close = raw.indexOf("*/", i + 2)
+                                i = if (close < 0) n else close + 2
+                                addStyle(commentStyle, start, i)
+                            }
+                            hashComment && c == '#' -> {
+                                val start = i
+                                val nl = raw.indexOf('\n', i + 1)
+                                i = if (nl < 0) n else nl
+                                addStyle(commentStyle, start, i)
+                            }
+                            c == '"' && i + 2 < n && raw[i + 1] == '"' && raw[i + 2] == '"' -> {
+                                val start = i
+                                val close = raw.indexOf("\"\"\"", i + 3)
+                                i = if (close < 0) n else close + 3
+                                addStyle(stringStyle, start, i)
+                            }
+                            c == '\'' && ext == "rs" -> {
+                                val start = i
+                                when {
+                                    i + 2 < n && raw[i + 1] != '\\' && raw[i + 2] == '\'' -> {
+                                        i += 3
+                                        addStyle(stringStyle, start, i)
+                                    }
+                                    i + 3 < n && raw[i + 1] == '\\' && raw[i + 3] == '\'' -> {
+                                        i += 4
+                                        addStyle(stringStyle, start, i)
+                                    }
+                                    else -> {
+                                        i++
+                                        while (i < n && (raw[i].isLetterOrDigit() || raw[i] == '_')) i++
+                                        addStyle(keyStyle, start, i)
+                                    }
+                                }
+                            }
+                            c == '"' || c == '\'' -> {
+                                val quote = c
+                                val start = i
+                                i++
+                                while (i < n && raw[i] != '\n') {
+                                    if (raw[i] == '\\' && i + 1 < n) {
+                                        i += 2
+                                        continue
+                                    }
+                                    if (raw[i] == quote) {
+                                        i++
+                                        break
+                                    }
+                                    i++
+                                }
+                                addStyle(stringStyle, start, i)
+                            }
+                            c.isDigit() && (i == 0 || (!raw[i - 1].isLetterOrDigit() && raw[i - 1] != '_')) -> {
+                                val start = i
+                                i++
+                                while (i < n && (raw[i].isLetterOrDigit() || raw[i] == '.' || raw[i] == '_')) i++
+                                addStyle(numberStyle, start, i)
+                            }
+                            c.isLetter() || c == '_' -> {
+                                val start = i
+                                i++
+                                while (i < n && (raw[i].isLetterOrDigit() || raw[i] == '_')) i++
+                                val word = raw.substring(start, i)
+                                if (word in CODE_KEYWORDS) {
+                                    addStyle(tagStyle, start, i)
+                                } else if (word.length >= 2 && word[0].isUpperCase() && word.any { it.isLowerCase() }) {
+                                    addStyle(sectionStyle, start, i)
+                                }
+                            }
+                            else -> i++
+                        }
                     }
                 }
                 else -> {
@@ -546,6 +726,8 @@ fun FileTextEditor(
 
     val undoStack = remember(item.path) { mutableStateListOf<String>() }
     val redoStack = remember(item.path) { mutableStateListOf<String>() }
+    var lastUndoPushAt by remember(item.path) { mutableLongStateOf(0L) }
+    var undoTotalChars by remember(item.path) { mutableIntStateOf(0) }
 
     val vScroll = rememberScrollState()
     val hScroll = rememberScrollState()
@@ -561,9 +743,29 @@ fun FileTextEditor(
     val activeMatch = matches.getOrNull(safeMatchIdx)
 
     fun pushTextEdit(next: TextFieldValue) {
-        if (next.text != editorValue.text) {
-            if (undoStack.size >= MAX_UNDO_STEPS) undoStack.removeAt(0)
-            undoStack.add(editorValue.text)
+        val oldText = editorValue.text
+        val newText = next.text
+        if (newText != oldText) {
+            val now = System.currentTimeMillis()
+            val deltaLen = kotlin.math.abs(newText.length - oldText.length)
+            val addedNewline = deltaLen == 1 && newText.length > oldText.length &&
+                (next.selection.start > 0 && newText.getOrNull(next.selection.start - 1) == '\n')
+            val isWordBreak = deltaLen == 1 && newText.length > oldText.length &&
+                (next.selection.start > 0 && newText.getOrNull(next.selection.start - 1) == ' ')
+            val shouldStartNewGroup = undoStack.isEmpty() ||
+                deltaLen > 1 ||
+                addedNewline ||
+                isWordBreak ||
+                (now - lastUndoPushAt) > UNDO_GROUP_WINDOW_MS
+            if (shouldStartNewGroup) {
+                while (undoStack.size >= MAX_UNDO_STEPS || (undoStack.isNotEmpty() && undoTotalChars + oldText.length > UNDO_CHAR_BUDGET)) {
+                    val dropped = undoStack.removeAt(0)
+                    undoTotalChars = (undoTotalChars - dropped.length).coerceAtLeast(0)
+                }
+                undoStack.add(oldText)
+                undoTotalChars += oldText.length
+            }
+            lastUndoPushAt = now
             redoStack.clear()
         }
         editorValue = next
@@ -573,13 +775,17 @@ fun FileTextEditor(
         if (undoStack.isEmpty()) return
         redoStack.add(editorValue.text)
         val prev = undoStack.removeAt(undoStack.lastIndex)
+        undoTotalChars = (undoTotalChars - prev.length).coerceAtLeast(0)
+        lastUndoPushAt = 0L
         editorValue = TextFieldValue(prev, TextRange(prev.length))
     }
 
     fun performRedo() {
         if (redoStack.isEmpty()) return
         undoStack.add(editorValue.text)
+        undoTotalChars += editorValue.text.length
         val next = redoStack.removeAt(redoStack.lastIndex)
+        lastUndoPushAt = 0L
         editorValue = TextFieldValue(next, TextRange(next.length))
     }
 
@@ -656,6 +862,8 @@ fun FileTextEditor(
                 looksBinary = res.looksBinary
                 undoStack.clear()
                 redoStack.clear()
+                undoTotalChars = 0
+                lastUndoPushAt = 0L
                 vScroll.scrollTo(0)
             }
             .onFailure { loadError = it.message ?: "Could not read this file as text." }
