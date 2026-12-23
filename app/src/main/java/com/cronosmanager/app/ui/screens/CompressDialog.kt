@@ -1,13 +1,20 @@
 package com.cronosmanager.app.ui.screens
 
-import com.cronosmanager.app.ui.theme.IsLightTheme
-import com.cronosmanager.app.ui.components.bounceClick
 import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,9 +23,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -44,35 +50,45 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.cronosmanager.app.data.ArchiveFormat
 import com.cronosmanager.app.data.CompressProgress
 import com.cronosmanager.app.data.CompressionLevel
 import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
 import com.cronosmanager.app.ui.KeepScreenOn
 import com.cronosmanager.app.ui.components.CronosBottomSheet
-import com.cronosmanager.app.ui.components.GlassChip
+import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.StatusPill
+import com.cronosmanager.app.ui.components.bounceClick
+import com.cronosmanager.app.ui.components.onAccentColor
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
+import com.cronosmanager.app.ui.theme.GlassWhite
+import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.util.formatBytes
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.zip.Deflater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class AdvancedCompressRequest(
     val fileName: String,
@@ -86,7 +102,7 @@ data class AdvancedCompressRequest(
 private data class SplitPreset(val label: String, val bytes: Long)
 
 private val splitPresets = listOf(
-    SplitPreset("Single file", 0L),
+    SplitPreset("Single", 0L),
     SplitPreset("10 MB", 10L * 1024L * 1024L),
     SplitPreset("50 MB", 50L * 1024L * 1024L),
     SplitPreset("100 MB", 100L * 1024L * 1024L),
@@ -100,6 +116,7 @@ private data class SampleScanResult(
     val largestFileBytes: Long,
     val freeBytes: Long,
     val fileCount: Int,
+    val isSingleDirectory: Boolean,
     val deflateFastRatio: Double,
     val deflateNormalRatio: Double,
     val deflateMaxRatio: Double,
@@ -111,6 +128,7 @@ private data class SampleScanResult(
  * (including APKs with uncompressed native .so libraries, game assets, etc.).
  */
 private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fallbackCount: Int): SampleScanResult {
+    val isSingleDir = inputs.size == 1 && File(inputs.first()).isDirectory
     val allFiles = ArrayList<File>()
     var totalBytes = 0L
     var largestFileBytes = 0L
@@ -133,10 +151,9 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
     }.getOrDefault(0L)
 
     if (totalBytes <= 0L || allFiles.isEmpty()) {
-        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, fallbackCount, 1.0, 1.0, 1.0)
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, fallbackCount, isSingleDir, 1.0, 1.0, 1.0)
     }
 
-    // Collect up to 512 KiB of representative slices across the largest files
     val maxSampleTotal = 512 * 1024
     val sliceSize = 64 * 1024
     val sampleOut = ByteArrayOutputStream(minOf(totalBytes, maxSampleTotal.toLong()).toInt())
@@ -171,7 +188,7 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
 
     val sample = sampleOut.toByteArray()
     if (sample.isEmpty()) {
-        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), 1.0, 1.0, 1.0)
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), isSingleDir, 1.0, 1.0, 1.0)
     }
 
     fun measureDeflate(level: Int): Double {
@@ -200,6 +217,7 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
         largestFileBytes = largestFileBytes,
         freeBytes = freeBytes,
         fileCount = allFiles.size.coerceAtLeast(fallbackCount),
+        isSingleDirectory = isSingleDir,
         deflateFastRatio = fast,
         deflateNormalRatio = normal,
         deflateMaxRatio = max,
@@ -252,6 +270,50 @@ private fun estimateFromMeasuredRatio(
     return (totalBytes.toDouble() * ratio).toLong().coerceIn(1L, totalBytes)
 }
 
+private fun formatCapabilityHint(format: ArchiveFormat): String = when (format) {
+    ArchiveFormat.Zip -> "Universal · Shrink-in-place"
+    ArchiveFormat.SevenZ -> "LZMA2 · High ratio"
+    ArchiveFormat.Rar -> "RAR5 · AES-256 & Split"
+    ArchiveFormat.Tar -> "Uncompressed bundle"
+    ArchiveFormat.TarGz -> "Gzip tarball"
+}
+
+private fun levelEngineHint(
+    format: ArchiveFormat,
+    level: CompressionLevel,
+    isShrinkInPlaceZip: Boolean,
+): String = when (level) {
+    CompressionLevel.Store -> "No compression · Instant"
+    CompressionLevel.Fast -> when (format) {
+        ArchiveFormat.Zip -> "Deflate 1 · Fastest"
+        ArchiveFormat.SevenZ -> "LZMA2 L1 · Fast"
+        ArchiveFormat.Rar -> "RAR5 L1 · Fast"
+        ArchiveFormat.TarGz -> "Gzip 1 · Fastest"
+        ArchiveFormat.Tar -> "No compression"
+    }
+    CompressionLevel.Normal -> when (format) {
+        ArchiveFormat.Zip -> "Deflate 6 · Balanced"
+        ArchiveFormat.SevenZ -> "LZMA2 L5 · Balanced"
+        ArchiveFormat.Rar -> "RAR5 L3 · Balanced"
+        ArchiveFormat.TarGz -> "Gzip 6 · Balanced"
+        ArchiveFormat.Tar -> "No compression"
+    }
+    CompressionLevel.Maximum -> when (format) {
+        ArchiveFormat.Zip -> "Deflate 9 · Tight"
+        ArchiveFormat.SevenZ -> "LZMA2 L7 · Tight"
+        ArchiveFormat.Rar -> "RAR5 L4 · Tight"
+        ArchiveFormat.TarGz -> "Gzip 9 · Tight"
+        ArchiveFormat.Tar -> "No compression"
+    }
+    CompressionLevel.Extreme -> when (format) {
+        ArchiveFormat.Zip -> if (isShrinkInPlaceZip) "Deflate 9 · Shrink-in-place" else "Zstd 19 · Ultra-tight"
+        ArchiveFormat.SevenZ -> "LZMA2 L9 · Max ratio"
+        ArchiveFormat.Rar -> "RAR5 L5 Solid · Max ratio"
+        ArchiveFormat.TarGz -> "Gzip 9 · Max ratio"
+        ArchiveFormat.Tar -> "No compression"
+    }
+}
+
 @Composable
 fun CompressDialog(
     count: Int,
@@ -268,6 +330,7 @@ fun CompressDialog(
     onCancelCompress: () -> Unit = {},
 ) {
     KeepScreenOn(active = busy)
+    val haptic = LocalHapticFeedback.current
     var format by remember { mutableStateOf(ArchiveFormat.Zip) }
     var level by remember { mutableStateOf(CompressionLevel.Normal) }
     var password by remember { mutableStateOf("") }
@@ -280,6 +343,7 @@ fun CompressDialog(
     var largestFileBytes by remember { mutableLongStateOf(0L) }
     var freeBytes by remember { mutableLongStateOf(0L) }
     var totalEntries by remember { mutableIntStateOf(count) }
+    var isSingleDirectory by remember { mutableStateOf(false) }
     var fastRatio by remember { mutableDoubleStateOf(1.0) }
     var normalRatio by remember { mutableDoubleStateOf(1.0) }
     var maxRatio by remember { mutableDoubleStateOf(1.0) }
@@ -293,6 +357,7 @@ fun CompressDialog(
         largestFileBytes = scan.largestFileBytes
         freeBytes = scan.freeBytes
         totalEntries = scan.fileCount
+        isSingleDirectory = scan.isSingleDirectory
         fastRatio = scan.deflateFastRatio
         normalRatio = scan.deflateNormalRatio
         maxRatio = scan.deflateMaxRatio
@@ -316,8 +381,7 @@ fun CompressDialog(
         format == ArchiveFormat.Zip &&
         password.isEmpty() &&
         split.bytes == 0L &&
-        inputs.size == 1 &&
-        File(inputs.first()).isDirectory
+        isSingleDirectory
 
     val effectiveLevel = if (format == ArchiveFormat.Tar) CompressionLevel.Store else level
     val estOutputBytes = estimateFromMeasuredRatio(
@@ -334,12 +398,25 @@ fun CompressDialog(
     } else {
         0
     }
-    val peakNeeded = if (isTrueShrinkInPlace) {
-        (largestFileBytes + 8L * 1024L * 1024L).coerceAtMost(estOutputBytes.coerceAtLeast(largestFileBytes))
+    val reclaimedBytes = (totalSourceBytes - estOutputBytes).coerceAtLeast(0L)
+
+    // True journaled shrink-in-place only needs working room for the single largest file's
+    // compressed copy + small header/journal overhead, and never more than the full archive size.
+    val largestEstPacked = if (totalSourceBytes > 0L && largestFileBytes > 0L) {
+        ((largestFileBytes.toDouble() / totalSourceBytes.toDouble()) * estOutputBytes.toDouble())
+            .toLong()
+            .coerceAtLeast(1L)
+    } else {
+        largestFileBytes
+    }
+    val shrinkOverhead = (largestFileBytes / 20L).coerceIn(4L * 1024L, 8L * 1024L * 1024L)
+    val peakNeeded = if (isTrueShrinkInPlace && totalEntries > 1) {
+        (largestEstPacked + shrinkOverhead).coerceAtMost(estOutputBytes)
     } else {
         estOutputBytes
     }
     val fits = freeBytes >= peakNeeded + keepFree
+    val dividerColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
         Column(
@@ -348,7 +425,6 @@ fun CompressDialog(
                 .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
         ) {
-            // Clean header matching Extract Archive
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -360,16 +436,20 @@ fun CompressDialog(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
+                if (isTrueShrinkInPlace) {
+                    StatusPill(text = "Shrink in place", color = Success)
+                    Spacer(Modifier.width(6.dp))
+                }
                 StatusPill(text = format.label, color = CronosCyan)
             }
 
             Spacer(Modifier.height(10.dp))
 
-            // Compact Hero Card with real sample-based EST. SIZE & SAVED %
+            // Hero Card: live Source, Archive Estimate, and Disk Impact (updates live with Keep source files)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .liquidGlass(22.dp, glow = CronosCyan)
+                    .liquidGlass(22.dp, glow = if (isTrueShrinkInPlace) Success else CronosCyan)
                     .padding(14.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -399,8 +479,9 @@ fun CompressDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(2.dp))
+                        val ratioSuffix = if (!scanning && savedPercent > 0) " · -$savedPercent%" else ""
                         Text(
-                            text = "${format.label} · $totalEntries ${if (totalEntries == 1) "entry" else "entries"} · ${effectiveLevel.label}",
+                            text = "${format.label} · $totalEntries ${if (totalEntries == 1) "entry" else "entries"} · ${effectiveLevel.label}$ratioSuffix",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             maxLines = 1,
@@ -413,53 +494,77 @@ fun CompressDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ArchiveStatBox(
+                    CompressStatTile(
                         label = "SOURCE",
                         value = if (scanning) "…" else formatBytes(totalSourceBytes),
+                        valueColor = TextPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    ArchiveStatBox(
-                        label = "EST. SIZE",
+                    CompressStatTile(
+                        label = "ARCHIVE",
                         value = if (scanning) "…" else formatBytes(estOutputBytes),
+                        valueColor = if (!scanning && savedPercent > 0) CronosCyan else TextPrimary,
                         modifier = Modifier.weight(1f),
-                        highlight = !scanning && savedPercent > 0,
                     )
-                    ArchiveStatBox(
-                        label = "SAVED",
-                        value = if (scanning) "…" else if (savedPercent > 0) "-$savedPercent%" else "0%",
+                    val impactLabel = if (keepSources) "EXTRA USED" else "DISK FREED"
+                    val impactValue = when {
+                        scanning -> "…"
+                        keepSources -> "+${formatBytes(estOutputBytes)}"
+                        reclaimedBytes > 0L -> "+${formatBytes(reclaimedBytes)}"
+                        else -> "0 B"
+                    }
+                    val impactColor = when {
+                        scanning -> TextSecondary
+                        !keepSources && reclaimedBytes > 0L -> Success
+                        else -> TextPrimary
+                    }
+                    CompressStatTile(
+                        label = impactLabel,
+                        value = impactValue,
+                        valueColor = impactColor,
                         modifier = Modifier.weight(1f),
                     )
                 }
                 Spacer(Modifier.height(10.dp))
                 val spaceColor = if (scanning) CronosCyan else if (fits) Success else Danger
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(spaceColor.copy(alpha = 0.10f))
                         .border(0.8.dp, spaceColor.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = when {
                             scanning -> "Checking free space…"
-                            fits -> "Fits safely · Peak ${formatBytes(peakNeeded)} / Free ${formatBytes(freeBytes)}"
-                            else -> "Low space · Needs ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} reserve)"
+                            !fits -> "Low space · Needs ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} reserve)"
+                            isTrueShrinkInPlace -> "Shrink in place · Peak ${formatBytes(peakNeeded)} · Frees ~${formatBytes(reclaimedBytes)}"
+                            !keepSources && reclaimedBytes > 0L -> "Peak ${formatBytes(peakNeeded)} · Frees ~${formatBytes(reclaimedBytes)} after packing"
+                            !keepSources -> "Peak ${formatBytes(peakNeeded)} · Replaces originals after packing"
+                            else -> "Fits safely · Needs ${formatBytes(peakNeeded)} / Free ${formatBytes(freeBytes)}"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (scanning) TextSecondary else spaceColor,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
+                    if (!scanning && !fits && !keepSources && !isTrueShrinkInPlace && isSingleDirectory && format != ArchiveFormat.Zip && password.isEmpty() && split.bytes == 0L) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Tip: Switch to ZIP for journaled shrink-in-place on low storage.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                        )
+                    }
                 }
             }
 
             ArchiveSectionLabel("Compression Settings")
 
-            // Decluttered Settings Card
+            // Overhauled Settings Card: full-width sliding segmented bars with zero clipping
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -474,54 +579,116 @@ fun CompressDialog(
                     singleLine = true,
                 )
 
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
+                Spacer(Modifier.height(12.dp))
 
-                Text("FORMAT", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ArchiveFormat.entries) { f ->
-                        GlassChip(text = f.label, selected = format == f) { switchFormat(f) }
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "FORMAT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = formatCapabilityHint(format),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-
-                if (format != ArchiveFormat.Tar) {
-                    Spacer(Modifier.height(10.dp))
-                    Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
-                    Spacer(Modifier.height(10.dp))
-
-                    Text("COMPRESSION LEVEL", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(CompressionLevel.entries) { lvl ->
-                            GlassChip(text = lvl.label, selected = level == lvl) { level = lvl }
+                Spacer(Modifier.height(8.dp))
+                CompressSegmentedBar(
+                    options = ArchiveFormat.entries.map { it.id to it.label },
+                    selectedKey = format.id,
+                    enabled = !busy,
+                    onSelect = { id ->
+                        ArchiveFormat.entries.firstOrNull { it.id == id }?.let { chosen ->
+                            if (chosen != format) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                switchFormat(chosen)
+                            }
                         }
-                    }
-                    if (level == CompressionLevel.Extreme) {
-                        Spacer(Modifier.height(5.dp))
-                        Text(
-                            text = when (format) {
-                                ArchiveFormat.SevenZ -> "LZMA2 Ultra (level 9) — max ratio."
-                                ArchiveFormat.Rar -> "RAR5 Solid Ultra (level 5) — max ratio."
-                                ArchiveFormat.Zip -> if (isTrueShrinkInPlace) {
-                                    "Shrink-in-place ZIP uses max Deflate (level 9)."
-                                } else {
-                                    "Zstandard (level 19) — ultra-tight ZIP."
+                    },
+                )
+
+                AnimatedVisibility(
+                    visible = format != ArchiveFormat.Tar,
+                    enter = fadeIn(tween(170)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
+                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(12.dp))
+                        Box(Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "COMPRESSION",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = levelEngineHint(format, level, isTrueShrinkInPlace),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CronosCyan,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        CompressSegmentedBar(
+                            options = CompressionLevel.entries.map { it.name to it.label },
+                            selectedKey = level.name,
+                            enabled = !busy,
+                            onSelect = { key ->
+                                CompressionLevel.entries.firstOrNull { it.name == key }?.let { chosen ->
+                                    if (chosen != level) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        level = chosen
+                                    }
                                 }
-                                else -> "Maximum Gzip (level 9)."
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CronosCyan,
+                        )
+                        Spacer(Modifier.height(7.dp))
+                        CompressionStrengthMeter(
+                            activeSteps = CompressionLevel.entries.indexOf(level) + 1,
+                            totalSteps = CompressionLevel.entries.size,
                         )
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
+                Spacer(Modifier.height(12.dp))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
                 Spacer(Modifier.height(10.dp))
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .bounceClick(enabled = !busy, pressedScale = 0.98f) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            keepSources = !keepSources
+                        }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Keep source files",
@@ -530,27 +697,29 @@ fun CompressDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (keepSources) {
-                                "Standard mode — originals stay untouched."
-                            } else if (isTrueShrinkInPlace) {
-                                "Shrinks in place — frees space as files pack."
-                            } else {
-                                "Deletes source files once packing finishes."
+                            text = when {
+                                keepSources -> "Originals stay untouched after packing."
+                                isTrueShrinkInPlace -> "Journaled shrink-in-place — verifies & frees space as files pack."
+                                format == ArchiveFormat.Zip -> "Safely deletes originals once packing finishes."
+                                else -> "Deletes originals after archive finishes (live shrink-in-place is ZIP-only)."
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
+                            color = if (isTrueShrinkInPlace) Success else TextSecondary,
                         )
                     }
                     Spacer(Modifier.width(10.dp))
                     Switch(
                         checked = keepSources,
                         enabled = !busy,
-                        onCheckedChange = { keepSources = it },
+                        onCheckedChange = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            keepSources = it
+                        },
                     )
                 }
 
                 Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(0.6.dp).background((if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f))))
+                Box(Modifier.fillMaxWidth().height(0.6.dp).background(dividerColor))
                 Spacer(Modifier.height(8.dp))
 
                 // Collapsible Advanced section (Password + Split Volumes)
@@ -603,13 +772,23 @@ fun CompressDialog(
                             )
                             Spacer(Modifier.height(10.dp))
                         }
-                        Text("SPLIT VOLUMES", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "SPLIT VOLUMES",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.8.sp,
+                        )
                         Spacer(Modifier.height(6.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(splitPresets) { preset ->
-                                GlassChip(text = preset.label, selected = split == preset) { split = preset }
-                            }
-                        }
+                        SplitPresetGrid(
+                            presets = splitPresets,
+                            selected = split,
+                            enabled = !busy,
+                            onSelect = { chosen ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                split = chosen
+                            },
+                        )
                     }
                 }
             }
@@ -650,7 +829,7 @@ fun CompressDialog(
                     progress = { frac },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                     color = CronosCyan,
-                    trackColor = Color.White.copy(alpha = 0.10f),
+                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f),
                 )
                 Spacer(Modifier.height(5.dp))
                 val cur = progress?.current?.takeIf { it.isNotBlank() }
@@ -694,6 +873,214 @@ fun CompressDialog(
                     )
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun CompressStatTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val animatedValueColor by animateColorAsState(
+        targetValue = valueColor,
+        animationSpec = tween(180),
+        label = "compressStatColor",
+    )
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(GlassWhite.copy(alpha = 0.05f))
+            .border(
+                width = 0.8.dp,
+                color = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(16.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            color = animatedValueColor,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun CompressSegmentedBar(
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    if (options.isEmpty()) return
+    val fgSelected = onAccentColor()
+    val selectedIdx = options.indexOfFirst { it.first == selectedKey }.coerceAtLeast(0)
+    val animatedIdx by animateFloatAsState(
+        targetValue = selectedIdx.toFloat(),
+        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 460f) else tween(0),
+        label = "compressSegSlide",
+    )
+    val trackBorder = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(GlassWhite.copy(alpha = 0.06f))
+            .border(0.8.dp, trackBorder, RoundedCornerShape(14.dp))
+            .padding(3.dp),
+    ) {
+        val slotWidth = maxWidth / options.size
+        val slotPx = with(LocalDensity.current) { slotWidth.toPx() }
+        val pillBrush = remember(CronosBlue, CronosCyan) {
+            Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+        }
+
+        Box(
+            modifier = Modifier
+                .width(slotWidth)
+                .height(34.dp)
+                .graphicsLayer { translationX = animatedIdx * slotPx }
+                .padding(horizontal = 1.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(pillBrush),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { (key, label) ->
+                val selected = key == selectedKey
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) fgSelected else TextSecondary,
+                    animationSpec = tween(150),
+                    label = "compressSegLabel",
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .bounceClick(enabled = enabled, pressedScale = 0.94f) { onSelect(key) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = labelColor,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompressionStrengthMeter(
+    activeSteps: Int,
+    totalSteps: Int,
+) {
+    val inactiveColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (i in 1..totalSteps) {
+            val active = i <= activeSteps
+            val segColor by animateColorAsState(
+                targetValue = when {
+                    !active -> inactiveColor
+                    i == totalSteps -> CronosCyan
+                    else -> CronosBlue.copy(alpha = 0.65f + (i.toFloat() / totalSteps.toFloat()) * 0.35f)
+                },
+                animationSpec = tween(180),
+                label = "strengthStep",
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(segColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SplitPresetGrid(
+    presets: List<SplitPreset>,
+    selected: SplitPreset,
+    enabled: Boolean,
+    onSelect: (SplitPreset) -> Unit,
+) {
+    val rows = remember(presets) { presets.chunked(4) }
+    val fgSelected = onAccentColor()
+    val pillBrush = remember(CronosBlue, CronosCyan) {
+        Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+    }
+    val borderInactive = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEach { rowPresets ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                rowPresets.forEach { preset ->
+                    val isSelected = preset == selected
+                    val bgMod = if (isSelected) {
+                        Modifier.background(pillBrush)
+                    } else {
+                        Modifier
+                            .background(GlassWhite.copy(alpha = 0.06f))
+                            .border(0.8.dp, borderInactive, RoundedCornerShape(11.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .then(bgMod)
+                            .bounceClick(enabled = enabled, pressedScale = 0.94f) { onSelect(preset) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) fgSelected else TextSecondary,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                repeat(4 - rowPresets.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 }
