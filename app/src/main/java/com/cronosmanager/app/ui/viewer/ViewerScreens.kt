@@ -487,7 +487,8 @@ private fun readPhotoMeta(path: String): List<Pair<String, String>> {
             ?: exif.getAttribute(ExifInterface.TAG_DATETIME)?.takeIf { it.isNotBlank() }
         if (taken != null) rows.add("Taken" to taken)
         val fNum = exif.getAttribute(ExifInterface.TAG_F_NUMBER)?.takeIf { it.isNotBlank() }?.let { "f/$it" }
-        val iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.takeIf { it.isNotBlank() }?.let { "ISO $it" }
+        val isoRaw = exif.getAttribute("ISOSpeedRatings")?.takeIf { it.isNotBlank() } ?: exif.getAttribute("PhotographicSensitivity")?.takeIf { it.isNotBlank() }
+        val iso = isoRaw?.let { "ISO $it" }
         val exp = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.toDoubleOrNull()?.let { sec ->
             if (sec > 0.0 && sec < 1.0) "1/${(1.0 / sec).toInt()}s" else "${sec}s"
         }
