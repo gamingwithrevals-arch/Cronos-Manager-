@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.FileClipboard
 import androidx.compose.animation.core.animateDpAsState
 import com.cronosmanager.app.util.hasArchiveSignature
 import com.cronosmanager.app.ui.viewer.ViewerTypes
@@ -417,7 +418,12 @@ private class SelectionState {
     var sourcePaneIndex by mutableStateOf<Int?>(null)
     var clipboard: Clip?
         get() = FileClipboardStore.clip
-        set(value) { FileClipboardStore.clip = value }
+        set(value) {
+            FileClipboardStore.clip = value
+            val singleLocal = value?.paths?.singleOrNull()?.takeIf { !SafStorage.isSaf(it) }
+            FileClipboard.path = singleLocal
+            FileClipboard.cut = singleLocal != null && value.cut
+        }
 }
 
 private data class Clip(val paths: List<String>, val cut: Boolean)
