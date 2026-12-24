@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.animation.core.animateDpAsState
 import com.cronosmanager.app.util.hasArchiveSignature
 import com.cronosmanager.app.ui.viewer.ViewerTypes
 import com.cronosmanager.app.ui.viewer.MediaKinds
@@ -1002,6 +1003,7 @@ fun FileManagerScreen(
     var pendingXapkPreview by remember { mutableStateOf<XapkBundlePreview?>(null) }
     val archiveClip by ArchiveClipboard.clip.collectAsState()
     var pastingArchiveClip by remember { mutableStateOf(false) }
+    var pasteBarExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
         val (loadedBm, loadedVols) = withContext(Dispatchers.IO) {
@@ -2081,7 +2083,7 @@ fun FileManagerScreen(
         var lastClip by remember { mutableStateOf<Clip?>(null) }
         if (sel.clipboard != null) lastClip = sel.clipboard
         AnimatedVisibility(
-            visible = sel.clipboard != null,
+            visible = sel.clipboard != null && !sel.selecting,
             enter = cronosDockEnter(),
             exit = cronosDockExit(),
         ) {
@@ -2093,12 +2095,17 @@ fun FileManagerScreen(
                         cut = clip.cut,
                         destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
                         canPaste = activePane.category == null,
-                        onPaste = { pasteClipboard() },
+                        onPaste = {
+                            pasteBarExpanded = false
+                            pasteClipboard()
+                        },
                         onRemovePath = ::removeFromClipboard,
                         onCancel = {
+                            pasteBarExpanded = false
                             sel.clipboard = null
                             message = "Queue cleared."
                         },
+                        onExpandedChange = { pasteBarExpanded = it },
                     )
                 }
             }
@@ -2107,7 +2114,7 @@ fun FileManagerScreen(
         var lastArchiveClip by remember { mutableStateOf<ArchivePickClip?>(null) }
         if (archiveClip != null) lastArchiveClip = archiveClip
         AnimatedVisibility(
-            visible = archiveClip != null && sel.clipboard == null,
+            visible = archiveClip != null && sel.clipboard == null && !sel.selecting,
             enter = cronosDockEnter(),
             exit = cronosDockExit(),
         ) {
@@ -2181,9 +2188,11 @@ fun FileManagerScreen(
                         },
                         onRemovePath = { ArchiveClipboard.removeEntry(it) },
                         onCancel = {
+                            pasteBarExpanded = false
                             ArchiveClipboard.clear()
                             message = "Archive clipboard cleared."
                         },
+                        onExpandedChange = { pasteBarExpanded = it },
                     )
                 }
             }
@@ -2329,11 +2338,14 @@ fun FileManagerScreen(
     } else {
         Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 12.dp)
     }
+    val hasPasteBar = (sel.clipboard != null || archiveClip != null) && !sel.selecting
+    LaunchedEffect(hasPasteBar) {
+        if (!hasPasteBar) pasteBarExpanded = false
+    }
     val showFab = granted &&
         activePane.category == null &&
         !sel.selecting &&
-        sel.clipboard == null &&
-        archiveClip == null &&
+        !(hasPasteBar && pasteBarExpanded) &&
         activeTransfer == null &&
         !searchOpen &&
         editingTextItem == null &&
@@ -2341,12 +2353,26 @@ fun FileManagerScreen(
         activeDiffPair == null
     val fabHost = LocalFloatingFabHost.current
     val showFabState = rememberUpdatedState(showFab)
+    val hasPasteBarState = rememberUpdatedState(hasPasteBar)
     val isWideState = rememberUpdatedState(isWideLayout)
     val isCompactState = rememberUpdatedState(isCompactHeight)
     val fabDraw: @Composable BoxScope.(HazeState?) -> Unit = { sharedHaze ->
         val fabVisible = showFabState.value
+        val fabHasPasteBar = hasPasteBarState.value
         val fabWide = isWideState.value
         val fabCompact = isCompactState.value
+        val targetFabBottom = when {
+            fabHasPasteBar && fabWide && fabCompact -> 146.dp
+            fabHasPasteBar -> 160.dp
+            fabWide && fabCompact -> 10.dp
+            fabWide -> 14.dp
+            else -> 92.dp
+        }
+        val fabBottomPad by animateDpAsState(
+            targetValue = targetFabBottom,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+            label = "fabBottomPad",
+        )
         val fabSize = if (fabWide && fabCompact) 50.dp else 56.dp
         val fabHazeStyle = remember(AppPrefs.themeMode, IsLightTheme, CronosBlue, CronosBlueDeep) {
             when {
@@ -2414,11 +2440,7 @@ fun FileManagerScreen(
                 .navigationBarsPadding()
                 .padding(
                     end = if (fabWide) 22.dp else 18.dp,
-                    bottom = when {
-                        fabWide && fabCompact -> 10.dp
-                        fabWide -> 14.dp
-                        else -> 92.dp
-                    },
+                    bottom = fabBottomPad,
                 ),
             enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.82f),
             exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
@@ -3185,8 +3207,11 @@ fun FileManagerScreen(
                     showQuickNewFolder = false
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
-                            if (SafStorage.isSaf(here)) SafTree.createFolder(context, Uri.parse(here), name).map { name }
-                            else FileOperations.createFolder(File(here), name).map { it.name }
+                            when {
+                                SafStorage.isSaf(here) -> SafTree.createFolder(context, Uri.parse(here), name).map { name }
+                                needsPrivilegedStage(here) -> PrivilegedFileAccess.createFolder(File(here, name).absolutePath).map { name }
+                                else -> FileOperations.createFolder(File(here), name).map { it.name }
+                            }
                         }
                         result.onSuccess {
                             if (!SafStorage.isSaf(here)) RecentHighlightStore.mark(File(here, it).absolutePath)
@@ -3494,7 +3519,12 @@ private fun PaneView(
                                                         when {
                                                             sel.selecting -> {
                                                                 toggleSelect(sel, item.path)
-                                                                sel.sourcePaneIndex = if (sel.selected.isEmpty()) null else paneIndex
+                                                                if (sel.selected.isEmpty()) {
+                                                                    sel.selecting = false
+                                                                    sel.sourcePaneIndex = null
+                                                                } else {
+                                                                    sel.sourcePaneIndex = paneIndex
+                                                                }
                                                             }
                                                             item.directory -> onNavigate(item.path)
                                                             else -> onOpenFile(item)
@@ -3568,7 +3598,7 @@ private fun PaneView(
                                                 color = TextPrimary,
                                                 fontWeight = FontWeight.Medium,
                                                 maxLines = 2,
-                                                minLines = 1,
+                                                minLines = 2,
                                                 textAlign = TextAlign.Center,
                                                 overflow = TextOverflow.Ellipsis,
                                                 lineHeight = 15.sp,
@@ -3619,10 +3649,30 @@ private fun PaneView(
                                     when {
                                         sel.selecting -> {
                                             toggleSelect(sel, item.path)
-                                            sel.sourcePaneIndex = if (sel.selected.isEmpty()) null else paneIndex
+                                            if (sel.selected.isEmpty()) {
+                                                sel.selecting = false
+                                                sel.sourcePaneIndex = null
+                                            } else {
+                                                sel.sourcePaneIndex = paneIndex
+                                            }
                                         }
                                         item.directory -> onNavigate(item.path)
                                         else -> onOpenFile(item)
+                                    }
+                                },
+                                onIconTap = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    RecentHighlightStore.clear(item.path)
+                                    if (compact) onActivate()
+                                    if (!sel.selecting) {
+                                        sel.selecting = true
+                                    }
+                                    toggleSelect(sel, item.path)
+                                    if (sel.selected.isEmpty()) {
+                                        sel.selecting = false
+                                        sel.sourcePaneIndex = null
+                                    } else {
+                                        sel.sourcePaneIndex = paneIndex
                                     }
                                 },
                                 onMore = {
@@ -4532,9 +4582,14 @@ private fun PasteBar(
     onPaste: () -> Unit,
     onRemovePath: (String) -> Unit,
     onCancel: () -> Unit,
+    onExpandedChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) { onExpandedChange(expanded) }
+    DisposableEffect(Unit) {
+        onDispose { onExpandedChange(false) }
+    }
     val accent = if (cut) CronosBlue else CronosCyan
     val count = paths.size
 
@@ -5072,6 +5127,7 @@ private fun UpRow(compact: Boolean, onClick: () -> Unit) {
 }
 
 private val EntryRowShape = RoundedCornerShape(12.dp)
+private val EntryThumbShape = RoundedCornerShape(10.dp)
 private val EntryBadgeShape = RoundedCornerShape(6.dp)
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -5086,6 +5142,7 @@ private fun EntryRow(
     subtitle: String,
     divider: Boolean,
     onTap: () -> Unit,
+    onIconTap: () -> Unit,
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -5136,16 +5193,43 @@ private fun EntryRow(
                 .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = if (compact) 8.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (selecting) {
-                Icon(
-                    imageVector = if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = null,
-                    tint = if (checked) CronosCyan else TextSecondary,
-                    modifier = Modifier.size(if (compact) 16.dp else 19.dp),
-                )
-                Spacer(Modifier.width(6.dp))
+            val thumbSize = if (compact) 28.dp else 36.dp
+            Box(
+                modifier = Modifier
+                    .size(thumbSize)
+                    .clip(EntryThumbShape)
+                    .combinedClickable(
+                        onClick = onIconTap,
+                        onLongClick = onMore,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                FileThumb(item = item, size = thumbSize)
+                if (selecting) {
+                    if (checked) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(CronosBlue.copy(alpha = 0.84f))
+                                .border(1.3.dp, CronosCyan, EntryThumbShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Selected",
+                                tint = Color.White,
+                                modifier = Modifier.size(if (compact) 16.dp else 20.dp),
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .border(1.1.dp, TextSecondary.copy(alpha = 0.45f), EntryThumbShape),
+                        )
+                    }
+                }
             }
-            FileThumb(item = item, size = if (compact) 28.dp else 36.dp)
             Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5235,8 +5319,11 @@ private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: ()
                     val typed = name.trim()
                     scope.launch {
                         val created = withContext(Dispatchers.IO) {
-                            if (SafStorage.isSaf(dir)) SafTree.createFile(context, Uri.parse(dir), typed).map { typed }
-                            else FileTools.createFile(File(dir), typed).map { it.name }
+                            when {
+                                SafStorage.isSaf(dir) -> SafTree.createFile(context, Uri.parse(dir), typed).map { typed }
+                                needsPrivilegedStage(dir) -> PrivilegedFileAccess.createFile(File(dir, typed).absolutePath).map { typed }
+                                else -> FileTools.createFile(File(dir), typed).map { it.name }
+                            }
                         }
                         busy = false
                         onResult(
