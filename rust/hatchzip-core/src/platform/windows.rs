@@ -1008,6 +1008,10 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
+pub fn decode_ahead_bytes() -> u64 {
+    DECODE_AHEAD_BYTES
+}
+
 /// A batch's finished files are flushed together at its commit, on many
 /// threads, instead of one at a time as each is finished. Formats decoded
 /// on one thread (a compressed tar, a solid 7z block, RAR) otherwise wait

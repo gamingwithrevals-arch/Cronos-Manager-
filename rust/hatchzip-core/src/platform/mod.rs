@@ -552,7 +552,7 @@ pub fn defers_flush(mode: Option<u32>) -> bool {
 
 /// How many files [`flush_files`] flushes at once. A flush mostly waits for
 /// the drive, and an SSD answers many at a time.
-const FLUSH_THREADS: usize = 32;
+const FLUSH_THREADS: usize = if cfg!(target_os = "android") { 8 } else { 32 };
 
 /// Flushes every file in `files`, reopened by its path with [`flush_open`],
 /// several at a time, as [`stage_file`] flushes a file written for `out`.

@@ -282,8 +282,14 @@ pub const DECODE_AHEAD_BYTES: u64 = if cfg!(target_pointer_width = "64") {
     96 << 20
 };
 
-/// Linux flushes a batch with one `syncfs`, and Android each file as it is
-/// finished: nothing is left for the commit to flush file by file.
+#[cfg(target_os = "linux")]
+pub fn decode_ahead_bytes() -> u64 {
+    DECODE_AHEAD_BYTES
+}
+
+/// Linux flushes a batch with one `syncfs`; Android overrides this in `android.rs`
+/// to defer per-file flushes into a parallel batch commit.
+#[cfg(target_os = "linux")]
 pub const DEFER_FILE_SYNC: bool = false;
 
 /// How many threads write the large files of a unit decoded on one, for

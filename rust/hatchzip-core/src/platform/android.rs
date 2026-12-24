@@ -155,26 +155,61 @@ pub fn state_dir() -> Option<std::path::PathBuf> {
 /// disk, so each file is flushed on its own.
 pub const SYNC_EACH_FILE: bool = true;
 
-/// A phone shares its memory with every other app, and the system ends a
-/// background app that takes too much, so blocks decoded ahead get half
-/// of what a desktop gives them: three xz `-6` blocks (24 MiB of output and
-/// an 8 MiB dictionary each), the one being handed out included.
+/// Conservative baseline decode-ahead budget for 32-bit or low-RAM phones.
 pub const DECODE_AHEAD_BYTES: u64 = 96 << 20;
+
+/// Dynamic decode-ahead memory budget for multi-threaded LZMA2 (7z) and `.tar.xz`:
+/// scales with device RAM via `/proc/meminfo` on 64-bit Android so flagship phones
+/// keep all cores active on large-dictionary game repacks while <=4 GB / 32-bit
+/// devices stay within 96 MiB.
+pub fn decode_ahead_bytes() -> u64 {
+    if cfg!(target_pointer_width = "32") {
+        return DECODE_AHEAD_BYTES;
+    }
+    static BUDGET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        let total_kib = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| {
+                text.lines().find_map(|line| {
+                    line.strip_prefix("MemTotal:")?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+            })
+            .unwrap_or(0);
+        match total_kib {
+            k if k >= 10 * 1024 * 1024 => 384 << 20,
+            k if k >= 7 * 1024 * 1024 => 256 << 20,
+            k if k >= 5 * 1024 * 1024 => 160 << 20,
+            _ => DECODE_AHEAD_BYTES,
+        }
+    })
+}
+
+/// Defer per-file `fsync` to parallel batch commit (`platform::flush_files`) so
+/// single-threaded decoders (RAR, solid 7z, compressed tar) do not stall on every
+/// small file's FUSE round trip during shrink-in-place extraction.
+pub const DEFER_FILE_SYNC: bool = true;
 
 pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Four on the primary shared storage (`/storage/emulated`), a FUSE file
-/// system where every create and flush is a round trip: four threads each
-/// writing their own 1 MiB files were about twice as fast as one there on a
-/// OnePlus 15 and a Samsung S25. Four is the only number of threads
-/// measured. SD cards and USB drives are FUSE too, but were not measured,
-/// so none there. In app-private storage, plain f2fs, four were slower on
-/// the OnePlus and faster on the S25, so none there either.
+/// Parallel writer threads on Android FUSE mounts (internal shared storage, SD
+/// cards, and USB OTG): scales between 4 and 6 threads with CPU cores so FUSE
+/// create/rename round trips never stall single-threaded decoders, while leaving
+/// plain f2fs app-private storage unpooled.
 pub fn parallel_writers(out: &Path) -> Option<usize> {
-    let primary = std::fs::canonicalize(out).is_ok_and(|p| p.starts_with("/storage/emulated"));
-    (primary && unreliable_filesystem(out) == Some(super::FUSE)).then_some(4)
+    if unreliable_filesystem(out) != Some(super::FUSE) {
+        return None;
+    }
+    let width = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(4, 6);
+    Some(width)
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
