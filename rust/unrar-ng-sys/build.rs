@@ -101,7 +101,7 @@ fn main() {
     let mut build = cc::Build::new();
     build
         .cpp(true) // Switch to C++ library compilation.
-        .opt_level_str("s")
+        .opt_level_str("3")
         .std("c++14")
         .flag_if_supported("-ffunction-sections")
         .flag_if_supported("-fdata-sections")
