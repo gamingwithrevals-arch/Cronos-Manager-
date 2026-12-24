@@ -40,6 +40,36 @@ opt-level = 3
 [profile.release.package.sha2]
 opt-level = 3
 
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.zstd-safe]
+opt-level = 3
+
+[profile.release.package.zstd-sys]
+opt-level = 3
+
+[profile.release.package.libbz2-rs-sys]
+opt-level = 3
+
+[profile.release.package.sevenz-rust2]
+opt-level = 3
+
+[profile.release.package.rars]
+opt-level = 3
+
+[profile.release.package.zip]
+opt-level = 3
+
+[profile.release.package.cbc]
+opt-level = 3
+
+[profile.release.package.pbkdf2]
+opt-level = 3
+
+[profile.release.package.hatchzip-core]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 2
 
