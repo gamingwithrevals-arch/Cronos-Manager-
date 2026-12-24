@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui
 
+import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import com.cronosmanager.app.ui.components.ChromeVisibilityHost
 import android.Manifest
@@ -172,6 +173,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val cacheProgress by CacheCleaner.progress.collectAsState()
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
+    val lanTransferState by LanTransferManager.state.collectAsState()
     val animateNav = true
 
     var wasRunning by remember { mutableStateOf(false) }
@@ -205,7 +207,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         Routes.Settings -> MainTab.Settings
         else -> null
     }
-    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || activeCompression != null || cacheProgress?.running == true
+    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || activeCompression != null || cacheProgress?.running == true || lanTransferState.active
     KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null || activeCompression != null)
 
     LaunchedEffect(homeExitArmed) {
