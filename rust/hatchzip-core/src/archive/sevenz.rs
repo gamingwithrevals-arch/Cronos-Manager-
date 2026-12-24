@@ -1140,7 +1140,7 @@ impl SevenZWorker<'_> {
             crate::engine::cores(),
             self.fmt.archive.blocks.len(),
             held,
-            crate::platform::DECODE_AHEAD_BYTES,
+            crate::platform::decode_ahead_bytes(),
         )
     }
 }

@@ -696,7 +696,7 @@ impl Ahead {
     /// Queues blocks from `from` on, while memory allows.
     fn top_up(&mut self, blocks: &[Block], from: usize) {
         self.next = self.next.max(from);
-        let budget = crate::platform::DECODE_AHEAD_BYTES;
+        let budget = crate::platform::decode_ahead_bytes();
         let mut held: u64 = self.queue.iter().map(|q| q.1).sum();
         while self.queue.len() <= AHEAD_THREADS {
             let Some(b) = blocks.get(self.next) else {
@@ -727,7 +727,7 @@ impl Ahead {
     /// Starts the pool: as many workers as cores, at most [`AHEAD_THREADS`],
     /// and no more than blocks of `cost` fit in memory at once.
     fn start(&mut self, cost: u64) -> bool {
-        let fit = (crate::platform::DECODE_AHEAD_BYTES / cost.max(1)).max(1) as usize;
+        let fit = (crate::platform::decode_ahead_bytes() / cost.max(1)).max(1) as usize;
         let n = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(AHEAD_THREADS)
