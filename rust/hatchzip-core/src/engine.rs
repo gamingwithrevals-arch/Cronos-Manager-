@@ -3183,7 +3183,7 @@ impl OpenFile {
     /// as in [`place`]. A file only staged here is durable once
     /// `platform::sync_batch` has run for `out`, which every point and
     /// commit does before the journal claims the file.
-    fn finish(self, job: &Job, out: &Path, flush: bool) -> Result<()> {
+    fn finish(self, job: &Job, out: &Path, flush: bool, sync_file: bool) -> Result<()> {
         if self.written != self.item.size {
             bail!("it is smaller than the archive records");
         }
@@ -3192,8 +3192,8 @@ impl OpenFile {
             self.file.set_modified(t)?;
         }
         platform::apply_mode(&self.file, self.item.mode)?;
-        let defer = platform::defers_flush(self.item.mode);
-        if platform::SYNC_EACH_FILE && !defer {
+        let defer = sync_file && platform::defers_flush(self.item.mode);
+        if sync_file && platform::SYNC_EACH_FILE && !defer {
             platform::stage_file(&self.file, out)?;
         }
         drop(self.file);
@@ -3581,6 +3581,7 @@ impl Run<'_> {
                     0 => self.stream_solid(next, walk, reclaims, &out, None, &*on_bytes),
                     _ => writers::run(
                         width,
+                        !self.journal.keep,
                         self.job.unflushed(),
                         self.job.mark(),
                         &*on_bytes,
@@ -3796,63 +3797,52 @@ impl Run<'_> {
         } = extracted;
         let batch = &self.job.units[start..end];
         let damaged = self.job.take_found();
-        // The journal must never claim a file that a power cut could still
-        // take back, since its archive bytes are about to be truncated.
-        self.job
-            .flush_finished(out, self.journal.resume.is_none())?;
-        if platform::SYNC_EACH_FILE {
-            // Links are only recorded here and made at the end, so their
-            // folders may not exist yet. A folder the batch created through
-            // its files' paths was itself made inside another one, whose
-            // entry for it must reach the disk too: a power cut would
-            // otherwise lose the folder with every file the journal is
-            // about to claim. Walk up to the output folder, as the
-            // streaming points already do.
-            let mut dirs: HashSet<PathBuf> = HashSet::new();
-            // An entry lost to damage wrote nothing, so the folder it would
-            // have gone into may not be there.
-            let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
-            for it in batch
-                .iter()
-                .flat_map(|u| &u.items)
-                .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
-                .filter(|it| !lost(it))
-            {
-                for parent in out.join(&it.path).ancestors().skip(1) {
-                    dirs.insert(parent.to_path_buf());
-                    if parent == out {
-                        break;
+        // When the archive is kept untouched, nothing is truncated and OS page-cache
+        // writes match normal extractors at full flash speed; shrink-in-place always
+        // flushes every file and parent folder before claiming a batch in the journal.
+        if !self.journal.keep {
+            self.job
+                .flush_finished(out, self.journal.resume.is_none())?;
+            if platform::SYNC_EACH_FILE {
+                let mut dirs: HashSet<PathBuf> = HashSet::new();
+                let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
+                for it in batch
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|it| matches!(it.kind, Kind::File | Kind::Dir))
+                    .filter(|it| !lost(it))
+                {
+                    for parent in out.join(&it.path).ancestors().skip(1) {
+                        dirs.insert(parent.to_path_buf());
+                        if parent == out {
+                            break;
+                        }
                     }
                 }
+                for d in &dirs {
+                    fsutil::stage_dir(d, out)?;
+                }
             }
-            for d in &dirs {
-                fsutil::stage_dir(d, out)?;
-            }
+            let folders: Vec<PathBuf> = folders.unwrap_or_else(|| {
+                let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
+                let all: BTreeSet<PathBuf> = batch
+                    .iter()
+                    .flat_map(|u| &u.items)
+                    .filter(|it| !lost(it))
+                    .filter_map(|it| {
+                        let at = out.join(&it.path);
+                        match it.kind {
+                            Kind::File => Some(at.parent()?.to_path_buf()),
+                            Kind::Dir => Some(at),
+                            _ => None,
+                        }
+                    })
+                    .filter(|dir| dir.starts_with(out))
+                    .collect();
+                all.into_iter().collect()
+            });
+            sync_written(out, folders.iter().map(PathBuf::as_path))?;
         }
-        // Last: where files and folders are only staged as they are
-        // finished, this is what makes them durable.
-        // A stream's resume points flushed what came before the last one.
-        // A folder entry counts as well as its parent: one that is a mount
-        // point gets its attributes on the mounted file system.
-        let folders: Vec<PathBuf> = folders.unwrap_or_else(|| {
-            let lost = |it: &&Item| damaged.iter().any(|d| d.saved == 0 && d.path == it.path);
-            let all: BTreeSet<PathBuf> = batch
-                .iter()
-                .flat_map(|u| &u.items)
-                .filter(|it| !lost(it))
-                .filter_map(|it| {
-                    let at = out.join(&it.path);
-                    match it.kind {
-                        Kind::File => Some(at.parent()?.to_path_buf()),
-                        Kind::Dir => Some(at),
-                        _ => None,
-                    }
-                })
-                .filter(|dir| dir.starts_with(out))
-                .collect();
-            all.into_iter().collect()
-        });
-        sync_written(out, folders.iter().map(PathBuf::as_path))?;
         crash_point("after-extract");
 
         // Other programs on the computer, antivirus software above all, can
@@ -4348,12 +4338,14 @@ impl Run<'_> {
             file.set_modified(t)?;
         }
         platform::apply_mode(&file, item.mode)?;
-        file.sync_all()?;
+        if !self.journal.keep {
+            file.sync_all()?;
+        }
         drop(file);
         // From here a crash leaves the finished file under its real name
         // while the journal still holds the last point; `open_part` takes it
         // back as the part file.
-        place(part, dest, self.job.shared, flush_names)?;
+        place(part, dest, self.job.shared, !self.journal.keep && flush_names)?;
         let written = reads_back.then(|| stretch.written(item, At::Final, owner_cannot_read(item)));
         Ok(Some(Extracted {
             links: Vec::new(),
@@ -4464,8 +4456,9 @@ impl Run<'_> {
         let unit = self.job.units[i].start;
         let end = self.job.unit_end(i);
         let step = stream_step();
+        let sync_files = !self.journal.keep;
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.paths, out);
+        let flush_names = sync_files && names_need_flush(&self.paths, out);
         // Files finished since the last point, to read back at the next.
         let mut written = Vec::new();
         // With the output on another disk, freeing the archive's space
@@ -4708,7 +4701,7 @@ impl Run<'_> {
                     let parent = match f {
                         Open::Here(f) => {
                             let parent = f.dest.parent().map(Path::to_path_buf);
-                            f.finish(&self.job, out, flush_names).with_context(what)?;
+                            f.finish(&self.job, out, flush_names, sync_files).with_context(what)?;
                             parent
                         }
                         Open::Pooled(f) => {
@@ -4825,34 +4818,33 @@ impl Run<'_> {
         written: &[Written],
         unit_end: u64,
     ) -> Result<Option<Punch>> {
-        if let Some(f) = open {
-            f.file
-                .sync_all()
-                .context("flushing the extracted file to disk")?;
-            dirs.extend(f.part.parent().map(Path::to_path_buf));
-        }
-        self.job
-            .flush_finished(out, self.journal.resume.is_none())?;
-        if platform::SYNC_EACH_FILE {
-            // Files are flushed or staged by now; their names live in the
-            // folders, which may be new themselves.
-            let mut done = HashSet::new();
-            for d in dirs.drain() {
-                let mut dir = Some(d.as_path());
-                while let Some(d) = dir {
-                    if !done.insert(d.to_path_buf()) {
-                        break;
+        if !self.journal.keep {
+            if let Some(f) = open {
+                f.file
+                    .sync_all()
+                    .context("flushing the extracted file to disk")?;
+                dirs.extend(f.part.parent().map(Path::to_path_buf));
+            }
+            self.job
+                .flush_finished(out, self.journal.resume.is_none())?;
+            if platform::SYNC_EACH_FILE {
+                let mut done = HashSet::new();
+                for d in dirs.drain() {
+                    let mut dir = Some(d.as_path());
+                    while let Some(d) = dir {
+                        if !done.insert(d.to_path_buf()) {
+                            break;
+                        }
+                        fsutil::stage_dir(d, out)?;
+                        if d == out {
+                            break;
+                        }
+                        dir = d.parent();
                     }
-                    fsutil::stage_dir(d, out)?;
-                    if d == out {
-                        break;
-                    }
-                    dir = d.parent();
                 }
             }
+            sync_written(out, dirs.iter().map(PathBuf::as_path))?;
         }
-        // After the folders, as in `commit`.
-        sync_written(out, dirs.iter().map(PathBuf::as_path))?;
         dirs.clear();
         crash_point("stream-after-sync");
 
@@ -5038,6 +5030,7 @@ impl Run<'_> {
             let on_bytes = &*self.progress.on_bytes;
             writers::run(
                 width,
+                !self.journal.keep,
                 self.job.unflushed(),
                 self.job.mark(),
                 on_bytes,
@@ -5090,8 +5083,9 @@ impl Run<'_> {
         pool: Option<&Pool>,
     ) -> Result<Option<Extracted>> {
         let on_bytes = &*self.progress.on_bytes;
+        let sync_files = !self.journal.keep;
         let reads_back = self.reads_back();
-        let flush_names = names_need_flush(&self.paths, out);
+        let flush_names = sync_files && names_need_flush(&self.paths, out);
         if self.job.format.serial() {
             let mut sink = DiskSink {
                 out,
@@ -5103,6 +5097,7 @@ impl Run<'_> {
                 only: self.job.selection(),
                 shared: self.job.shared,
                 flush_names,
+                sync_files,
                 watch: Watch::over(&self.job),
                 pool,
             };
@@ -5141,6 +5136,7 @@ impl Run<'_> {
                         only: self.job.selection(),
                         shared: self.job.shared,
                         flush_names,
+                        sync_files,
                         watch: Watch::over(&self.job),
                         pool,
                     };
@@ -6724,6 +6720,8 @@ struct DiskSink<'a> {
     shared: bool,
     /// Whether a finished file flushes its new name; see [`names_need_flush`].
     flush_names: bool,
+    /// Whether file durability flushes (`fsync`) are required (false when keeping the archive).
+    sync_files: bool,
     watch: Watch<'a>,
     /// Threads that write the large files, when the batch has them.
     pool: Option<&'a Pool<'a>>,
@@ -6932,7 +6930,7 @@ impl DiskSink<'_> {
         }
         // A deferred flush reopens the file by its new name, which flushes
         // that name as well.
-        let defer = platform::defers_flush(item.mode);
+        let defer = self.sync_files && platform::defers_flush(item.mode);
         let flush = self.flush_names && !defer;
         if let Err(e) = place(&part, &dest, self.shared, flush) {
             let _ = fs::remove_file(&part);
@@ -6959,7 +6957,7 @@ impl DiskSink<'_> {
         part: &Path,
     ) -> Result<()> {
         let job = self.watch.job;
-        let flush = self.flush_names && !platform::defers_flush(item.mode);
+        let flush = self.flush_names && !(self.sync_files && platform::defers_flush(item.mode));
         let mut file = pool.start(item, dest, part, self.out, self.shared, flush, false)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         let sent = self.pump(item, data, &mut tally, &mut |bytes| {
@@ -7062,7 +7060,7 @@ impl DiskSink<'_> {
             dst.set_modified(t)?;
         }
         platform::apply_mode(&dst, item.mode)?;
-        if platform::SYNC_EACH_FILE && !platform::defers_flush(item.mode) {
+        if self.sync_files && platform::SYNC_EACH_FILE && !platform::defers_flush(item.mode) {
             // Durable once the commit has run `platform::sync_batch`.
             platform::stage_file(&dst, self.out)?;
         }

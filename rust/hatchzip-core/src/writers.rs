@@ -140,6 +140,8 @@ struct Task {
     out: PathBuf,
     shared: bool,
     flush: bool,
+    /// Whether file durability flushes (`fsync`) are required (false when keeping the archive).
+    sync_file: bool,
     /// Leave the part file whatever happens. In a stream, a part file can
     /// hold bytes a resume point claims, whose archive bytes are freed.
     keep_part: bool,
@@ -174,6 +176,7 @@ pub(crate) struct Pool<'a> {
     /// Bytes handed to writers and not written yet.
     queued: &'a Arc<AtomicU64>,
     mark: Arc<Mark>,
+    sync_files: bool,
 }
 
 /// The decoder's side of one file being written.
@@ -206,6 +209,7 @@ impl Finished {
 /// failure ([`earlier`]); any other error of `body`'s is returned as it is.
 pub(crate) fn run<R>(
     width: usize,
+    sync_files: bool,
     unflushed: Unflushed,
     mark: Arc<Mark>,
     on_bytes: &(dyn Fn(u64) + Sync),
@@ -228,6 +232,7 @@ pub(crate) fn run<R>(
             failed: &failed,
             queued: &queued,
             mark,
+            sync_files,
         };
         let result = body(&pool);
         // No more files: each writer ends once it has finished its own.
@@ -292,6 +297,7 @@ impl Pool<'_> {
             out: out.to_path_buf(),
             shared,
             flush,
+            sync_file: self.sync_files,
             keep_part,
             mark: Arc::clone(&self.mark),
             chunks: rx,
@@ -564,7 +570,12 @@ fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) ->
                 return Ended::Held;
             }
             Msg::Sync(reply) => {
-                let _ = reply.send(file.sync_all());
+                let res = if task.sync_file {
+                    file.sync_all()
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(res);
             }
             Msg::Done => return Ended::Done(finish(file, task, unflushed).map_err(lost)),
         }
@@ -657,8 +668,8 @@ fn finish(file: File, task: &Task, unflushed: &Unflushed) -> Result<()> {
         file.set_modified(t)?;
     }
     platform::apply_mode(&file, task.item.mode)?;
-    let defer = platform::defers_flush(task.item.mode);
-    if platform::SYNC_EACH_FILE && !defer {
+    let defer = task.sync_file && platform::defers_flush(task.item.mode);
+    if task.sync_file && platform::SYNC_EACH_FILE && !defer {
         // Durable once the commit has run `platform::sync_batch`.
         platform::stage_file(&file, &task.out)
             .with_context(|| format!("flushing {}", platform::shown_path(&task.part)))?;
@@ -698,7 +709,7 @@ mod tests {
             mtime: None,
         };
         let seen = AtomicU64::new(u64::MAX);
-        let ran = run(2, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), false, false, false)?;
             // A send or `done` that fails says only that the writer let go
             // of the file's channel; the chunks queued in it may still be
@@ -839,7 +850,7 @@ mod tests {
     fn run_returns_a_writer_failure_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran = run(2, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
             file.send(vec![7; 16])?;
             file.done()?.wait();
@@ -854,7 +865,7 @@ mod tests {
     fn run_puts_the_failure_before_its_stand_in() {
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran: Result<()> = run(2, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran: Result<()> = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
             let file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
             file.done()?.wait();
             // The next file is refused with a stand-in.
@@ -867,7 +878,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran: Result<()> = run(2, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran: Result<()> = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
             pool.start(&item, &dest, &part, dir.path(), true, false, false)?
                 .done()?
                 .wait();
