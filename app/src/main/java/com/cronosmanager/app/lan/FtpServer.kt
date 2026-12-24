@@ -1,35 +1,68 @@
 package com.cronosmanager.app.lan
 
-import java.time.ZoneOffset
+import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.Closeable
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.io.OutputStreamWriter
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.StandardSocketOptions
+import java.nio.channels.SelectionKey
+import java.nio.channels.Selector
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 const val TRANSFER_BUFFER = 1024 * 1024
+const val WRITE_COALESCE_BUFFER = 2 * 1024 * 1024
 const val SOCKET_BUFFER = 4 * 1024 * 1024
 const val DEFAULT_MAX_FTP_CONNECTIONS = 8
+private const val SENDFILE_CHUNK = 8L * 1024L * 1024L
 
-private val MLS_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.US).withZone(ZoneOffset.UTC)
+private val MLS_TIME_FMT: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyyMMddHHmmss", Locale.US).withZone(ZoneOffset.UTC)
+
+/** Coordinates per-file upload ownership so a resumed upload safely evicts any dead prior socket before writing. */
+private class UploadCoordinator {
+    private val locks = ConcurrentHashMap<String, Any>()
+    private val activeChannels = ConcurrentHashMap<String, SocketChannel>()
+
+    fun lockFor(path: String): Any = locks.computeIfAbsent(path) { Any() }
+
+    fun evictPrevious(path: String) {
+        activeChannels.remove(path)?.let { old -> runCatching { old.close() } }
+    }
+
+    fun register(path: String, channel: SocketChannel) {
+        activeChannels[path] = channel
+    }
+
+    fun unregister(path: String, channel: SocketChannel) {
+        activeChannels.remove(path, channel)
+    }
+}
 
 class FtpServer(
     private val root: File,
@@ -41,6 +74,7 @@ class FtpServer(
     private val connectionLimit = maxConnections.coerceIn(1, 32)
     private val running = AtomicBoolean(false)
     private val activeConnections = AtomicInteger(0)
+    private val uploadCoordinator = UploadCoordinator()
     private var listener: ServerSocket? = null
     private var workers: ExecutorService? = null
 
@@ -88,6 +122,7 @@ class FtpServer(
                             root = root,
                             requiredPassword = password?.takeIf { it.isNotEmpty() },
                             readOnly = readOnly,
+                            uploads = uploadCoordinator,
                         ).run()
                     } finally {
                         activeConnections.decrementAndGet()
@@ -114,6 +149,7 @@ private class FtpSession(
     private val root: File,
     private val requiredPassword: String?,
     private val readOnly: Boolean,
+    private val uploads: UploadCoordinator,
 ) {
     private val reader = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
     private val writer = BufferedWriter(OutputStreamWriter(control.getOutputStream(), Charsets.UTF_8))
@@ -121,7 +157,7 @@ private class FtpSession(
     private var loggedIn = false
     private var failedAuthAttempts = 0
     private var cwd = "/"
-    private var passive: ServerSocket? = null
+    private var passive: ServerSocketChannel? = null
     private var renameFrom: File? = null
     private var restartOffset = 0L
 
@@ -129,7 +165,7 @@ private class FtpSession(
         try {
             control.tcpNoDelay = true
             control.keepAlive = true
-            control.soTimeout = 600_000
+            control.soTimeout = CONTROL_IDLE_TIMEOUT_MS
             reply(220, "Cronos Manager LAN share ready")
             while (true) {
                 val line = reader.readLine() ?: break
@@ -277,6 +313,12 @@ private class FtpSession(
         }
     }
 
+    private fun isInternalTempName(name: String): Boolean =
+        name.startsWith(".cronos-part-") ||
+            name.startsWith(".cronos-bak-") ||
+            name.endsWith(".cronos-part") ||
+            name.endsWith(".cronos-part.meta")
+
     private fun listFolder(namesOnly: Boolean, argument: String) {
         val path = if (argument.isBlank() || argument.startsWith("-")) cwd else argument
         val folder = target(path)
@@ -292,14 +334,12 @@ private class FtpSession(
         val sorted = children.sortedBy { it.name.lowercase(Locale.ROOT) }
         val text = StringBuilder(sorted.size * 72).apply {
             for (child in sorted) {
-                if (child.name.startsWith(".cronos-part-") || child.name.startsWith(".cronos-bak-") || child.name.endsWith(".cronos-part")) {
-                    continue
-                }
+                if (isInternalTempName(child.name)) continue
                 append(if (namesOnly) child.name else unixLine(child)).append("\r\n")
             }
         }.toString()
-        data("Opening data connection for the listing", "Listing sent") { socket ->
-            val output = socket.getOutputStream()
+        data("Opening data connection for the listing", "Listing sent") { channel ->
+            val output = channel.socket().getOutputStream()
             output.write(text.toByteArray(Charsets.UTF_8))
             output.flush()
         }
@@ -313,15 +353,11 @@ private class FtpSession(
             return
         }
         val entries = dir.listFiles()
-            ?.filterNot {
-                it.name.startsWith(".cronos-part-") ||
-                    it.name.startsWith(".cronos-bak-") ||
-                    it.name.endsWith(".cronos-part")
-            }
+            ?.filterNot { isInternalTempName(it.name) }
             ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase(Locale.US) }))
             .orEmpty()
-        data("Opening MLSD directory listing", "Listing complete") { socket ->
-            val out = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+        data("Opening MLSD directory listing", "Listing complete") { channel ->
+            val out = BufferedWriter(OutputStreamWriter(channel.socket().getOutputStream(), Charsets.UTF_8))
             for (item in entries) {
                 out.write(formatMlsFact(item, item.name))
                 out.write("\r\n")
@@ -362,46 +398,98 @@ private class FtpSession(
             reply(550, "No such file")
             return
         }
-        data("Opening data connection for ${file.name}", "Download complete") { socket ->
-            FileInputStream(file).use { input ->
-                if (offset > 0L) input.channel.position(offset.coerceAtMost(file.length()))
-                pump(input, socket.getOutputStream())
+        data("Opening data connection for ${file.name}", "Download complete") { channel ->
+            sendFileFast(file, offset, channel)
+        }
+    }
+
+    /** Zero-copy kernel sendfile() via FileChannel.transferTo with seamless buffered fallback. */
+    private fun sendFileFast(file: File, offset: Long, socketChannel: SocketChannel) {
+        FileInputStream(file).use { input ->
+            val fc = input.channel
+            val total = fc.size()
+            var pos = offset.coerceIn(0L, total)
+            if (pos >= total) return
+            var zeroReads = 0
+            while (pos < total) {
+                if (Thread.currentThread().isInterrupted) {
+                    throw IOException("Transfer interrupted")
+                }
+                val chunk = minOf(SENDFILE_CHUNK, total - pos)
+                val sent = try {
+                    fc.transferTo(pos, chunk, socketChannel)
+                } catch (_: UnsupportedOperationException) {
+                    -1L
+                }
+                if (sent < 0L) {
+                    fc.position(pos)
+                    pump(input, socketChannel.socket().getOutputStream())
+                    return
+                }
+                if (sent == 0L) {
+                    zeroReads++
+                    if (zeroReads >= 4) {
+                        fc.position(pos)
+                        pump(input, socketChannel.socket().getOutputStream())
+                        return
+                    }
+                    Thread.yield()
+                } else {
+                    zeroReads = 0
+                    pos += sent
+                }
             }
         }
     }
 
     private fun store(argument: String) {
+        val offset = restartOffset
         restartOffset = 0L
         val file = target(argument)
         if (file == null || file.isDirectory || file.parentFile?.isDirectory != true) {
             reply(553, "Cannot write there")
             return
         }
-        val part = File(file.parentFile, ".cronos-part-${System.nanoTime()}-${file.name}")
-        data("Ready to receive ${file.name}", "Upload complete") { socket ->
-            try {
-                FileOutputStream(part).use { output ->
-                    pump(socket.getInputStream(), output)
-                }
-                if (file.exists()) {
-                    val backup = File(file.parentFile, ".cronos-bak-${System.nanoTime()}-${file.name}")
-                    if (!file.renameTo(backup)) {
-                        part.delete()
-                        throw IllegalStateException("Could not safely replace ${file.name}")
+        val part = File(file.parentFile, ".cronos-part-${file.name}")
+        val partKey = part.absolutePath
+        // Evict any stale half-open prior writer on this exact partial file so its lock & FD release cleanly.
+        uploads.evictPrevious(partKey)
+        if (offset > 0L && (!part.isFile || part.length() < offset)) {
+            reply(550, "Cannot resume upload at offset $offset")
+            return
+        }
+        data("Ready to receive ${file.name}", "Upload complete") { channel ->
+            synchronized(uploads.lockFor(partKey)) {
+                uploads.register(partKey, channel)
+                try {
+                    val append = offset > 0L
+                    if (append && part.length() > offset) {
+                        RandomAccessFile(part, "rw").use { it.setLength(offset) }
                     }
-                    if (!part.renameTo(file)) {
-                        backup.renameTo(file)
-                        part.delete()
+                    BufferedOutputStream(FileOutputStream(part, append), WRITE_COALESCE_BUFFER).use { output ->
+                        pump(channel.socket().getInputStream(), output)
+                    }
+                    if (file.exists()) {
+                        val backup = File(file.parentFile, ".cronos-bak-${System.nanoTime()}-${file.name}")
+                        if (!file.renameTo(backup)) {
+                            throw IllegalStateException("Could not safely replace ${file.name}")
+                        }
+                        if (!part.renameTo(file)) {
+                            backup.renameTo(file)
+                            throw IllegalStateException("Could not finalize ${file.name}")
+                        }
+                        backup.delete()
+                    } else if (!part.renameTo(file)) {
                         throw IllegalStateException("Could not finalize ${file.name}")
                     }
-                    backup.delete()
-                } else if (!part.renameTo(file)) {
-                    part.delete()
-                    throw IllegalStateException("Could not finalize ${file.name}")
+                } catch (e: Exception) {
+                    if (part.isFile && part.length() == 0L) {
+                        part.delete()
+                    }
+                    throw e
+                } finally {
+                    uploads.unregister(partKey, channel)
                 }
-            } catch (e: Exception) {
-                part.delete()
-                throw e
             }
         }
     }
@@ -409,14 +497,21 @@ private class FtpSession(
     private fun openPassive() {
         closePassive()
         val bindAddr = control.localAddress
-        val server = ServerSocket(0, 8, bindAddr)
-        runCatching { server.receiveBufferSize = SOCKET_BUFFER }
-        server.soTimeout = 15_000
-        passive = server
-        val address = (bindAddr as? Inet4Address)?.address ?: ByteArray(4)
-        val ip = address.joinToString(",") { (it.toInt() and 0xff).toString() }
-        val port = server.localPort
-        reply(227, "Entering Passive Mode ($ip,${port shr 8},${port and 0xff})")
+        val server = ServerSocketChannel.open()
+        try {
+            server.setOption(StandardSocketOptions.SO_REUSEADDR, true)
+            runCatching { server.setOption(StandardSocketOptions.SO_RCVBUF, SOCKET_BUFFER) }
+            server.bind(InetSocketAddress(bindAddr, 0), 8)
+            server.configureBlocking(false)
+            passive = server
+            val address = (bindAddr as? Inet4Address)?.address ?: ByteArray(4)
+            val ip = address.joinToString(",") { (it.toInt() and 0xff).toString() }
+            val port = (server.localAddress as InetSocketAddress).port
+            reply(227, "Entering Passive Mode ($ip,${port shr 8},${port and 0xff})")
+        } catch (e: Exception) {
+            runCatching { server.close() }
+            reply(425, "Could not open passive port: ${e.message ?: "error"}")
+        }
     }
 
     private fun closePassive() {
@@ -424,7 +519,18 @@ private class FtpSession(
         passive = null
     }
 
-    private fun data(opening: String, done: String, transfer: (Socket) -> Unit) {
+    private fun acceptWithTimeout(listener: ServerSocketChannel, timeoutMs: Long): SocketChannel {
+        Selector.open().use { selector ->
+            listener.register(selector, SelectionKey.OP_ACCEPT)
+            val ready = selector.select(timeoutMs)
+            if (ready <= 0) {
+                throw SocketTimeoutException("Timed out waiting for data connection")
+            }
+            return listener.accept() ?: throw SocketTimeoutException("Data connection closed")
+        }
+    }
+
+    private fun data(opening: String, done: String, transfer: (SocketChannel) -> Unit) {
         val server = passive
         passive = null
         if (server == null) {
@@ -432,26 +538,33 @@ private class FtpSession(
             return
         }
         reply(150, opening)
+        val previousControlTimeout = runCatching { control.soTimeout }.getOrDefault(CONTROL_IDLE_TIMEOUT_MS)
+        runCatching { control.soTimeout = 0 }
         try {
             server.use { listener ->
-                listener.accept().use { socket ->
-                    socket.soTimeout = 180_000
+                acceptWithTimeout(listener, DATA_ACCEPT_TIMEOUT_MS).use { channel ->
+                    channel.configureBlocking(true)
+                    val socket = channel.socket()
+                    socket.soTimeout = DATA_READ_TIMEOUT_MS
                     socket.tcpNoDelay = true
                     socket.keepAlive = true
                     runCatching { socket.sendBufferSize = SOCKET_BUFFER }
                     runCatching { socket.receiveBufferSize = SOCKET_BUFFER }
-                    transfer(socket)
+                    transfer(channel)
                 }
             }
             reply(226, done)
         } catch (e: Exception) {
             reply(426, "Transfer stopped: ${e.message ?: "connection closed"}")
+        } finally {
+            runCatching { control.soTimeout = previousControlTimeout }
         }
     }
 
     private fun pump(input: InputStream, output: OutputStream) {
         val buffer = ByteArray(TRANSFER_BUFFER)
         while (true) {
+            if (Thread.currentThread().isInterrupted) throw IOException("Transfer interrupted")
             val read = input.read(buffer)
             if (read < 0) break
             output.write(buffer, 0, read)
@@ -508,5 +621,8 @@ private class FtpSession(
 
     companion object {
         private const val MAX_FAILED_LOGINS = 5
+        private const val CONTROL_IDLE_TIMEOUT_MS = 600_000
+        private const val DATA_ACCEPT_TIMEOUT_MS = 15_000L
+        private const val DATA_READ_TIMEOUT_MS = 60_000
     }
 }

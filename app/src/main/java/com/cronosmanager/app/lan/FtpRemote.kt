@@ -1,23 +1,24 @@
 package com.cronosmanager.app.lan
 
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.Closeable
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.SocketFactory
 import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
-import org.apache.commons.net.ftp.FTPReply
-import java.io.EOFException
-import java.net.SocketException
-import java.net.SocketTimeoutException
 import org.apache.commons.net.ftp.FTPConnectionClosedException
+import org.apache.commons.net.ftp.FTPReply
 
 data class RemoteEntry(
     val name: String,
@@ -70,7 +71,8 @@ class FtpRemote(
     private fun newClient(): FTPClient = FTPClient().apply {
         setSocketFactory(FastSocketFactory())
         connectTimeout = 10_000
-        defaultTimeout = 60_000
+        defaultTimeout = 45_000
+        setDataTimeout(Duration.ofSeconds(45))
         controlEncoding = "UTF-8"
         setBufferSize(TRANSFER_BUFFER)
     }
@@ -81,7 +83,7 @@ class FtpRemote(
             client = newClient()
             try {
                 client.connect(host, port)
-                client.soTimeout = 180_000
+                client.soTimeout = 60_000
                 client.setTcpNoDelay(true)
                 client.setKeepAlive(true)
                 if (!FTPReply.isPositiveCompletion(client.replyCode)) {
@@ -117,6 +119,7 @@ class FtpRemote(
     }
 
     private fun isTransientNetworkError(e: IOException): Boolean {
+        if (e is AuthRejectedException) return false
         if (e is SocketException || e is SocketTimeoutException || e is EOFException || e is FTPConnectionClosedException) {
             return true
         }
@@ -126,7 +129,17 @@ class FtpRemote(
             msg.contains("timed out") ||
             msg.contains("closed") ||
             msg.contains("unreachable") ||
+            msg.contains("interrupted") ||
+            msg.contains("incomplete") ||
             !client.isConnected
+    }
+
+    private fun sleepInterruptible(ms: Long, cancelled: AtomicBoolean?) {
+        val deadline = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < deadline) {
+            if (cancelled?.get() == true) throw IOException("Transfer cancelled.")
+            Thread.sleep(50L)
+        }
     }
 
     private fun <T> withRetry(cancelled: AtomicBoolean? = null, action: () -> T): T {
@@ -141,88 +154,333 @@ class FtpRemote(
                 lastError = e
                 if (attempt < 3) {
                     runCatching { reconnect() }
-                    val delayMs = 350L * attempt
-                    val deadline = System.currentTimeMillis() + delayMs
-                    while (System.currentTimeMillis() < deadline) {
-                        if (cancelled?.get() == true) throw IOException("Transfer cancelled.")
-                        Thread.sleep(50L)
-                    }
+                    sleepInterruptible(350L * attempt, cancelled)
                 }
             }
         }
         throw lastError ?: IOException("The transfer failed.")
     }
 
-    fun currentDirectory(): String = client.printWorkingDirectory() ?: "/"
+    fun currentDirectory(): String = withRetry { client.printWorkingDirectory() ?: "/" }
+
+    fun remoteSize(remotePath: String): Long = runCatching {
+        val code = client.sendCommand("SIZE", remotePath)
+        if (!FTPReply.isPositiveCompletion(code)) return@runCatching -1L
+        val reply = client.replyString?.trim().orEmpty()
+        reply.substringAfter(' ', "").trim().toLongOrNull() ?: -1L
+    }.getOrDefault(-1L)
 
     fun list(dir: String): List<RemoteEntry> = withRetry {
         val files = client.listFiles(dir) ?: throw IOException("Could not read $dir")
         files
-            .filter { it.name.isNotEmpty() && it.name != "." && it.name != ".." && !it.name.endsWith(".cronos-part") }
+            .filter {
+                it.name.isNotEmpty() &&
+                    it.name != "." &&
+                    it.name != ".." &&
+                    !it.name.startsWith(".cronos-part-") &&
+                    !it.name.startsWith(".cronos-bak-") &&
+                    !it.name.endsWith(".cronos-part") &&
+                    !it.name.endsWith(".cronos-part.meta")
+            }
             .map { RemoteEntry(it.name, remoteJoin(dir, it.name), it.isDirectory, it.size) }
             .sortedWith(compareBy<RemoteEntry>({ !it.directory }, { it.name.lowercase() }))
     }
 
+    /**
+     * Resumable high-speed download:
+     * - Streams into `<target>.cronos-part` with a 2 MB write-coalescing buffer (FUSE-friendly).
+     * - Verifies a sidecar `.meta` tag (`remotePath|size`) so partial files never cross-contaminate.
+     * - Auto-reconnects & resumes via FTP `REST <offset>` up to 8 times on Wi-Fi hiccups.
+     * - Protects finished multi-GB files if a router drops the idle control socket right at 100%.
+     */
     fun download(
         remotePath: String,
         target: File,
+        expectedSize: Long = -1L,
         cancelled: AtomicBoolean,
-        onChunk: (Long) -> Unit,
-    ) = withRetry(cancelled) {
-        val part = File(target.parentFile, "${target.name}.cronos-part")
-        val input = client.retrieveFileStream(remotePath)
-            ?: throw IOException("Could not read $remotePath")
-        try {
-            input.use { source ->
-                FileOutputStream(part).use { out ->
-                    copy(source, out, cancelled, onChunk)
-                }
+        onResumeBaseline: (Long) -> Unit = {},
+        onStatus: (String?) -> Unit = {},
+        onFileBytes: (Long) -> Unit,
+    ) {
+        val part = partFileFor(target)
+        val meta = metaFileFor(target)
+        val remoteExpected = if (expectedSize > 0L) expectedSize else remoteSize(remotePath)
+        val expectedSignature = "$remotePath|$remoteExpected"
+
+        if (part.isFile) {
+            val savedSig = runCatching { meta.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim() }.getOrNull()
+            val invalidSize = remoteExpected > 0L && part.length() > remoteExpected
+            val mismatchedMeta = savedSig != null && savedSig != expectedSignature
+            if (invalidSize || mismatchedMeta) {
+                part.delete()
+                meta.delete()
             }
-            if (!client.completePendingCommand()) {
-                throw IOException("Download of $remotePath did not finish.")
-            }
-            if (target.exists()) {
-                val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
-                val backedUp = target.renameTo(backup)
-                if (!backedUp && !target.delete()) {
-                    throw IOException("Could not replace ${target.name}.")
-                }
-                if (!part.renameTo(target)) {
-                    if (backedUp) backup.renameTo(target)
-                    throw IOException("Could not save ${target.name}.")
-                }
-                if (backedUp) backup.delete()
-            } else if (!part.renameTo(target)) {
-                throw IOException("Could not save ${target.name}.")
-            }
-        } catch (e: Exception) {
-            part.delete()
-            runCatching { client.abort() }
-            throw e
         }
+        if (remoteExpected > 0L) {
+            runCatching { meta.writeText(expectedSignature, Charsets.UTF_8) }
+        }
+
+        val buffer = ByteArray(TRANSFER_BUFFER)
+        var lastError: IOException? = null
+
+        for (attempt in 1..MAX_TRANSFER_ATTEMPTS) {
+            if (cancelled.get()) {
+                part.delete()
+                meta.delete()
+                throw IOException("Transfer cancelled.")
+            }
+
+            var existing = if (part.isFile) part.length() else 0L
+            if (remoteExpected > 0L && existing == remoteExpected) {
+                if (remoteSize(remotePath) == remoteExpected) {
+                    onResumeBaseline(existing)
+                    finalizeDownload(part, meta, target)
+                    onStatus(null)
+                    return
+                } else {
+                    part.delete()
+                    existing = 0L
+                }
+            }
+
+            try {
+                if (attempt > 1) {
+                    onStatus("Reconnecting & resuming… (retry ${attempt - 1}/${MAX_TRANSFER_ATTEMPTS - 1})")
+                    reconnect()
+                } else if (existing > 0L) {
+                    onStatus("Resuming partial download…")
+                }
+
+                client.restartOffset = existing
+                var input = client.retrieveFileStream(remotePath)
+                if (input == null && existing > 0L) {
+                    // Server may not support REST; cleanly fall back to full download from byte 0.
+                    client.restartOffset = 0L
+                    part.delete()
+                    existing = 0L
+                    if (!client.isConnected) reconnect()
+                    input = client.retrieveFileStream(remotePath)
+                }
+                if (input == null) {
+                    throw SocketException("Could not open stream for $remotePath (FTP ${client.replyCode})")
+                }
+
+                onResumeBaseline(existing)
+                if (existing == 0L) onStatus(null)
+
+                var writtenTotal = existing
+                var cleanEof = false
+                try {
+                    input.use { source ->
+                        BufferedOutputStream(FileOutputStream(part, existing > 0L), WRITE_COALESCE_BUFFER).use { out ->
+                            while (true) {
+                                if (cancelled.get()) throw CancelledTransferException()
+                                val read = source.read(buffer)
+                                if (read < 0) {
+                                    cleanEof = true
+                                    break
+                                }
+                                out.write(buffer, 0, read)
+                                writtenTotal += read
+                                onFileBytes(writtenTotal)
+                                if (existing > 0L && writtenTotal > existing) {
+                                    onStatus(null)
+                                    existing = 0L
+                                }
+                            }
+                            out.flush()
+                        }
+                    }
+                } catch (_: CancelledTransferException) {
+                    part.delete()
+                    meta.delete()
+                    runCatching { client.abort() }
+                    throw IOException("Transfer cancelled.")
+                }
+
+                val pendingOk = runCatching { client.completePendingCommand() }.getOrDefault(false)
+                val onDisk = part.length()
+
+                if (!pendingOk) {
+                    // Protect completed multi-GB downloads if a router dropped the idle control NAT entry at 100%.
+                    val recoveredAt100 = cleanEof && remoteExpected > 0L && onDisk == remoteExpected && runCatching {
+                        reconnect()
+                        remoteSize(remotePath) == remoteExpected
+                    }.getOrDefault(false)
+                    if (!recoveredAt100) {
+                        throw SocketException("Transfer interrupted at $onDisk bytes.")
+                    }
+                }
+
+                if (remoteExpected > 0L && onDisk < remoteExpected) {
+                    throw SocketException("Incomplete download ($onDisk / $remoteExpected bytes).")
+                }
+
+                finalizeDownload(part, meta, target)
+                onStatus(null)
+                return
+            } catch (e: IOException) {
+                if (cancelled.get()) {
+                    part.delete()
+                    meta.delete()
+                    runCatching { client.abort() }
+                    throw IOException("Transfer cancelled.")
+                }
+                if (!isTransientNetworkError(e)) {
+                    throw e
+                }
+                lastError = e
+                runCatching { client.disconnect() }
+                if (attempt < MAX_TRANSFER_ATTEMPTS) {
+                    val waitMs = RETRY_BACKOFF_MS[(attempt - 1).coerceAtMost(RETRY_BACKOFF_MS.lastIndex)]
+                    onStatus("Wi-Fi hiccup — resuming in ${waitMs / 1000}s (retry $attempt/${MAX_TRANSFER_ATTEMPTS - 1})")
+                    sleepInterruptible(waitMs, cancelled)
+                }
+            }
+        }
+
+        val saved = if (part.isFile) part.length() else 0L
+        val keepHint = if (saved > 0L) " Partial file kept — reconnect and tap Receive to resume." else ""
+        throw IOException((lastError?.message ?: "Connection lost.") + keepHint, lastError)
     }
 
+    private fun finalizeDownload(part: File, meta: File, target: File) {
+        if (target.exists()) {
+            val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
+            val backedUp = target.renameTo(backup)
+            if (!backedUp && !target.delete()) {
+                throw IOException("Could not replace ${target.name}.")
+            }
+            if (!part.renameTo(target)) {
+                if (backedUp) backup.renameTo(target)
+                throw IOException("Could not save ${target.name}.")
+            }
+            if (backedUp) backup.delete()
+        } else if (!part.renameTo(target)) {
+            throw IOException("Could not save ${target.name}.")
+        }
+        meta.delete()
+    }
+
+    /**
+     * Resumable high-speed upload:
+     * - Checks server `.cronos-part-<name>` via `SIZE` and resumes with `REST <offset>` on drops.
+     * - Streams through a 2 MB buffered reader and auto-retries up to 8 times on Wi-Fi hiccups.
+     */
     fun upload(
         source: File,
         remotePath: String,
         cancelled: AtomicBoolean,
-        onChunk: (Long) -> Unit,
-    ) = withRetry(cancelled) {
-        val output = client.storeFileStream(remotePath)
-            ?: throw IOException("Could not write $remotePath")
-        try {
-            output.use { target ->
-                FileInputStream(source).use { input ->
-                    copy(input, target, cancelled, onChunk)
+        onResumeBaseline: (Long) -> Unit = {},
+        onStatus: (String?) -> Unit = {},
+        onFileBytes: (Long) -> Unit,
+    ) {
+        val totalSize = source.length()
+        val remoteName = remotePath.substringAfterLast('/')
+        val remotePartPath = remoteJoin(remoteParent(remotePath), ".cronos-part-$remoteName")
+        val buffer = ByteArray(TRANSFER_BUFFER)
+        var lastError: IOException? = null
+
+        for (attempt in 1..MAX_TRANSFER_ATTEMPTS) {
+            if (cancelled.get()) {
+                runCatching { delete(remotePartPath) }
+                throw IOException("Transfer cancelled.")
+            }
+
+            try {
+                if (attempt > 1) {
+                    onStatus("Reconnecting & resuming upload… (retry ${attempt - 1}/${MAX_TRANSFER_ATTEMPTS - 1})")
+                    reconnect()
+                    if (totalSize > 0L && remoteSize(remotePath) == totalSize) {
+                        onResumeBaseline(totalSize)
+                        onStatus(null)
+                        return
+                    }
+                }
+
+                val remoteExisting = remoteSize(remotePartPath).takeIf { it in 1L until totalSize } ?: 0L
+                var offset = remoteExisting
+                client.restartOffset = offset
+                var output = client.storeFileStream(remotePath)
+                if (output == null && offset > 0L) {
+                    client.restartOffset = 0L
+                    offset = 0L
+                    if (!client.isConnected) reconnect()
+                    output = client.storeFileStream(remotePath)
+                }
+                if (output == null) {
+                    throw SocketException("Could not open upload stream for $remotePath (FTP ${client.replyCode})")
+                }
+
+                onResumeBaseline(offset)
+                if (offset > 0L) onStatus("Resuming upload…") else onStatus(null)
+
+                var sentTotal = offset
+                var cleanEof = false
+                try {
+                    output.use { targetStream ->
+                        FileInputStream(source).use { rawIn ->
+                            if (offset > 0L) rawIn.channel.position(offset)
+                            BufferedInputStream(rawIn, WRITE_COALESCE_BUFFER).use { input ->
+                                while (true) {
+                                    if (cancelled.get()) throw CancelledTransferException()
+                                    val read = input.read(buffer)
+                                    if (read < 0) {
+                                        cleanEof = true
+                                        break
+                                    }
+                                    targetStream.write(buffer, 0, read)
+                                    sentTotal += read
+                                    onFileBytes(sentTotal)
+                                    if (offset > 0L && sentTotal > offset) {
+                                        onStatus(null)
+                                        offset = 0L
+                                    }
+                                }
+                            }
+                        }
+                        targetStream.flush()
+                    }
+                } catch (_: CancelledTransferException) {
+                    runCatching { client.abort() }
+                    runCatching {
+                        reconnect()
+                        client.deleteFile(remotePartPath)
+                    }
+                    throw IOException("Transfer cancelled.")
+                }
+
+                val pendingOk = runCatching { client.completePendingCommand() }.getOrDefault(false)
+                if (!pendingOk) {
+                    val finalizedOnServer = cleanEof && totalSize > 0L && runCatching {
+                        reconnect()
+                        remoteSize(remotePath) == totalSize
+                    }.getOrDefault(false)
+                    if (!finalizedOnServer) {
+                        throw SocketException("Upload of ${source.name} interrupted.")
+                    }
+                }
+                onStatus(null)
+                return
+            } catch (e: IOException) {
+                if (cancelled.get()) {
+                    runCatching { client.abort() }
+                    throw IOException("Transfer cancelled.")
+                }
+                if (!isTransientNetworkError(e)) {
+                    throw e
+                }
+                lastError = e
+                runCatching { client.disconnect() }
+                if (attempt < MAX_TRANSFER_ATTEMPTS) {
+                    val waitMs = RETRY_BACKOFF_MS[(attempt - 1).coerceAtMost(RETRY_BACKOFF_MS.lastIndex)]
+                    onStatus("Wi-Fi hiccup — resuming upload in ${waitMs / 1000}s (retry $attempt/${MAX_TRANSFER_ATTEMPTS - 1})")
+                    sleepInterruptible(waitMs, cancelled)
                 }
             }
-            if (!client.completePendingCommand()) {
-                throw IOException("Upload of ${source.name} did not finish.")
-            }
-        } catch (e: Exception) {
-            runCatching { client.abort() }
-            throw e
         }
+
+        throw IOException(lastError?.message ?: "Upload failed after retries.", lastError)
     }
 
     fun mkdir(path: String) = withRetry {
@@ -237,27 +495,19 @@ class FtpRemote(
         if (!client.removeDirectory(path)) throw IOException("Could not remove folder $path")
     }
 
-    private fun copy(
-        input: InputStream,
-        output: OutputStream,
-        cancelled: AtomicBoolean,
-        onChunk: (Long) -> Unit,
-    ) {
-        val buffer = ByteArray(TRANSFER_BUFFER)
-        while (true) {
-            if (cancelled.get()) throw IOException("Transfer cancelled.")
-            val read = input.read(buffer)
-            if (read < 0) break
-            output.write(buffer, 0, read)
-            onChunk(read.toLong())
-        }
-        output.flush()
-    }
-
     override fun close() {
         runCatching { client.logout() }
         runCatching { client.disconnect() }
     }
+
+    companion object {
+        private const val MAX_TRANSFER_ATTEMPTS = 8
+        private val RETRY_BACKOFF_MS = longArrayOf(1000L, 2000L, 3000L, 4000L, 6000L, 8000L, 10000L, 12000L)
+
+        fun partFileFor(target: File): File = File(target.parentFile, "${target.name}.cronos-part")
+        fun metaFileFor(target: File): File = File(target.parentFile, "${target.name}.cronos-part.meta")
+    }
 }
 
 private class AuthRejectedException(message: String) : IOException(message)
+private class CancelledTransferException : IOException("Transfer cancelled.")

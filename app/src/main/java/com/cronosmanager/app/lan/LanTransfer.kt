@@ -1,6 +1,8 @@
 package com.cronosmanager.app.lan
 
 import android.os.Environment
+import android.os.StatFs
+import com.cronosmanager.app.util.formatBytes
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -13,6 +15,7 @@ data class LanProgress(
     val speedBytesPerSec: Double,
     val doneItems: Int,
     val totalItems: Int,
+    val statusNote: String? = null,
 ) {
     val fraction: Float
         get() = when {
@@ -36,6 +39,7 @@ private data class RemoteTreeNode(
 )
 
 object LanTransfer {
+    private const val FREE_SPACE_CUSHION_BYTES = 256L * 1024L * 1024L
     private val cancelled = AtomicBoolean(false)
 
     fun cancel() {
@@ -56,6 +60,17 @@ object LanTransfer {
         destinationDir.mkdirs()
         val trees = entries.map { buildRemoteTree(remote, it) }
         val totalBytes = trees.sumOf { it.totalBytes }
+        val alreadyOnDisk = trees.sumOf { existingPartialBytes(it, destinationDir) }
+        val remainingNeeded = (totalBytes - alreadyOnDisk).coerceAtLeast(0L)
+        if (remainingNeeded > 0L) {
+            val available = runCatching { StatFs(destinationDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            if (available < remainingNeeded + FREE_SPACE_CUSHION_BYTES) {
+                throw IOException(
+                    "Not enough free space on this phone (need ${formatBytes(remainingNeeded)}, have ${formatBytes(available)} free).",
+                )
+            }
+        }
+
         val tracker = SpeedTracker(
             title = if (move) "Moving to phone" else "Receiving",
             totalBytes = totalBytes,
@@ -104,6 +119,20 @@ object LanTransfer {
         tracker.emit(force = true)
     }
 
+    private fun existingPartialBytes(node: RemoteTreeNode, destinationDir: File): Long {
+        val target = uniqueLocal(destinationDir, node.entry.name)
+        if (node.entry.directory) {
+            val existingDir = File(destinationDir, node.entry.name)
+            return if (existingDir.isDirectory) node.children.sumOf { existingPartialBytes(it, existingDir) } else 0L
+        }
+        val part = FtpRemote.partFileFor(target)
+        val meta = FtpRemote.metaFileFor(target)
+        if (!part.isFile || !meta.isFile) return 0L
+        val expectedSig = "${node.entry.path}|${node.entry.size}"
+        val savedSig = runCatching { meta.readText(Charsets.UTF_8).trim() }.getOrNull()
+        return if (savedSig == expectedSig) part.length().coerceAtMost(node.entry.size.coerceAtLeast(0L)) else 0L
+    }
+
     private fun buildRemoteTree(remote: FtpRemote, entry: RemoteEntry): RemoteTreeNode {
         checkCancel()
         if (!entry.directory) {
@@ -129,10 +158,17 @@ object LanTransfer {
                 downloadNode(remote, child, target, tracker)
             }
         } else {
-            tracker.currentFile = entry.name
-            remote.download(entry.path, target, cancelled) { chunk ->
-                tracker.addBytes(chunk)
-            }
+            tracker.beginFile(entry.name)
+            remote.download(
+                remotePath = entry.path,
+                target = target,
+                expectedSize = entry.size,
+                cancelled = cancelled,
+                onResumeBaseline = { baseline -> tracker.setResumeBaseline(baseline) },
+                onStatus = { status -> tracker.setStatus(status) },
+                onFileBytes = { fileBytes -> tracker.updateFileBytes(fileBytes) },
+            )
+            tracker.finishFile(target.length().coerceAtLeast(entry.size.coerceAtLeast(0L)))
         }
         return target
     }
@@ -155,10 +191,16 @@ object LanTransfer {
                 uploadTree(remote, child, target, null, tracker)
             }
         } else {
-            tracker.currentFile = local.name
-            remote.upload(local, target, cancelled) { chunk ->
-                tracker.addBytes(chunk)
-            }
+            tracker.beginFile(local.name)
+            remote.upload(
+                source = local,
+                remotePath = target,
+                cancelled = cancelled,
+                onResumeBaseline = { baseline -> tracker.setResumeBaseline(baseline) },
+                onStatus = { status -> tracker.setStatus(status) },
+                onFileBytes = { fileBytes -> tracker.updateFileBytes(fileBytes) },
+            )
+            tracker.finishFile(local.length().coerceAtLeast(0L))
         }
         return target
     }
@@ -213,39 +255,77 @@ object LanTransfer {
         private val onProgress: (LanProgress) -> Unit,
     ) {
         var currentFile: String = ""
-        var doneBytes: Long = 0L
         var doneItems: Int = 0
+        private var statusNote: String? = null
+        private var completedFilesBytes: Long = 0L
+        private var currentFileBytes: Long = 0L
         private var lastEmitNs = System.nanoTime()
         private var lastSampleBytes = 0L
         private var smoothedSpeed = 0.0
 
-        fun addBytes(chunk: Long) {
-            doneBytes += chunk
+        private val totalDoneBytes: Long
+            get() = completedFilesBytes + currentFileBytes
+
+        fun beginFile(name: String) {
+            currentFile = name
+            currentFileBytes = 0L
+            statusNote = null
+            lastEmitNs = System.nanoTime()
+            lastSampleBytes = totalDoneBytes
+            emit(force = true)
+        }
+
+        /** Sets resume offset cleanly without creating a fake multi-GB/s speed spike. */
+        fun setResumeBaseline(offsetBytes: Long) {
+            currentFileBytes = offsetBytes.coerceAtLeast(0L)
+            lastEmitNs = System.nanoTime()
+            lastSampleBytes = totalDoneBytes
+            emit(force = true)
+        }
+
+        fun setStatus(note: String?) {
+            if (statusNote != note) {
+                statusNote = note
+                emit(force = true)
+            }
+        }
+
+        fun updateFileBytes(bytes: Long) {
+            currentFileBytes = bytes.coerceAtLeast(0L)
             emit(force = false)
+        }
+
+        fun finishFile(finalSize: Long) {
+            completedFilesBytes += finalSize.coerceAtLeast(currentFileBytes)
+            currentFileBytes = 0L
+            statusNote = null
+            emit(force = true)
         }
 
         fun emit(force: Boolean) {
             val nowNs = System.nanoTime()
             val deltaNs = nowNs - lastEmitNs
             if (!force && deltaNs < 120_000_000L) return
+            val done = totalDoneBytes
             if (deltaNs >= 120_000_000L) {
-                val deltaBytes = doneBytes - lastSampleBytes
+                val deltaBytes = done - lastSampleBytes
                 if (deltaBytes >= 0L) {
                     val instant = deltaBytes * 1_000_000_000.0 / deltaNs.toDouble()
                     smoothedSpeed = if (smoothedSpeed <= 0.0) instant else smoothedSpeed * 0.65 + instant * 0.35
                 }
                 lastEmitNs = nowNs
-                lastSampleBytes = doneBytes
+                lastSampleBytes = done
             }
             onProgress(
                 LanProgress(
                     title = title,
                     currentFile = currentFile,
-                    doneBytes = doneBytes,
+                    doneBytes = done,
                     totalBytes = totalBytes,
                     speedBytesPerSec = smoothedSpeed,
                     doneItems = doneItems,
                     totalItems = totalItems,
+                    statusNote = statusNote,
                 ),
             )
         }
