@@ -99,7 +99,12 @@ object LanTransferManager {
                         _state.value = _state.value.copy(progress = p)
                         LanTransferService.updateProgress(appContext, p)
                     }
-                    message = "${if (move) "Moved" else "Saved"} $count item(s) to Download/CronosManager"
+                    val destLabel = if (destinationDir.absolutePath == LanTransfer.inbox().absolutePath) {
+                        "Download/CronosManager"
+                    } else {
+                        destinationDir.name.ifBlank { destinationDir.absolutePath }
+                    }
+                    message = "${if (move) "Moved" else "Saved"} $count item(s) to $destLabel"
                 }
             } catch (e: Exception) {
                 isError = true

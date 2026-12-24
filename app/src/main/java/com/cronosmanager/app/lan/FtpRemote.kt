@@ -1,5 +1,6 @@
 package com.cronosmanager.app.lan
 
+import androidx.compose.runtime.Immutable
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -20,6 +21,7 @@ import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPConnectionClosedException
 import org.apache.commons.net.ftp.FTPReply
 
+@Immutable
 data class RemoteEntry(
     val name: String,
     val path: String,
