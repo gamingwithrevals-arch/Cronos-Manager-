@@ -14,7 +14,7 @@ anyhow = "1.0.104"
 bzip2 = "0.6.1"
 crc32fast = "1.5.3"
 encoding_rs = "0.8.42"
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 fs4 = "1.1.0"
 libz-rs-sys = "0.6.8"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization", "xz"] }
