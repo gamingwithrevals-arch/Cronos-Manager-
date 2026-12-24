@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.lan.LanTransferManager
 import android.Manifest
 import android.content.ClipData
 import android.content.pm.PackageManager
@@ -98,7 +99,6 @@ import com.cronosmanager.app.lan.FtpRemote
 import com.cronosmanager.app.lan.LanProgress
 import com.cronosmanager.app.lan.LanServerService
 import com.cronosmanager.app.lan.LanShare
-import com.cronosmanager.app.lan.LanTransfer
 import com.cronosmanager.app.lan.RemoteEntry
 import com.cronosmanager.app.lan.remoteParent
 import com.cronosmanager.app.ui.components.FastScrollbar
@@ -169,7 +169,9 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var note by remember { mutableStateOf<String?>(null) }
     var noteIsError by remember { mutableStateOf(false) }
     var copiedAddress by remember { mutableStateOf<String?>(null) }
-    var liveProgress by remember { mutableStateOf<LanProgress?>(null) }
+    val bgTransfer by LanTransferManager.state.collectAsState()
+    val liveProgress = bgTransfer.progress
+    val isTransferBusy = busy || bgTransfer.active
 
     var host by remember { mutableStateOf(prefs.getString(KEY_LAST_HOST, "").orEmpty()) }
     var portText by remember {
@@ -185,9 +187,26 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     val remoteListState = rememberLazyListState()
 
-    DisposableEffect(busy) {
-        view.keepScreenOn = busy
+    DisposableEffect(isTransferBusy) {
+        view.keepScreenOn = isTransferBusy
         onDispose { view.keepScreenOn = false }
+    }
+
+    LaunchedEffect(bgTransfer.completedTick) {
+        val msg = bgTransfer.lastMessage
+        if (!msg.isNullOrBlank()) {
+            note = msg
+            noteIsError = bgTransfer.lastError
+            LanTransferManager.clearMessage()
+            if (remote != null && !busy) {
+                runCatching {
+                    val open = remote ?: return@runCatching
+                    val list = withContext(Dispatchers.IO) { open.list(remotePath) }
+                    entries = list
+                    selected = emptySet()
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -209,10 +228,6 @@ fun LanTransferScreen(onBack: () -> Unit) {
         }
     }
 
-    fun postProgress(progress: LanProgress?) {
-        mainHandler.post { liveProgress = progress }
-    }
-
     fun runTask(work: suspend () -> Unit) {
         busy = true
         note = null
@@ -224,7 +239,6 @@ fun LanTransferScreen(onBack: () -> Unit) {
                 note = e.message ?: "Something went wrong."
                 noteIsError = true
             } finally {
-                liveProgress = null
                 busy = false
             }
         }
@@ -289,12 +303,10 @@ fun LanTransferScreen(onBack: () -> Unit) {
     }
 
     fun disconnect() {
-        LanTransfer.cancel()
         remote?.let { closeRemoteAsync(it) }
         remote = null
         entries = emptyList()
         selected = emptySet()
-        liveProgress = null
         note = null
     }
 
@@ -306,38 +318,58 @@ fun LanTransferScreen(onBack: () -> Unit) {
         if (entry.directory) runTask { loadFolder(entry.path) } else toggle(entry)
     }
 
-    fun copyToPhone(move: Boolean) = runTask {
-        val open = remote ?: return@runTask
+    fun copyToPhone(move: Boolean) {
+        if (remote == null) return
         val chosen = entries.filter { it.path in selected }
         if (chosen.isEmpty()) {
             postNote("Select one or more items first.", error = true)
-            return@runTask
+            return
         }
-        val count = withContext(Dispatchers.IO) {
-            LanTransfer.receive(open, chosen, move) { p -> postProgress(p) }
+        val targetPort = portText.trim().toIntOrNull() ?: LanShare.DEFAULT_PORT
+        val started = LanTransferManager.startReceive(
+            context = context,
+            host = host,
+            port = targetPort,
+            password = connectPassword,
+            entries = chosen,
+            move = move,
+        )
+        if (started) {
+            selected = emptySet()
+            note = null
+            noteIsError = false
+        } else {
+            postNote("A LAN transfer is already running.", error = true)
         }
-        postProgress(null)
-        postNote("${if (move) "Moved" else "Saved"} $count item(s) to Download/CronosManager")
-        loadFolder(remotePath)
     }
 
-    fun pasteHere() = runTask {
-        val open = remote ?: return@runTask
+    fun pasteHere() {
+        if (remote == null) return
         val source = FileClipboard.path
         if (source == null) {
             postNote("Copy or cut a file in Files first, then tap Send copied item here.", error = true)
-            return@runTask
+            return
         }
         val cut = FileClipboard.cut
         val localFile = File(source)
         val folder = remotePath
-        withContext(Dispatchers.IO) {
-            LanTransfer.send(open, localFile, folder, cut) { p -> postProgress(p) }
+        val targetPort = portText.trim().toIntOrNull() ?: LanShare.DEFAULT_PORT
+        val started = LanTransferManager.startSend(
+            context = context,
+            host = host,
+            port = targetPort,
+            password = connectPassword,
+            localFile = localFile,
+            remoteDir = folder,
+            move = cut,
+            onCompleteSuccess = { if (cut) FileClipboard.clear() },
+        )
+        if (started) {
+            note = null
+            noteIsError = false
+        } else {
+            postNote("A LAN transfer is already running.", error = true)
         }
-        if (cut) FileClipboard.clear()
-        postProgress(null)
-        postNote("Sent ${localFile.name} to $folder")
-        loadFolder(folder)
     }
 
     Box(
@@ -425,7 +457,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
             exit = cronosDockExit(),
         ) {
             lastProgress?.let { p ->
-                LanProgressCard(progress = p, onCancel = { LanTransfer.cancel() })
+                LanProgressCard(progress = p, onCancel = { LanTransferManager.cancel() })
             }
         }
 
@@ -536,14 +568,14 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     PrimaryButton(
                         text = if (selected.isEmpty()) "Receive" else "Receive (${selected.size})",
                         modifier = Modifier.weight(1f),
-                        enabled = !busy && selected.isNotEmpty(),
+                        enabled = !isTransferBusy && selected.isNotEmpty(),
                         icon = Icons.Rounded.Download,
                         onClick = { copyToPhone(move = false) },
                     )
                     SecondaryButton(
                         text = "Move here",
                         modifier = Modifier.weight(1f),
-                        enabled = !busy && selected.isNotEmpty(),
+                        enabled = !isTransferBusy && selected.isNotEmpty(),
                         onClick = { copyToPhone(move = true) },
                     )
                 }
@@ -1037,9 +1069,9 @@ private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = progress.currentFile,
+                    text = progress.statusNote ?: progress.currentFile,
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
+                    color = if (progress.statusNote != null) Warning else TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

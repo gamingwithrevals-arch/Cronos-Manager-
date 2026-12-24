@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.util.formatDuration
+import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -92,6 +94,7 @@ fun TasksScreen(
     val transfer by LiveTaskStore.transfer.collectAsState()
     val compression by LiveTaskStore.compression.collectAsState()
     val cacheProgress by CacheCleaner.progress.collectAsState()
+    val lanTransfer by LanTransferManager.state.collectAsState()
     val history = viewModel.history
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
@@ -116,7 +119,8 @@ fun TasksScreen(
     val hasTransfer = transfer != null
     val hasCompression = compression != null
     val hasCacheClean = cacheProgress?.running == true
-    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean
+    val hasLanTransfer = lanTransfer.active && lanTransfer.progress != null
+    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean || hasLanTransfer
 
     Box(
         modifier = Modifier
@@ -568,6 +572,46 @@ fun TasksScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = { FileTransfer.cancel() })
+            }
+        }
+
+        lanTransfer.progress?.takeIf { lanTransfer.active }?.let { lp ->
+            val pct = (lp.fraction * 100f).toInt().coerceIn(0, 100)
+            val speedStr = if (lp.speedBytesPerSec > 1024.0) "${formatBytes(lp.speedBytesPerSec.toLong())}/s" else "…"
+            val etaStr = if (lp.etaSeconds > 0L) " · ${formatDuration(lp.etaSeconds)} left" else ""
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "${lp.title} (LAN) · $speedStr",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatusPill(text = "$pct%", color = CronosCyan)
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { lp.fraction },
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    color = CronosCyan,
+                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                )
+                Spacer(Modifier.height(8.dp))
+                val detail = lp.statusNote ?: if (lp.totalBytes > 0L) {
+                    "${formatBytes(lp.doneBytes)} / ${formatBytes(lp.totalBytes)}$etaStr · ${lp.currentFile}"
+                } else {
+                    lp.currentFile
+                }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (lp.statusNote != null) Warning else TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(12.dp))
+                SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = { LanTransferManager.cancel() })
             }
         }
 
