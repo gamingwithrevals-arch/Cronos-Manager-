@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 anyhow = "1"
 bzip2 = "0.6.1"
 crc32fast = "1.5"
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 hatchzip-core = { path = "../hatchzip-core", features = ["rar"] }
 jni = "0.21.1"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization", "encoder", "xz"] }
