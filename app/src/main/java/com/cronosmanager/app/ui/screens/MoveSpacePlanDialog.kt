@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
 import com.cronosmanager.app.ui.components.glassTrackColor
 import android.content.Context
 import android.net.Uri
@@ -75,11 +76,16 @@ private data class MoveSpaceStats(
     val fileCount: Int,
     val freeBytes: Long?,
     val reserveBytes: Long,
+    val sameVolume: Boolean,
 ) {
-    val peakWithReserve: Long get() = largestFileBytes + reserveBytes
+    val peakNeededBytes: Long get() = if (sameVolume) largestFileBytes else totalBytes
+    val freeAfterBytes: Long? get() = freeBytes?.let { free ->
+        if (sameVolume) free else (free - totalBytes).coerceAtLeast(0L)
+    }
+    val peakWithReserve: Long get() = peakNeededBytes + reserveBytes
     val fitsWithReserve: Boolean get() = freeBytes?.let { peakWithReserve <= it } == true
-    val fitsTight: Boolean get() = freeBytes?.let { largestFileBytes <= it && !fitsWithReserve } == true
-    val cannotFit: Boolean get() = freeBytes?.let { largestFileBytes > it } == true
+    val fitsTight: Boolean get() = freeBytes?.let { peakNeededBytes <= it && !fitsWithReserve } == true
+    val cannotFit: Boolean get() = freeBytes?.let { peakNeededBytes > it } == true
     val capacityUnknown: Boolean get() = freeBytes == null
 }
 
@@ -190,7 +196,7 @@ fun MoveSpacePlanDialog(
 
         // Segmented visual space bar matching Archive Space Plan
         val totalBar = maxOf(current.freeBytes ?: 0L, current.peakWithReserve, 1L).toFloat()
-        val peakFrac = (current.largestFileBytes.toFloat() / totalBar).coerceIn(0f, 1f)
+        val peakFrac = (current.peakNeededBytes.toFloat() / totalBar).coerceIn(0f, 1f)
         val reserveFrac = (current.reserveBytes.toFloat() / totalBar).coerceIn(0f, (1f - peakFrac).coerceAtLeast(0f))
 
         Box(
@@ -234,7 +240,7 @@ fun MoveSpacePlanDialog(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SpaceLegendDot(if (current.cannotFit) Danger else CronosCyan, "Peak ${formatBytes(current.largestFileBytes)}")
+            SpaceLegendDot(if (current.cannotFit) Danger else CronosCyan, "${if (current.sameVolume) "Peak" else "Needs"} ${formatBytes(current.peakNeededBytes)}")
             SpaceLegendDot(Warning, "Reserve ${formatBytes(current.reserveBytes)}")
             SpaceLegendDot(GlassWhite.copy(alpha = 0.65f), "Free ${current.freeBytes?.let(::formatBytes) ?: "Unknown"}")
         }
@@ -245,15 +251,15 @@ fun MoveSpacePlanDialog(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SpaceStatTile(
-                label = "PEAK NEEDED",
-                value = formatBytes(current.largestFileBytes),
+                label = if (current.sameVolume) "PEAK NEEDED" else "SPACE NEEDED",
+                value = formatBytes(current.peakNeededBytes),
                 sub = "With reserve: ${formatBytes(current.peakWithReserve)}",
                 valueColor = if (current.cannotFit) Danger else TextPrimary,
                 modifier = Modifier.weight(1f),
             )
             SpaceStatTile(
                 label = "FREE AFTER",
-                value = current.freeBytes?.let(::formatBytes) ?: "Unknown",
+                value = current.freeAfterBytes?.let(::formatBytes) ?: "Unknown",
                 sub = "Moving: ${formatBytes(current.totalBytes)} · ${current.fileCount} ${if (current.fileCount == 1) "file" else "files"}",
                 valueColor = if (current.cannotFit) Danger else if (current.fitsTight) Warning else Success,
                 modifier = Modifier.weight(1f),
@@ -263,14 +269,20 @@ fun MoveSpacePlanDialog(
         Spacer(Modifier.height(10.dp))
         Text(
             text = when {
-                current.cannotFit ->
+                current.cannotFit && current.sameVolume ->
                     "Largest single file (${formatBytes(current.largestFileBytes)}) exceeds available space (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space before moving."
+                current.cannotFit ->
+                    "Total size (${formatBytes(current.totalBytes)}) exceeds free space on the destination drive (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space on the destination first."
                 current.capacityUnknown ->
                     "This storage provider does not report free space. Moving may fail if the destination is full. Each source file is removed after its copy succeeds."
-                current.fitsTight ->
+                current.fitsTight && current.sameVolume ->
                     "Fits, but temporarily dips into your safety reserve while moving the largest file."
+                current.fitsTight ->
+                    "Fits on the destination drive, but leaves less than ${formatBytes(current.reserveBytes)} free afterward."
+                current.sameVolume ->
+                    "Safe to move. Transfers file-by-file on the same storage and frees space after each file."
                 else ->
-                    "Safe to move. Transfers file-by-file and frees space after each file."
+                    "Safe to move to this storage drive. Source files are removed only after each copy finishes."
             },
             style = MaterialTheme.typography.bodySmall,
             color = if (current.cannotFit) Danger else TextSecondary,
@@ -415,7 +427,9 @@ private suspend fun calculateMoveSpaceStats(
     }
 
     val freeBytes = resolveDestinationFreeBytes(context, request.dest)
-    val reserveBytes = 1L * 1024L * 1024L * 1024L
+    val reserveBytes = DEFAULT_KEEP_FREE
+    val destVol = storageVolumeKey(request.dest)
+    val sameVolume = request.paths.all { src -> storageVolumeKey(src) == destVol }
 
     return MoveSpaceStats(
         totalBytes = totalBytes,
@@ -423,7 +437,41 @@ private suspend fun calculateMoveSpaceStats(
         fileCount = fileCount,
         freeBytes = freeBytes,
         reserveBytes = reserveBytes,
+        sameVolume = sameVolume,
     )
+}
+
+private fun storageVolumeKey(location: String): String {
+    val internalRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+    fun classifyPath(path: String): String {
+        val clean = path.trimEnd('/')
+        if (clean == internalRoot || clean.startsWith("$internalRoot/") ||
+            clean == "/sdcard" || clean.startsWith("/sdcard/") ||
+            clean == "/storage/emulated/0" || clean.startsWith("/storage/emulated/0/")
+        ) {
+            return "internal"
+        }
+        if (clean.startsWith("/storage/")) {
+            val vol = clean.removePrefix("/storage/").substringBefore('/')
+            if (vol.isNotBlank()) return "vol:$vol"
+        }
+        return "internal"
+    }
+    if (!SafStorage.isSaf(location)) return classifyPath(location)
+    val uri = Uri.parse(location)
+    val resolved = PinnedStorage.resolveDocumentPath(uri)
+        ?: SafTree.treeUriOf(uri)?.let { PinnedStorage.resolveTreePath(it) }
+    if (resolved != null) return classifyPath(resolved)
+    val authority = uri.authority.orEmpty()
+    // App-hosted SAF providers (e.g. Winlator, Bannerlator, Termux) reside on internal storage,
+    // whereas external document providers (SD/USB/cloud) are distinct storage targets.
+    return if (authority == "com.android.externalstorage.documents") {
+        "saf:external"
+    } else if (authority.contains("mtp", ignoreCase = true) || authority.contains("usb", ignoreCase = true)) {
+        "saf:$authority"
+    } else {
+        "internal"
+    }
 }
 
 private suspend fun scanSafStats(context: Context, docUri: Uri, depth: Int): Triple<Long, Long, Int> {

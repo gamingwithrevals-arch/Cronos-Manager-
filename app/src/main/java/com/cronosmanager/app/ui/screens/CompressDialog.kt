@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import java.nio.file.Files
 import androidx.compose.runtime.produceState
 import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.data.ZipEncryptionMode
@@ -139,6 +140,7 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
     var totalBytes = 0L
     var largestFileBytes = 0L
     fun walk(f: File) {
+        if (Files.isSymbolicLink(f.toPath())) return
         if (f.isDirectory) {
             f.listFiles()?.forEach { walk(it) }
         } else if (f.isFile) {
@@ -480,7 +482,12 @@ fun CompressDialog(
         ArchiveFormat.Rar -> maxOf(largestEstPacked, minOf(estOutputBytes, 256L * 1024L * 1024L)) + shrinkOverhead
         else -> largestEstPacked + shrinkOverhead
     }.coerceAtMost(estOutputBytes)
-    val peakNeeded = if (isTrueShrinkInPlace) shrinkWorkingPeak else estOutputBytes
+    // Split volumes write the full staged archive before splitting into .001/.002 parts.
+    val peakNeeded = when {
+        isTrueShrinkInPlace -> shrinkWorkingPeak
+        split.bytes > 0L -> estOutputBytes * 2L
+        else -> estOutputBytes
+    }
     val requiredTotal = peakNeeded + keepFree
     val fits = freeBytes >= requiredTotal
     val shortByBytes = (requiredTotal - freeBytes).coerceAtLeast(0L)
@@ -674,10 +681,10 @@ fun CompressDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (isTrueShrinkInPlace) {
-                                    "Peak needed: ${formatBytes(peakNeeded)}"
-                                } else {
-                                    "Needs: ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} buffer)"
+                                text = when {
+                                    isTrueShrinkInPlace -> "Peak needed: ${formatBytes(peakNeeded)}"
+                                    split.bytes > 0L -> "Split peak: ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} buffer)"
+                                    else -> "Needs: ${formatBytes(peakNeeded)} (+${formatBytes(keepFree)} buffer)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextPrimary,
