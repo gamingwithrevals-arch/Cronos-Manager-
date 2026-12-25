@@ -944,13 +944,17 @@ impl XzFeed {
     fn take_over(&mut self) -> Result<()> {
         let (_, at) = self.taking.take().expect("a block decoded ahead");
         let b = &self.blocks[self.block];
-        let len = b.uncomp_len as usize;
-        let counted = b.comp_len * at as u64 / len as u64;
+        let len = b.uncomp_len;
+        let counted = if len > 0 {
+            ((b.comp_len as u128 * at as u128) / (len as u128)) as u64
+        } else {
+            0
+        };
         let _ = self
             .storage
             .reads()
             .done
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
                 Some(d.saturating_sub(counted))
             });
         let mut stage = Stage::build(b, self.storage.reader(None), None)?;
