@@ -295,7 +295,7 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(pages) { idx, page ->
+                itemsIndexed(pages, key = { idx, _ -> idx }) { idx, page ->
                     val picked = idx == activePage
                     GlassChip(
                         text = page.title.ifBlank { "Page ${idx + 1}" },
