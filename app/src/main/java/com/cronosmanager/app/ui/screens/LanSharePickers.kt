@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileMove
@@ -48,6 +47,7 @@ import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.CircularProgressIndicator
@@ -515,7 +515,6 @@ internal fun ShareAppsPickerSheet(
 
 @Composable
 internal fun ShareFilesPickerSheet(
-    folderOnly: Boolean,
     alreadyStagedKeys: Set<String>,
     onAdd: (List<StagedShareItem>) -> Unit,
     onDismiss: () -> Unit,
@@ -531,12 +530,12 @@ internal fun ShareFilesPickerSheet(
         PickerQuickDirs.mapNotNull { name -> File(root, name).takeIf { it.isDirectory } }
     }
 
-    LaunchedEffect(currentDir, folderOnly) {
+    LaunchedEffect(currentDir) {
         loading = true
         val showHidden = AppPrefs.showHidden
         entries = withContext(Dispatchers.IO) {
             currentDir.listFiles()
-                ?.filter { f -> (showHidden || !f.name.startsWith(".")) && (!folderOnly || f.isDirectory) }
+                ?.filter { f -> showHidden || !f.name.startsWith(".") }
                 ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
                 ?.map { f -> f to (if (f.isFile) f.length().coerceAtLeast(0L) else 0L) }
                 .orEmpty()
@@ -551,17 +550,24 @@ internal fun ShareFilesPickerSheet(
     }
 
     CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
-        Text(
-            text = if (folderOnly) "Select Folder" else "Select Files",
-            style = MaterialTheme.typography.titleLarge,
-            color = TextPrimary,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = if (folderOnly) "Open a folder or tap Add this folder" else "Tap files to add to your share queue",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary,
-        )
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Files & Folders",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Tap a folder to open · Tap any icon to select",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+            }
+            if (picked.isNotEmpty()) {
+                GlassChip(text = "Clear") { picked = emptyMap() }
+            }
+        }
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier
@@ -601,24 +607,29 @@ internal fun ShareFilesPickerSheet(
                     CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
                 }
                 entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(if (folderOnly) "No subfolders here." else "This folder is empty.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Text("This folder is empty.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     items(entries, key = { it.first.absolutePath }) { (f, size) ->
-                        val st = shareStyleOf(f.name, f.isDirectory)
+                        val isDir = f.isDirectory
+                        val st = shareStyleOf(f.name, isDir)
                         val isSelected = f.absolutePath in picked
                         val isAlready = f.absolutePath in alreadyStagedKeys
+                        val togglePick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            picked = if (isSelected) picked - f.absolutePath else picked + (f.absolutePath to (f to size))
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(PickerRowShape)
                                 .background(if (isSelected) CronosBlue.copy(alpha = 0.16f) else Color.Transparent)
                                 .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (f.isDirectory) {
+                                    if (isDir) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         currentDir = f
                                     } else {
-                                        picked = if (isSelected) picked - f.absolutePath else picked + (f.absolutePath to (f to size))
+                                        togglePick()
                                     }
                                 }
                                 .padding(horizontal = 6.dp, vertical = 8.dp),
@@ -628,7 +639,8 @@ internal fun ShareFilesPickerSheet(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(PickerThumbShape)
-                                    .background(st.bg),
+                                    .background(st.bg)
+                                    .clickable(onClick = togglePick),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(st.icon, null, tint = st.tint, modifier = Modifier.size(19.dp))
@@ -647,23 +659,9 @@ internal fun ShareFilesPickerSheet(
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(f.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(if (f.isDirectory) "Folder" else formatBytes(size), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                Text(if (isDir) "Folder" else formatBytes(size), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                             }
-                            if (f.isDirectory && folderOnly) {
-                                GlassChip(text = "Pick") {
-                                    onAdd(
-                                        listOf(
-                                            StagedShareItem(
-                                                key = f.absolutePath,
-                                                displayName = f.name,
-                                                kind = ShareItemKind.Folder,
-                                                sizeBytes = 0L,
-                                                localPath = f.absolutePath,
-                                            ),
-                                        ),
-                                    )
-                                }
-                            } else if (f.isDirectory) {
+                            if (isDir && !isSelected) {
                                 Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
                             }
                         }
@@ -672,14 +670,31 @@ internal fun ShareFilesPickerSheet(
             }
         }
         Spacer(Modifier.height(10.dp))
+        val canAddCurrentFolder = picked.isEmpty() && currentDir.absolutePath != root.absolutePath
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SecondaryButton("Cancel", Modifier.weight(0.4f), onClick = onDismiss)
-            if (folderOnly) {
-                PrimaryButton(
-                    text = "Add this folder",
-                    modifier = Modifier.weight(0.6f),
-                    enabled = currentDir.absolutePath != root.absolutePath,
-                    onClick = {
+            PrimaryButton(
+                text = when {
+                    picked.isNotEmpty() -> "Add (${picked.size})"
+                    canAddCurrentFolder -> "Add this folder"
+                    else -> "Select items"
+                },
+                modifier = Modifier.weight(0.6f),
+                enabled = picked.isNotEmpty() || canAddCurrentFolder,
+                onClick = {
+                    if (picked.isNotEmpty()) {
+                        val staged = picked.values.map { (f, size) ->
+                            val dir = f.isDirectory
+                            StagedShareItem(
+                                key = f.absolutePath,
+                                displayName = f.name,
+                                kind = if (dir) ShareItemKind.Folder else ShareItemKind.File,
+                                sizeBytes = if (dir) 0L else size,
+                                localPath = f.absolutePath,
+                            )
+                        }
+                        onAdd(staged)
+                    } else if (canAddCurrentFolder) {
                         onAdd(
                             listOf(
                                 StagedShareItem(
@@ -691,40 +706,21 @@ internal fun ShareFilesPickerSheet(
                                 ),
                             ),
                         )
-                    },
-                )
-            } else {
-                PrimaryButton(
-                    text = if (picked.isEmpty()) "Select files" else "Add (${picked.size})",
-                    modifier = Modifier.weight(0.6f),
-                    enabled = picked.isNotEmpty(),
-                    onClick = {
-                        val staged = picked.values.map { (f, size) ->
-                            StagedShareItem(
-                                key = f.absolutePath,
-                                displayName = f.name,
-                                kind = ShareItemKind.File,
-                                sizeBytes = size,
-                                localPath = f.absolutePath,
-                            )
-                        }
-                        onAdd(staged)
-                    },
-                )
-            }
+                    }
+                },
+            )
         }
     }
 }
 
 @Composable
 internal fun ShareTextComposerSheet(
-    initialText: String,
     pairedDeviceLabel: String?,
     onSendText: (String) -> Unit,
     onPasteClipboard: () -> String?,
     onDismiss: () -> Unit,
 ) {
-    var message by remember(initialText) { mutableStateOf(initialText) }
+    var message by remember { mutableStateOf("") }
     CronosBottomSheet(onDismissRequest = onDismiss, glow = Color(0xFFF472B6)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -744,7 +740,7 @@ internal fun ShareTextComposerSheet(
             value = message,
             onValueChange = { message = it.take(16_000) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 200.dp),
-            placeholder = { Text("Type or paste a link, note, or password…", color = TextSecondary) },
+            placeholder = { Text("Type a link, note, or message…", color = TextSecondary) },
             shape = RoundedCornerShape(14.dp),
         )
         Spacer(Modifier.height(12.dp))
@@ -752,7 +748,7 @@ internal fun ShareTextComposerSheet(
             SecondaryButton("Cancel", Modifier.weight(0.4f), onClick = onDismiss)
             PrimaryButton(
                 text = if (pairedDeviceLabel != null) "Send text" else "Connect first",
-                icon = Icons.Rounded.ContentPaste,
+                icon = Icons.Rounded.Send,
                 modifier = Modifier.weight(0.6f),
                 enabled = pairedDeviceLabel != null && message.isNotBlank(),
                 onClick = { onSendText(message.trim()) },

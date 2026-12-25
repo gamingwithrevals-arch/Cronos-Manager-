@@ -290,7 +290,7 @@ fun LanQrShareSection(
                 QrFrameBox(bitmap = qrBitmap, size = 256.dp, onClick = null)
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "Open Quick Share → Connect → Scan QR on the other phone.",
+                    text = "Open Cronos Share → Send → Scan QR on the other phone.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     textAlign = TextAlign.Center,
@@ -441,7 +441,7 @@ fun LanQrScannerOverlay(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Instant Quick Share pairing",
+                        text = "Instant Cronos Share pairing",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.78f),
                     )
@@ -480,7 +480,7 @@ fun LanQrScannerOverlay(
                 Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Point at the QR code on the sender's Quick Share screen",
+                    text = "Point at the QR code on the other phone's Cronos Share screen",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextPrimary,
                     modifier = Modifier.weight(1f),

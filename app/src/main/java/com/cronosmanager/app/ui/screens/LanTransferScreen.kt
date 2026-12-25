@@ -158,7 +158,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class ShareTab { Send, Receive }
-private enum class PickerModal { Images, Videos, Apps, Files, Folder, Text }
+private enum class PickerModal { Images, Videos, Apps, Files, Text }
 
 private const val LAN_PREFS = "cronoszip.lan"
 private const val KEY_LAST_HOST = "last_host"
@@ -215,7 +215,29 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var shareReadOnly by remember { mutableStateOf(prefs.getBoolean(KEY_READ_ONLY, false)) }
 
     var stagedItems by remember { mutableStateOf<List<StagedShareItem>>(emptyList()) }
-    var textComposerSeed by remember { mutableStateOf("") }
+    val clipFilePath = FileClipboard.path
+    var clipPreview by remember(clipFilePath) { mutableStateOf<StagedShareItem?>(null) }
+    LaunchedEffect(clipFilePath) {
+        clipPreview = if (clipFilePath != null) {
+            withContext(Dispatchers.IO) {
+                val f = File(clipFilePath)
+                if (f.exists()) {
+                    val isDir = f.isDirectory
+                    StagedShareItem(
+                        key = f.absolutePath,
+                        displayName = f.name,
+                        kind = if (isDir) ShareItemKind.Folder else ShareItemKind.File,
+                        sizeBytes = if (isDir) 0L else f.length().coerceAtLeast(0L),
+                        localPath = f.absolutePath,
+                    )
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+    }
 
     var remote by remember { mutableStateOf<FtpRemote?>(null) }
     var peerDeviceName by remember { mutableStateOf<String?>(null) }
@@ -429,32 +451,6 @@ fun LanTransferScreen(onBack: () -> Unit) {
         }
     }
 
-    fun handlePasteTile() {
-        val clipFilePath = FileClipboard.path
-        if (clipFilePath != null) {
-            val f = File(clipFilePath)
-            if (f.exists()) {
-                val isDir = f.isDirectory
-                addStaged(
-                    listOf(
-                        StagedShareItem(
-                            key = f.absolutePath,
-                            displayName = f.name,
-                            kind = if (isDir) ShareItemKind.Folder else ShareItemKind.File,
-                            sizeBytes = if (isDir) 0L else f.length().coerceAtLeast(0L),
-                            localPath = f.absolutePath,
-                        ),
-                    ),
-                )
-                postNote("Added ${f.name} from Cronos clipboard")
-                return
-            }
-        }
-        val text = readClipboardText(context)
-        textComposerSeed = text.orEmpty()
-        activePicker = PickerModal.Text
-    }
-
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -483,8 +479,8 @@ fun LanTransferScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             ScreenHeader(
-                title = "Quick Share",
-                subtitle = "100 MB/s Wi-Fi & Hotspot sharing",
+                title = "Cronos Share",
+                subtitle = "Local device-to-device sharing",
                 onBack = onBack,
             )
 
@@ -609,8 +605,8 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             ShareCategoryTile(
-                                icon = Icons.Rounded.Description,
-                                label = "Files",
+                                icon = Icons.Rounded.Folder,
+                                label = "Files & Folders",
                                 accent = CronosCyan,
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -618,22 +614,36 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                 activePicker = PickerModal.Files
                             }
                             ShareCategoryTile(
-                                icon = Icons.Rounded.Folder,
-                                label = "Folder",
-                                accent = Color(0xFFFBBF24),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activePicker = PickerModal.Folder
-                            }
-                            ShareCategoryTile(
-                                icon = Icons.Rounded.ContentPaste,
-                                label = if (FileClipboard.path != null) "Paste" else "Text",
+                                icon = Icons.Rounded.Description,
+                                label = "Text",
                                 accent = Color(0xFFF472B6),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                handlePasteTile()
+                                activePicker = PickerModal.Text
+                            }
+                        }
+                    }
+
+                    clipPreview?.takeIf { it.key !in stagedKeys }?.let { copiedItem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GlassWhite.copy(alpha = 0.06f))
+                                .border(0.8.dp, CronosCyan.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Copied in Files", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontWeight = FontWeight.Bold)
+                                Text(copiedItem.displayName, style = MaterialTheme.typography.bodySmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            GlassChip(text = "Add", selected = true) {
+                                addStaged(listOf(copiedItem))
                             }
                         }
                     }
@@ -949,7 +959,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                 text = if (status.running) {
                                     "Nearby Cronos phones will see this device automatically, or scan the QR below."
                                 } else {
-                                    "Join the same 5 GHz Wi-Fi or Mobile Hotspot and tap Start for 100+ MB/s sharing."
+                                    "Connect both devices to the same Wi-Fi or Hotspot, then tap Start."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
@@ -1117,19 +1127,11 @@ fun LanTransferScreen(onBack: () -> Unit) {
                 onDismiss = { activePicker = null },
             )
             PickerModal.Files -> ShareFilesPickerSheet(
-                folderOnly = false,
-                alreadyStagedKeys = stagedKeys,
-                onAdd = { added -> addStaged(added); activePicker = null },
-                onDismiss = { activePicker = null },
-            )
-            PickerModal.Folder -> ShareFilesPickerSheet(
-                folderOnly = true,
                 alreadyStagedKeys = stagedKeys,
                 onAdd = { added -> addStaged(added); activePicker = null },
                 onDismiss = { activePicker = null },
             )
             PickerModal.Text -> ShareTextComposerSheet(
-                initialText = textComposerSeed,
                 pairedDeviceLabel = if (remote != null) (peerDeviceName ?: host) else null,
                 onSendText = { txt -> activePicker = null; sendQuickText(txt) },
                 onPasteClipboard = { readClipboardText(context) },
@@ -1271,7 +1273,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         tab = ShareTab.Send
                         connectNow(parsed.host, parsed.port.toString(), parsed.password.orEmpty())
                     } else {
-                        postNote("Unrecognized QR code. Scan the QR shown on Cronos Quick Share.", error = true)
+                        postNote("Unrecognized QR code. Scan the QR shown on Cronos Share.", error = true)
                     }
                 },
                 onClose = { showScanner = false },
@@ -1666,7 +1668,7 @@ private fun RadarPulseRings() {
 
 private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("Cronos Quick Share", text))
+    cm.setPrimaryClip(ClipData.newPlainText("Cronos Share", text))
 }
 
 private fun readClipboardText(context: Context): String? {

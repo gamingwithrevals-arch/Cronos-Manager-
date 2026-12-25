@@ -225,7 +225,7 @@ fun DashboardScreen(
     val quickAccessCards = listOf(
         BentoSpec("Quick Extract", "All archives", Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
         BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, Color(0xFF38BDF8)) { onOpenBrowse("Downloads", null) },
-        BentoSpec("Quick Share", "Wi-Fi & FTP", Icons.Rounded.Wifi, Color(0xFF2DD4BF), onOpenLan),
+        BentoSpec("Cronos Share", "File sharing", Icons.Rounded.Wifi, Color(0xFF2DD4BF), onOpenLan),
         BentoSpec("Backup Apps", "Export APK", Icons.Rounded.Apps, Success, onOpenBackupApps),
     )
 
