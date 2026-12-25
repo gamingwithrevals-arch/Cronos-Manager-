@@ -38,6 +38,8 @@ internal object NativeBridge {
     external fun nativeCompress(config: String, callback: NativeEventCallback): String
 
     external fun nativeCancel()
+
+    external fun nativeCancelCompress()
 }
 
 /** The Rust side calls onEvent with one small JSON object per event. */
