@@ -1,5 +1,6 @@
 package com.cronosmanager.app.service
 
+import android.os.PowerManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -30,6 +31,8 @@ import kotlinx.coroutines.withContext
  * and backgrounding, while streaming live progress to both Android notifications and the Tasks tab.
  */
 class FileOperationService : Service() {
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -42,19 +45,38 @@ class FileOperationService : Service() {
         }
         // If the operation already finished while the service was starting, stop cleanly AFTER startForeground().
         if (!BackgroundFileOps.isBusy) {
+            releaseWakeLock()
             stopSelf(startId)
+            return START_NOT_STICKY
         }
+        acquireWakeLock()
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java) ?: return
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CronosManager:FileOps").apply {
+            setReferenceCounted(false)
+            runCatching { acquire(4L * 60L * 60L * 1000L) }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let { wl -> runCatching { if (wl.isHeld) wl.release() } }
+        wakeLock = null
     }
 
     companion object {
