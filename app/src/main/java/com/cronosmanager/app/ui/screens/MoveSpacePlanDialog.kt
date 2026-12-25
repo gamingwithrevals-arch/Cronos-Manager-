@@ -466,7 +466,14 @@ private fun storageVolumeKey(location: String): String {
     // App-hosted SAF providers (e.g. Winlator, Bannerlator, Termux) reside on internal storage,
     // whereas external document providers (SD/USB/cloud) are distinct storage targets.
     return if (authority == "com.android.externalstorage.documents") {
-        "saf:external"
+        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+        val rootVol = docId?.substringBefore(':')?.takeIf { it.isNotBlank() }
+        when {
+            rootVol.equals("primary", ignoreCase = true) -> "internal"
+            rootVol != null -> "vol:$rootVol"
+            else -> "saf:external"
+        }
     } else if (authority.contains("mtp", ignoreCase = true) || authority.contains("usb", ignoreCase = true)) {
         "saf:$authority"
     } else {
