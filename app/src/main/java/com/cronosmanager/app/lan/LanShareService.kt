@@ -74,7 +74,7 @@ class LanServerService : Service() {
     private var activeReadOnly: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private var idleLabel: String = "Cronos Quick Share active"
+    private var idleLabel: String = "Cronos Share active"
     @Volatile
     private var lastActivityNotifAt: Long = 0L
 
@@ -310,7 +310,7 @@ class LanServerService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("Cronos Quick Share active")
+            .setContentTitle("Cronos Share active")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)

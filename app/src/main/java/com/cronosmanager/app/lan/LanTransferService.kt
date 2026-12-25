@@ -275,7 +275,7 @@ class LanTransferService : Service() {
         val notif = if (current != null) {
             buildProgressNotification(this, current)
         } else {
-            buildSimpleNotification(this, "Quick Share transfer", "Preparing…", 0)
+            buildSimpleNotification(this, "Cronos Share transfer", "Preparing…", 0)
         }
         promoteToForeground(notif)
 
