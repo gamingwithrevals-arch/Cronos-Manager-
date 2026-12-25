@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui
 
+import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
@@ -559,7 +560,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                             progress = { xapkState.progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                             color = CronosCyan,
-                            trackColor = Color.White.copy(alpha = 0.08f),
+                            trackColor = glassTrackColor(0.08f),
                         )
                     } else {
                         Spacer(Modifier.height(16.dp))
