@@ -269,6 +269,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".service.CompressionService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".service.CacheCleanerAccessibilityService"
             android:exported="false"
             android:label="@string/cache_cleaner_accessibility_label"
