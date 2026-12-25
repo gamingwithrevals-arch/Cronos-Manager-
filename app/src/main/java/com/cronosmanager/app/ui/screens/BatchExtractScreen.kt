@@ -412,6 +412,7 @@ fun BatchExtractScreen(
                             val liveItem = if (started || running || finished) batchItemByPath[path] else null
                             BatchQueueRow(
                                 path = path,
+                                fallbackSize = fileSizes[path] ?: 0L,
                                 audit = audit,
                                 liveItem = liveItem,
                                 keepArchive = keepArchive,
@@ -907,6 +908,7 @@ private fun BatchSettingsCard(
 @Composable
 private fun BatchQueueRow(
     path: String,
+    fallbackSize: Long,
     audit: BatchItemAudit?,
     liveItem: BatchItem?,
     keepArchive: Boolean,
