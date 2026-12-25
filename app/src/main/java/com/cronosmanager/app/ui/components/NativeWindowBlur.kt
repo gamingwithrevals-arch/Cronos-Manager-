@@ -189,8 +189,8 @@ object NativeWindowBlur {
             }
             val blurInfoClass = Class.forName("android.view.SemBlurInfo")
             val builderClass = Class.forName("android.view.SemBlurInfo\$Builder")
-            val intType = Int::class.javaPrimitiveType!!
-            val floatType = Float::class.javaPrimitiveType!!
+            val intType = Int::class.javaPrimitiveType ?: return null
+            val floatType = Float::class.javaPrimitiveType ?: return null
 
             val ctor = findConstructor(builderClass, intType) ?: return null
             val builderMethods = collectMethods(builderClass)

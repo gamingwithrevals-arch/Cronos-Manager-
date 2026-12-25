@@ -131,6 +131,21 @@ fun onAccentColor(): Color {
     return if (avg > 0.45f) Color(0xFF0A0D14) else Color.White
 }
 
+/** Theme-aware hairline border/divider color (crisp across Light, Dark, AMOLED, and Material You). */
+fun glassHairlineColor(alpha: Float = 0.09f): Color =
+    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = (alpha * 1.35f).coerceAtMost(0.24f))
+    else Color.White.copy(alpha = alpha)
+
+/** Theme-aware track/background fill for progress bars, segmented rails, and disabled surfaces. */
+fun glassTrackColor(alpha: Float = 0.08f): Color =
+    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = (alpha * 1.25f).coerceAtMost(0.18f))
+    else Color.White.copy(alpha = alpha)
+
+/** Theme-aware high-contrast marker/dot color on glass surfaces. */
+fun glassMarkerColor(alpha: Float = 0.85f): Color =
+    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = (alpha * 0.85f).coerceAtMost(0.85f))
+    else Color.White.copy(alpha = alpha)
+
 class SheetContentSlot(val draw: @Composable ColumnScope.() -> Unit)
 
 class SheetOverlayEntry(
@@ -783,11 +798,11 @@ fun PrimaryButton(
                     Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
                 } else {
                     Brush.horizontalGradient(
-                        listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.05f)),
+                        listOf(glassTrackColor(0.08f), glassTrackColor(0.05f)),
                     )
                 },
             )
-            .border(0.8.dp, Color.White.copy(alpha = if (enabled) 0.22f else 0.07f), shape)
+            .border(0.8.dp, if (enabled) Color.White.copy(alpha = 0.22f) else glassHairlineColor(0.09f), shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -827,7 +842,7 @@ fun SecondaryButton(
             .heightIn(min = 48.dp)
             .clip(shape)
             .background(GlassWhite.copy(alpha = 0.07f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.12f), shape)
+            .border(0.8.dp, glassHairlineColor(0.12f), shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.Center,
@@ -867,7 +882,7 @@ fun GlassChip(
         label = "chipBg",
     )
     val rimColor by animateColorAsState(
-        targetValue = if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.11f),
+        targetValue = if (selected) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.11f),
         animationSpec = tween(180),
         label = "chipRim",
     )
@@ -951,7 +966,7 @@ fun BackCircle(onClick: () -> Unit) {
             .size(40.dp)
             .clip(CircleShape)
             .background(GlassWhite.copy(alpha = 0.08f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.13f), CircleShape)
+            .border(0.8.dp, glassHairlineColor(0.13f), CircleShape)
             .bounceClick(pressedScale = 0.90f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -976,7 +991,7 @@ fun StatTile(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(16.dp))
+            .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(16.dp))
             .padding(horizontal = 13.dp, vertical = 11.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1052,7 +1067,7 @@ fun PlanBar(
     Canvas(modifier = modifier.fillMaxWidth().height(12.dp)) {
         val radius = size.height / 2f
         drawRoundRect(
-            color = Color.White.copy(alpha = 0.08f),
+            color = glassTrackColor(0.08f),
             cornerRadius = CornerRadius(radius),
         )
         val needWidth = size.width * needFraction
@@ -1079,7 +1094,7 @@ fun PlanBar(
         }
         val freeX = (size.width * freeFraction).coerceIn(0f, size.width)
         drawLine(
-            color = Color.White.copy(alpha = 0.90f),
+            color = glassMarkerColor(0.90f),
             start = Offset(freeX, 0f),
             end = Offset(freeX, size.height),
             strokeWidth = 1.8.dp.toPx(),
@@ -1106,7 +1121,7 @@ fun CheckingOverlay(
                     modifier = Modifier.size(34.dp),
                     color = CronosCyan,
                     strokeWidth = 3.dp,
-                    trackColor = Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.width(15.dp))
                 Column {
