@@ -662,7 +662,7 @@ private class ConfigSyntaxTransformation(
             }
 
             if (findQuery.isNotEmpty()) {
-                val matchBg = SpanStyle(background = Color(0x55FBBF24), color = Color.White)
+                val matchBg = SpanStyle(background = Color(0x55FBBF24), color = TextPrimary)
                 val activeBg = SpanStyle(background = Color(0xCC35D6FF), color = Color(0xFF070B12), fontWeight = FontWeight.Bold)
                 findAllRanges(raw, findQuery, useRegex).take(400).forEach { r ->
                     val style = if (activeMatchRange == r) activeBg else matchBg

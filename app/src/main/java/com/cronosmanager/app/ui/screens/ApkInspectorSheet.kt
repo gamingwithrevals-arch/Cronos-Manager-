@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -695,7 +696,7 @@ private fun ApkTabBar(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.06f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(14.dp))
             .padding(3.dp),
     ) {
         val slotWidth = maxWidth / tabs.size
@@ -744,7 +745,7 @@ private fun ApkStatTile(label: String, value: String, modifier: Modifier, highli
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(14.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Text(label.uppercase(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 9.sp, maxLines = 1)
@@ -767,7 +768,7 @@ private fun ApkInfoGroup(content: @Composable () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(GlassWhite.copy(alpha = 0.045f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(16.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {

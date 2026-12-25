@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.material.icons.rounded.SwapHoriz
 import com.cronosmanager.app.data.ArchiveFormat
 import com.cronosmanager.app.util.FileOpener
@@ -261,7 +262,7 @@ fun ArchiveViewerScreen(
                         modifier = Modifier
                             .size(34.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(glassTrackColor(0.08f))
                             .bounceClick(pressedScale = 0.92f, onClick = onFullscreen),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -689,7 +690,7 @@ fun ArchiveViewerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.8.dp)
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(glassTrackColor(0.08f)),
         )
         Spacer(Modifier.height(10.dp))
         when {
@@ -1070,7 +1071,7 @@ private fun FullscreenArchiveBrowserDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.06f))
+                                    .background(glassTrackColor(0.06f))
                                     .bounceClick(pressedScale = 0.98f) {
                                         onDirChange(currentDir.substringBeforeLast('/', ""))
                                     }

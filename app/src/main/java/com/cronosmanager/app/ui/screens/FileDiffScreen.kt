@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import java.io.InputStream
 import java.io.FileInputStream
 import java.io.ByteArrayOutputStream
@@ -492,7 +493,7 @@ private fun SideBySideDiffRow(
                 modifier = Modifier.weight(1f).horizontalScroll(horizScroll),
             )
         }
-        Box(Modifier.width(1.dp).height(18.dp).background(Color.White.copy(alpha = 0.08f)))
+        Box(Modifier.width(1.dp).height(18.dp).background(glassHairlineColor(0.09f)))
         Row(
             modifier = Modifier
                 .weight(1f)
@@ -589,7 +590,7 @@ private fun DiffModeToggle(
         modifier = modifier
             .clip(RoundedCornerShape(50))
             .background(GlassWhite.copy(alpha = 0.06f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+            .border(0.8.dp, glassHairlineColor(0.10f), RoundedCornerShape(50))
             .padding(3.dp),
     ) {
         val half = maxWidth / 2

@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -506,7 +508,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(50))
                     .background(GlassWhite.copy(alpha = 0.06f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                    .border(0.8.dp, glassHairlineColor(0.10f), RoundedCornerShape(50))
                     .padding(4.dp),
             ) {
                 val halfW = maxWidth / 2
@@ -1407,7 +1409,7 @@ private fun ServerLiveTransferCard(transfer: ServerTransferSnapshot) {
             progress = { transfer.fraction },
             modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
             color = accent,
-            trackColor = Color.White.copy(alpha = 0.08f),
+            trackColor = glassTrackColor(0.08f),
         )
         Spacer(Modifier.height(8.dp))
         Text(
@@ -1499,7 +1501,7 @@ private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
             progress = { progress.fraction },
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
             color = accent,
-            trackColor = Color.White.copy(alpha = 0.08f),
+            trackColor = glassTrackColor(0.08f),
         )
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

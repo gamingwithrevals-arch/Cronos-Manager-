@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.SpanStyle
@@ -259,13 +259,13 @@ fun AppUpdateDialog(
                         progress = { frac },
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                         color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.10f),
+                        trackColor = glassTrackColor(0.10f),
                     )
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                         color = CronosCyan,
-                        trackColor = Color.White.copy(alpha = 0.10f),
+                        trackColor = glassTrackColor(0.10f),
                     )
                 }
                 Spacer(Modifier.height(5.dp))

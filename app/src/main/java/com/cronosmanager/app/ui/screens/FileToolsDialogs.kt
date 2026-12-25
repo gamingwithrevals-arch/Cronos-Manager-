@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassMarkerColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
+import androidx.compose.runtime.produceState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -130,7 +136,7 @@ fun StorageUsageRing(
         animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "storageRing",
     )
-    val ringBrush = remember { Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)) }
+    val ringBrush = remember(CronosBlue, CronosCyan) { Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)) }
     val percent = (animatedFraction * 100f).roundToInt()
     Box(Modifier.size(size), Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
@@ -138,7 +144,7 @@ fun StorageUsageRing(
             val inset = strokePx / 2f
             val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
             drawArc(
-                Color.White.copy(alpha = 0.10f),
+                glassTrackColor(0.10f),
                 -90f,
                 360f,
                 false,
@@ -177,8 +183,10 @@ fun BatchRenameDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val files = remember(paths) {
-        paths.map { File(it) }.filter { it.exists() || PrivilegedFileAccess.supports(it.absolutePath) }
+    val files by produceState<List<File>>(initialValue = emptyList(), paths) {
+        value = withContext(Dispatchers.IO) {
+            paths.map { File(it) }.filter { it.exists() || PrivilegedFileAccess.supports(it.absolutePath) }
+        }
     }
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
@@ -355,7 +363,7 @@ private fun CategoryStackedBar(
             .fillMaxWidth()
             .height(8.dp)
             .clip(RoundedCornerShape(50))
-            .background(Color.White.copy(alpha = 0.08f)),
+            .background(glassTrackColor(0.08f)),
     ) {
         val usedWidth = size.width * usedFraction
         if (nonZero.isEmpty()) {
@@ -407,7 +415,7 @@ private fun AnalyzerTabPill(
             )
             .border(
                 1.dp,
-                if (selected) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                if (selected) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.14f),
                 shape,
             )
             .bounceClick(pressedScale = 0.95f, onClick = onClick)
@@ -532,6 +540,21 @@ fun StorageAnalyzerDialog(
         duplicatesLoading = false
     }
 
+    val fileSizeCache by produceState<Map<String, Long>>(initialValue = emptyMap(), report, duplicates) {
+        val large = report?.largeFiles.orEmpty()
+        val dupSamples = duplicates.orEmpty().mapNotNull { it.firstOrNull() }
+        value = if (large.isEmpty() && dupSamples.isEmpty()) {
+            emptyMap()
+        } else {
+            withContext(Dispatchers.IO) {
+                val out = HashMap<String, Long>(large.size + dupSamples.size)
+                for (f in large) out[f.absolutePath] = f.length().coerceAtLeast(0L)
+                for (f in dupSamples) out[f.absolutePath] = f.length().coerceAtLeast(0L)
+                out
+            }
+        }
+    }
+
     val displayTotal = report?.totalDeviceBytes?.takeIf { it > 0L } ?: space.total
     val displayUsed = report?.usedDeviceBytes?.takeIf { displayTotal > 0L } ?: space.used
     val displayFree = report?.freeDeviceBytes?.takeIf { displayTotal > 0L } ?: space.free
@@ -619,7 +642,7 @@ fun StorageAnalyzerDialog(
                         }
                         Spacer(Modifier.height(2.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(glassMarkerColor(0.35f)))
                             Spacer(Modifier.width(6.dp))
                             Text("Free", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
                             Text(formatBytes(displayFree), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
@@ -660,7 +683,7 @@ fun StorageAnalyzerDialog(
                             }
                             Spacer(Modifier.height(2.dp))
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                                Box(Modifier.size(7.dp).clip(CircleShape).background(glassMarkerColor(0.35f)))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Free", style = MaterialTheme.typography.labelSmall, color = TextSecondary, modifier = Modifier.weight(1f))
                                 Text(formatBytes(displayFree), style = MaterialTheme.typography.labelSmall, color = TextPrimary, fontWeight = FontWeight.Medium)
@@ -1167,15 +1190,16 @@ fun StorageAnalyzerDialog(
                             onDeleteFiles(listOf(path))
                         },
                     )
-                    activeTab == 2 -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (deepScanning && data.largeFiles.isEmpty()) {
-                            Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
-                            }
-                        } else if (data.largeFiles.isEmpty()) {
+                    activeTab == 2 -> when {
+                        deepScanning && data.largeFiles.isEmpty() -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                        }
+                        data.largeFiles.isEmpty() -> Box(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                             Text("No files over 100 MB found.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                        } else {
-                            data.largeFiles.forEach { file ->
+                        }
+                        else -> LazyColumn(Modifier.fillMaxWidth()) {
+                            items(data.largeFiles, key = { it.absolutePath }) { file ->
+                                val sz = fileSizeCache[file.absolutePath] ?: 0L
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1196,7 +1220,7 @@ fun StorageAnalyzerDialog(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = formatBytes(file.length()),
+                                            text = if (sz > 0L) formatBytes(sz) else "…",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = TextSecondary,
                                         )
@@ -1234,9 +1258,10 @@ fun StorageAnalyzerDialog(
                             dupList.isEmpty() -> Column(Modifier.verticalScroll(rememberScrollState())) {
                                 Text("No exact duplicates found.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
-                            else -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                                dupList.forEach { group ->
-                                    val sample = group.first()
+                            else -> LazyColumn(Modifier.fillMaxWidth()) {
+                                items(dupList, key = { g -> g.firstOrNull()?.absolutePath ?: g.hashCode().toString() }) { group ->
+                                    val sample = group.firstOrNull() ?: return@items
+                                    val sz = fileSizeCache[sample.absolutePath] ?: 0L
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1247,7 +1272,7 @@ fun StorageAnalyzerDialog(
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                text = "${group.size} copies · ${formatBytes(sample.length())}",
+                                                text = if (sz > 0L) "${group.size} copies · ${formatBytes(sz)}" else "${group.size} copies",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = Warning,
                                                 modifier = Modifier.weight(1f),

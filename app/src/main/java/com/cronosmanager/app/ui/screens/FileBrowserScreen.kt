@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
@@ -49,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -173,7 +174,7 @@ fun FileBrowserScreen(
                     CircularProgressIndicator(
                         color = CronosCyan,
                         strokeWidth = 2.5.dp,
-                        trackColor = Color.White.copy(alpha = 0.08f),
+                        trackColor = glassTrackColor(0.08f),
                     )
                 }
                 browser.error != null -> ErrorPanel(
@@ -313,7 +314,7 @@ private fun CompactFolderList(
                         Spacer(Modifier.width(10.dp))
                         Text("Up one folder", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.07f)))
                 }
             }
             itemsIndexed(entries, key = { _, item -> item.path }) { index, item ->
@@ -401,7 +402,7 @@ private fun CompactBrowserRow(item: FileItem, divider: Boolean, onClick: () -> U
             )
         }
         if (divider) {
-            Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(Color.White.copy(alpha = 0.06f)))
+            Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(0.6.dp).background(glassHairlineColor(0.07f)))
         }
     }
 }

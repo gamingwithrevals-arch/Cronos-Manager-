@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
@@ -935,8 +936,8 @@ private fun DashUsageBar(fraction: Float) {
         animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
         label = "storageBar",
     )
-    val barBrush = remember { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
-    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.08f))) {
+    val barBrush = remember(CronosBlue, CronosCyan) { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
+    Box(Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(glassTrackColor(0.08f))) {
         Box(
             Modifier
                 .fillMaxWidth(animatedFraction)

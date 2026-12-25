@@ -255,7 +255,7 @@ fun LanQrShareSection(
         if (addresses.size > 1) {
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                itemsIndexed(addresses) { idx, ip ->
+                itemsIndexed(addresses, key = { _, ip -> ip }) { idx, ip ->
                     GlassChip(
                         text = ip,
                         selected = idx == safeIdx,

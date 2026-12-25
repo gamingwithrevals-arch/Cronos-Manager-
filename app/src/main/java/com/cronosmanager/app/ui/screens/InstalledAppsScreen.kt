@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
@@ -60,7 +62,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
@@ -230,7 +231,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(if (selectMode) CronosBlue.copy(alpha = 0.28f) else GlassWhite.copy(alpha = 0.08f))
-                        .border(0.8.dp, if (selectMode) CronosCyan.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f), CircleShape)
+                        .border(0.8.dp, if (selectMode) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.12f), CircleShape)
                         .bounceClick(enabled = !busy, pressedScale = 0.90f) {
                             selectMode = !selectMode
                             if (!selectMode) selectedPackages.clear()
@@ -250,7 +251,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(GlassWhite.copy(alpha = 0.08f))
-                        .border(0.8.dp, Color.White.copy(alpha = 0.12f), CircleShape)
+                        .border(0.8.dp, glassHairlineColor(0.12f), CircleShape)
                         .bounceClick(enabled = !busy, pressedScale = 0.90f) { refreshTick += 1 },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -316,7 +317,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
                     .background(GlassWhite.copy(alpha = 0.06f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(50))
+                    .border(0.8.dp, glassHairlineColor(0.10f), RoundedCornerShape(50))
                     .padding(3.dp),
             ) {
                 val halfWidth = maxWidth / 2
@@ -394,7 +395,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -547,7 +548,7 @@ fun InstalledAppsScreen(onClose: () -> Unit) {
                                             .fillMaxWidth()
                                             .padding(start = if (selectMode) 82.dp else 58.dp)
                                             .height(0.6.dp)
-                                            .background(Color.White.copy(alpha = 0.06f)),
+                                            .background(glassTrackColor(0.06f)),
                                     )
                                 }
                             }

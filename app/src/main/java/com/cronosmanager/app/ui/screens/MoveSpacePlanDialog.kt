@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
@@ -170,7 +171,7 @@ fun MoveSpacePlanDialog(
                     .height(6.dp)
                     .clip(RoundedCornerShape(50)),
                 color = CronosCyan,
-                trackColor = Color.White.copy(alpha = 0.08f),
+                trackColor = glassTrackColor(0.08f),
             )
             Spacer(Modifier.height(8.dp))
             Text(
@@ -197,7 +198,7 @@ fun MoveSpacePlanDialog(
                 .fillMaxWidth()
                 .height(10.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.09f)),
+                .background(glassTrackColor(0.09f)),
         ) {
             Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
                 if (peakFrac > 0f) {

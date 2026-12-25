@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.service.BackgroundCompression
 import com.cronosmanager.app.util.RarPackingRepair
 import com.cronosmanager.app.data.FileClipboard
@@ -3369,7 +3371,7 @@ private fun PaneView(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(if (highlighted) CronosCyan else Color.White.copy(alpha = 0.22f)),
+                        .background(if (highlighted) CronosCyan else glassHairlineColor(0.22f)),
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
@@ -4031,7 +4033,7 @@ private fun FilesChipStrip(chips: List<FilesChipSpec>) {
         modifier = Modifier
             .fillMaxWidth()
             .glassSurface(16.dp)
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(16.dp))
             .padding(4.dp),
     ) {
         if (chips.size <= 3 && chips.isNotEmpty()) {
@@ -4192,7 +4194,7 @@ private fun SearchBar(
             .height(40.dp)
             .clip(RoundedCornerShape(50))
             .background(GlassWhite.copy(alpha = 0.06f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .border(1.dp, glassHairlineColor(0.14f), RoundedCornerShape(50))
             .padding(start = 13.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -4588,9 +4590,9 @@ private fun TransferBar(p: TransferProgress, onCancel: () -> Unit) {
         }
         Spacer(Modifier.height(6.dp))
         if (determinate) {
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = glassTrackColor(0.08f))
         } else {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = Color.White.copy(alpha = 0.08f))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = CronosCyan, trackColor = glassTrackColor(0.08f))
         }
         Spacer(Modifier.height(5.dp))
         val detail = when {
@@ -4719,7 +4721,7 @@ private fun PasteBar(
 
         if (expanded && paths.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Box(Modifier.fillMaxWidth().height(0.7.dp).background(Color.White.copy(alpha = 0.08f)))
+            Box(Modifier.fillMaxWidth().height(0.7.dp).background(glassHairlineColor(0.08f)))
             Spacer(Modifier.height(6.dp))
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -4989,9 +4991,9 @@ private fun SelectionActionTile(
         else -> GlassWhite.copy(alpha = 0.06f)
     }
     val rim = when {
-        !enabled -> Color.White.copy(alpha = 0.04f)
+        !enabled -> glassHairlineColor(0.04f)
         highlighted -> tint.copy(alpha = 0.36f)
-        else -> Color.White.copy(alpha = 0.08f)
+        else -> glassHairlineColor(0.08f)
     }
     Column(
         modifier = modifier
@@ -5940,7 +5942,7 @@ private fun PropAttrPill(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
             .background(if (active) activeColor.copy(alpha = 0.14f) else GlassWhite.copy(alpha = 0.04f))
-            .border(0.8.dp, if (active) activeColor.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
+            .border(0.8.dp, if (active) activeColor.copy(alpha = 0.34f) else glassHairlineColor(0.07f), RoundedCornerShape(10.dp))
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,

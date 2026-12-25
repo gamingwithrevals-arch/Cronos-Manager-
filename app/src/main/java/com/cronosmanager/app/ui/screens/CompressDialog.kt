@@ -378,7 +378,13 @@ fun CompressDialog(
     var encryptHeaders by remember { mutableStateOf(true) }
     var rawSingleFile by remember { mutableStateOf(false) }
     var split by remember { mutableStateOf(splitPresets.first()) }
-    val isSingleFile = remember(inputs) { inputs.size == 1 && File(inputs[0]).isFile }
+    val isSingleFile by produceState(initialValue = false, inputs) {
+        value = if (inputs.size == 1) {
+            withContext(Dispatchers.IO) { File(inputs[0]).isFile }
+        } else {
+            false
+        }
+    }
     var keepSources by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
 

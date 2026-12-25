@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.onAccentColor
+import androidx.compose.ui.graphics.luminance
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -130,7 +132,7 @@ fun ThemeScreen(
                         .background(Brush.linearGradient(listOf(CronosBlue, CronosCyan))),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = onAccentColor(), modifier = Modifier.size(22.dp))
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -234,7 +236,7 @@ fun ThemeScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (picked) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = if (Color(argb).luminance() > 0.45f) Color(0xFF0A0D14) else Color.White, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }

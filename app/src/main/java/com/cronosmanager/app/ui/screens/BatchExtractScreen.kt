@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassMarkerColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -438,7 +441,7 @@ fun BatchExtractScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(0.8.dp)
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(glassTrackColor(0.08f)),
         )
         Spacer(Modifier.height(10.dp))
 
@@ -668,7 +671,7 @@ private fun BatchLiveProgressCard(
                 .fillMaxWidth()
                 .height(8.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(glassTrackColor(0.08f)),
         ) {
             Box(
                 modifier = Modifier
@@ -758,7 +761,7 @@ private fun BatchSpacePlanCard(
             ) {
                 BatchLegendDot(if (plan.fits) CronosCyan else Danger, "Peak ${formatBytes(plan.peakNeeded)}")
                 BatchLegendDot(Warning, "Reserve ${formatBytes(plan.keepFree)}")
-                BatchLegendDot(Color.White.copy(alpha = 0.85f), "Free ${formatBytes(plan.free)}")
+                BatchLegendDot(glassMarkerColor(0.85f), "Free ${formatBytes(plan.free)}")
             }
 
             Spacer(Modifier.height(12.dp))
@@ -851,7 +854,7 @@ private fun BatchMetricTile(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(text = label.uppercase(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp, maxLines = 1)
@@ -887,7 +890,7 @@ private fun BatchSettingsCard(
         }
 
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(Color.White.copy(alpha = 0.08f)))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.08f)))
         Spacer(Modifier.height(12.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -948,7 +951,7 @@ private fun BatchQueueRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.045f))
-            .border(0.6.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(14.dp))
+            .border(0.6.dp, glassHairlineColor(0.07f), RoundedCornerShape(14.dp))
             .padding(horizontal = 11.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1012,7 +1015,7 @@ private fun BatchQueueRow(
                 modifier = Modifier
                     .size(26.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.06f))
+                    .background(glassTrackColor(0.06f))
                     .bounceClick(pressedScale = 0.88f, onClick = onRemove),
                 contentAlignment = Alignment.Center,
             ) {

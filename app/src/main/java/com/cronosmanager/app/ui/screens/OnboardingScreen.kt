@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -574,9 +575,9 @@ private val onboardingPerks: List<OnboardingPerk>
             category = PerkCategory.FilesShare,
             icon = Icons.Rounded.Wifi,
             accent = Color(0xFF2DD4BF),
-            title = "Instant Wi-Fi Transfer (Based on FTP)",
-            summary = "Send big files between phone, tablet, or PC with zero cables.",
-            howItWorks = "Scan a QR code or type a short link on the same Wi-Fi. Runs at full local speed and uses zero mobile data.",
+            title = "Cronos Share (File Sharing)",
+            summary = "Send photos, videos, apps, files, and folders directly between devices.",
+            howItWorks = "Nearby Cronos phones appear automatically on the same Wi-Fi or Hotspot, or pair in a second with a QR scan — zero cables and zero mobile data.",
         ),
         OnboardingPerk(
             category = PerkCategory.FilesShare,
@@ -1169,7 +1170,7 @@ private fun PermissionSetupRow(
             .onboardingGlass(16.dp)
             .border(
                 0.9.dp,
-                if (granted) Success.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.08f),
+                if (granted) Success.copy(alpha = 0.36f) else glassHairlineColor(0.08f),
                 RoundedCornerShape(16.dp),
             )
             .bounceClick(enabled = !granted && enabled, pressedScale = 0.98f, onClick = onClick)

@@ -301,7 +301,7 @@ fun SettingsScreen(
                 )
                 SettingDivider()
                 Text(
-                    text = "Also uses Internet, Network State, Foreground Service, Wake Lock & Installed Apps list for LAN sharing, update checks, and background tasks.",
+                    text = "Also uses Internet, Network State, Foreground Service, Wake Lock & Installed Apps list for Cronos Share, update checks, and background tasks.",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     modifier = Modifier.padding(vertical = 10.dp),
