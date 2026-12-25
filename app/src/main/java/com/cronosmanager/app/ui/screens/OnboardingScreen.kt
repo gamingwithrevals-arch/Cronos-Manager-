@@ -550,7 +550,7 @@ private val onboardingPerks: List<OnboardingPerk>
             accent = Color(0xFF34D399),
             title = "Shrink-in-Place Compression",
             summary = "Pack with Extreme Zstd/LZMA2 ratios, live speed progress, or shrink-in-place folder ZIPs.",
-            howItWorks = "Toggle Keep source files off in the Create Archive sheet to pack with HatchZip shrink-in-place (journaled & resumable with your 1 GB safety shield), or keep it on for standard archives.",
+            howItWorks = "Toggle Keep source files off in the Create Archive sheet to pack with Cronos shrink-in-place (journaled & resumable with your 1 GB safety shield), or keep it on for standard archives.",
         ),
 
         // 2. Files & Share

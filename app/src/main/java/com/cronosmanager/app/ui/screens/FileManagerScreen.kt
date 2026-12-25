@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.service.BackgroundCompression
 import com.cronosmanager.app.util.RarPackingRepair
 import com.cronosmanager.app.data.FileClipboard
 import androidx.compose.animation.core.animateDpAsState
@@ -152,7 +153,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -192,9 +192,6 @@ import com.cronosmanager.app.data.BatchExtractor
 import com.cronosmanager.app.data.BatchItem
 import com.cronosmanager.app.data.BatchState
 import com.cronosmanager.app.data.BatchStatus
-import com.cronosmanager.app.data.CompressProgress
-import com.cronosmanager.app.data.CompressionTaskState
-import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.ConflictPolicy
 import com.cronosmanager.app.data.FileDetails
 import com.cronosmanager.app.data.FolderMeasure
@@ -991,6 +988,7 @@ fun FileManagerScreen(
     val activeTransfer by LiveTaskStore.transfer.collectAsState()
     val bgCompletedTick by BackgroundFileOps.completedTick.collectAsState()
     val bgLastMessage by BackgroundFileOps.lastMessage.collectAsState()
+    val bgCompress by BackgroundCompression.state.collectAsState()
 
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -1050,9 +1048,6 @@ fun FileManagerScreen(
     var zipInputs by remember { mutableStateOf<List<String>>(emptyList()) }
     var zipDestDir by remember { mutableStateOf(root) }
     var zipName by remember { mutableStateOf("Archive.zip") }
-    var compressing by remember { mutableStateOf(false) }
-    var compressProgress by remember { mutableStateOf<CompressProgress?>(null) }
-    var compressSpeedBps by remember { mutableLongStateOf(0L) }
     var confirmDelete by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(SortMode.Name) }
     var descending by remember { mutableStateOf(false) }
@@ -1348,6 +1343,19 @@ fun FileManagerScreen(
         val msg = bgLastMessage ?: return@LaunchedEffect
         message = msg
         BackgroundFileOps.clearMessage()
+    }
+
+    LaunchedEffect(bgCompress.completedTick) {
+        if (bgCompress.completedTick > 0) {
+            showCompress = false
+            sel.selecting = false
+            sel.selected.clear()
+            bgCompress.lastMessage?.let { msg ->
+                message = msg
+                BackgroundCompression.clearMessage()
+            }
+            refresh++
+        }
     }
 
     fun openMount(uri: Uri) {
@@ -3037,87 +3045,42 @@ fun FileManagerScreen(
     if (showCompress) {
         CompressDialog(
             count = zipInputs.size,
-            busy = compressing,
+            busy = bgCompress.running,
             name = zipName,
             onName = { zipName = it },
             onCancel = { showCompress = false },
             inputs = zipInputs,
             destDir = zipDestDir,
             keepFree = viewModel.defaultKeepFree(),
-            progress = compressProgress,
-            speedBps = compressSpeedBps,
-            onCancelCompress = { Compressor.cancel() },
+            progress = bgCompress.progress,
+            speedBps = bgCompress.speedBps,
+            onCancelCompress = { BackgroundCompression.cancel() },
             onCompress = { req ->
                 val typed = req.fileName.trim()
                 when {
                     typed.isBlank() || typed.contains('/') || typed.contains('\\') -> message = "Use a plain name for the archive."
                     zipInputs.isEmpty() -> message = "Nothing to compress. Select files on phone storage first."
                     SafStorage.isSaf(zipDestDir) -> message = "Open a folder on phone storage to save the archive."
+                    BackgroundCompression.isRunning -> message = "Another compression is already running in the background."
                     else -> {
                         val output = File(zipDestDir, typed).absolutePath
-                        val inputs = zipInputs
-                        compressing = true
-                        compressProgress = CompressProgress()
-                        compressSpeedBps = 0L
-                        LiveTaskStore.updateCompression(
-                            CompressionTaskState(
-                                fileName = typed,
-                                formatLabel = req.format.label,
-                            ),
+                        val started = BackgroundCompression.start(
+                            context = context,
+                            output = output,
+                            fileName = typed,
+                            inputs = zipInputs,
+                            format = req.format,
+                            level = req.level,
+                            password = req.password,
+                            encryption = req.encryption,
+                            encryptHeaders = req.encryptHeaders,
+                            rawSingleFile = req.rawSingleFile,
+                            splitBytes = req.splitBytes,
+                            keepSources = req.keepSources,
+                            keepFree = viewModel.defaultKeepFree(),
                         )
-                        val startMs = System.currentTimeMillis()
-                        scope.launch {
-                            val result = try {
-                                withContext(Dispatchers.IO) {
-                                    Compressor.compressAdvanced(
-                                        output = output,
-                                        inputs = inputs,
-                                        format = req.format,
-                                        level = req.level,
-                                        password = req.password,
-                                        encryption = req.encryption,
-                                        encryptHeaders = req.encryptHeaders,
-                                        rawSingleFile = req.rawSingleFile,
-                                        splitBytes = req.splitBytes,
-                                        keepSources = req.keepSources,
-                                        keepFree = viewModel.defaultKeepFree(),
-                                        onProgress = { p ->
-                                            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                                            val bps = (p.done * 1000L) / elapsedMs
-                                            LiveTaskStore.updateCompression(
-                                                CompressionTaskState(
-                                                    fileName = typed,
-                                                    formatLabel = req.format.label,
-                                                    done = p.done,
-                                                    total = p.total,
-                                                    speedBps = bps,
-                                                    current = p.current,
-                                                ),
-                                            )
-                                            scope.launch {
-                                                compressProgress = p
-                                                compressSpeedBps = bps
-                                            }
-                                        },
-                                    )
-                                }
-                            } finally {
-                                LiveTaskStore.updateCompression(null)
-                            }
-                            compressing = false
-                            compressProgress = null
-                            compressSpeedBps = 0L
-                            showCompress = false
-                            sel.selecting = false
-                            sel.selected.clear()
-                            message = result.fold(
-                                onSuccess = {
-                                    val splitNote = if (req.splitBytes > 0L) " (split volumes)" else ""
-                                    "Created $typed$splitNote (${it.entries} entries, ${formatBytes(it.bytes)})."
-                                },
-                                onFailure = { it.message ?: "Compression failed." },
-                            )
-                            refresh++
+                        if (!started) {
+                            message = "Another compression is already running."
                         }
                     }
                 }

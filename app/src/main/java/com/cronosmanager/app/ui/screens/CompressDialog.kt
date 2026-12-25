@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.runtime.produceState
 import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.data.ZipEncryptionMode
 import android.os.StatFs
@@ -478,11 +479,14 @@ fun CompressDialog(
     val fits = freeBytes >= requiredTotal
     val shortByBytes = (requiredTotal - freeBytes).coerceAtLeast(0L)
     val dividerColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
-    val pendingRarResumeFile = remember(destDir, name, format, isTrueShrinkInPlace) {
-        if (format == ArchiveFormat.Rar && isTrueShrinkInPlace && name.isNotBlank()) {
+    val pendingRarResumeBytes by produceState<Long?>(initialValue = null, destDir, name, format, isTrueShrinkInPlace) {
+        value = if (format == ArchiveFormat.Rar && isTrueShrinkInPlace && name.isNotBlank()) {
             val trimmed = name.trim()
             val rarName = if (trimmed.endsWith(".rar", ignoreCase = true)) trimmed else "$trimmed.rar"
-            File(destDir, "$rarName.cronos-rar-packing").takeIf { it.isFile }
+            withContext(Dispatchers.IO) {
+                val f = File(destDir, "$rarName.cronos-rar-packing")
+                if (f.isFile) f.length() else null
+            }
         } else {
             null
         }
@@ -490,7 +494,7 @@ fun CompressDialog(
     val isIncompressibleData = !scanning && totalSourceBytes > 0L && maxRatio >= 0.92 &&
         format != ArchiveFormat.Tar && effectiveLevel != CompressionLevel.Store
 
-    CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
+    CronosBottomSheet(onDismissRequest = onCancel, glow = CronosCyan) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1106,10 +1110,11 @@ fun CompressDialog(
             }
         }
 
-        if (pendingRarResumeFile != null && !busy) {
+        val resumeSize = pendingRarResumeBytes
+        if (resumeSize != null && !busy) {
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Found interrupted RAR (${formatBytes(pendingRarResumeFile.length())}) — tapping Resume will continue cleanly without re-packing finished files.",
+                text = "Found interrupted RAR (${formatBytes(resumeSize)}) — tapping Resume will continue cleanly without re-packing finished files.",
                 style = MaterialTheme.typography.labelSmall,
                 color = CronosCyan,
             )
@@ -1132,7 +1137,7 @@ fun CompressDialog(
             PrimaryButton(
                 text = when {
                     busy -> "Packing…"
-                    pendingRarResumeFile != null -> "Resume RAR packing"
+                    resumeSize != null -> "Resume RAR packing"
                     else -> "Compress archive"
                 },
                 modifier = Modifier.weight(0.62f),

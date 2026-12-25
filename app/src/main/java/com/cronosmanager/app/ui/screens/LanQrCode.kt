@@ -141,9 +141,6 @@ fun parseLanQrTarget(raw: String, defaultPort: Int): LanQrTarget? {
     return if (isValidLanHost(hostPart)) LanQrTarget(hostPart, portPart, null) else null
 }
 
-fun parseLanQrPayload(raw: String, defaultPort: Int): Pair<String, Int>? =
-    parseLanQrTarget(raw, defaultPort)?.let { it.host to it.port }
-
 private fun isValidLanHost(host: String): Boolean {
     if (host.isBlank() || host.contains(' ')) return false
     val parts = host.split('.')

@@ -211,6 +211,7 @@ fun BatchExtractScreen(
     var verifyFirst by remember { mutableStateOf(settings.verifyFirstByDefault) }
 
     var audits by remember { mutableStateOf<List<BatchItemAudit>>(emptyList()) }
+    var fileSizes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var checking by remember { mutableStateOf(false) }
     var checkedCount by remember { mutableStateOf(0) }
     var started by remember {
@@ -265,11 +266,11 @@ fun BatchExtractScreen(
     val plan = remember(audits, keepArchive, keepFree) {
         computeBatchPlan(audits, keepArchive, keepFree)
     }
-    val totalPacked = remember(audits, activePaths) {
+    val totalPacked = remember(audits, activePaths, fileSizes) {
         if (audits.isNotEmpty()) {
-            audits.sumOf { it.check?.archiveSize ?: File(it.path).length().coerceAtLeast(0L) }
+            audits.sumOf { it.check?.archiveSize ?: (fileSizes[it.path] ?: 0L) }
         } else {
-            activePaths.sumOf { File(it).length().coerceAtLeast(0L) }
+            activePaths.sumOf { fileSizes[it] ?: 0L }
         }
     }
     val totalUnpacked = remember(audits) {
@@ -280,7 +281,7 @@ fun BatchExtractScreen(
     }
     val formatsLabel = remember(audits) {
         val fmts = audits.mapNotNull { it.check?.format?.takeIf { f -> f.isNotBlank() }?.let(::prettyFormat) }.distinct()
-        if (fmts.isEmpty()) "HatchZip Engine" else fmts.take(4).joinToString(" · ")
+        if (fmts.isEmpty()) "Cronos Engine" else fmts.take(4).joinToString(" · ")
     }
     val batchItemByPath = remember(batch.items) {
         batch.items.associateBy { it.path }
@@ -609,7 +610,7 @@ private fun BatchHeroCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "$formats · HatchZip in-place engine",
+                    text = "$formats · Cronos in-place engine",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -713,7 +714,7 @@ private fun BatchSpacePlanCard(
                     Spacer(Modifier.width(10.dp))
                 }
                 Text(
-                    text = if (checking) "Checking $checkedCount of $totalCount with HatchZip…" else "Space plan unavailable",
+                    text = if (checking) "Checking $checkedCount of $totalCount…" else "Space plan unavailable",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
@@ -937,7 +938,7 @@ private fun BatchQueueRow(
         liveItem != null && liveItem.message.isNotBlank() -> liveItem.message
         audit?.error != null -> audit.error
         check != null -> "${prettyFormat(check.format)} · ${formatBytes(check.archiveSize)} → ${formatBytes(check.uncompressedSize)}"
-        else -> formatBytes(File(path).length().coerceAtLeast(0L))
+        else -> if (fallbackSize > 0L) formatBytes(fallbackSize) else "Checking…"
     }
 
     Row(

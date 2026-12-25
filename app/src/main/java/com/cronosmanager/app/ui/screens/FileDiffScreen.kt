@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import java.io.InputStream
+import java.io.FileInputStream
+import java.io.ByteArrayOutputStream
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import androidx.compose.runtime.DisposableEffect
 import android.content.Context
@@ -107,16 +110,31 @@ private data class DiffComputation(
     val truncated: Boolean,
 )
 
+private fun readBoundedBytes(input: InputStream, limit: Int): ByteArray {
+    val out = ByteArrayOutputStream(minOf(limit, 64 * 1024))
+    val buf = ByteArray(32 * 1024)
+    var total = 0
+    while (total < limit) {
+        val toRead = minOf(buf.size, limit - total)
+        val n = input.read(buf, 0, toRead)
+        if (n <= 0) break
+        out.write(buf, 0, n)
+        total += n
+    }
+    return out.toByteArray()
+}
+
 private fun readDiffLines(context: Context, item: FileItem): Pair<List<String>, Boolean> {
+    val probeLimit = DIFF_MAX_BYTES + 1
     val raw: ByteArray = if (SafStorage.isSaf(item.path)) {
-        context.contentResolver.openInputStream(Uri.parse(item.path))?.use { it.readBytes() }
+        context.contentResolver.openInputStream(Uri.parse(item.path))?.use { readBoundedBytes(it, probeLimit) }
             ?: throw IllegalStateException("Could not open ${item.name}.")
     } else {
         val file = File(item.path)
         if (PrivilegedFileAccess.supports(item.path) && !file.canRead()) {
             PrivilegedFileAccess.read(item.path).getOrThrow()
         } else {
-            file.readBytes()
+            FileInputStream(file).use { readBoundedBytes(it, probeLimit) }
         }
     }
     val truncated = raw.size > DIFF_MAX_BYTES

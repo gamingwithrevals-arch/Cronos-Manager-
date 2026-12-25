@@ -252,6 +252,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
     val localRoot = remember { Environment.getExternalStorageDirectory() }
     var localSendDir by remember { mutableStateOf(localRoot) }
     var localItems by remember { mutableStateOf<List<File>>(emptyList()) }
+    var localSizeMap by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var localLoading by remember { mutableStateOf(false) }
     var selectedLocal by remember { mutableStateOf<Set<String>>(emptySet()) }
     var sendToCurrentRemoteFolder by remember { mutableStateOf(false) }
@@ -286,12 +287,19 @@ fun LanTransferScreen(onBack: () -> Unit) {
         if (remote != null && hubMode == ShareHubMode.Send) {
             localLoading = true
             val showHidden = AppPrefs.showHidden
-            localItems = withContext(Dispatchers.IO) {
-                localSendDir.listFiles()
+            val (loaded, sizes) = withContext(Dispatchers.IO) {
+                val list = localSendDir.listFiles()
                     ?.filter { f -> showHidden || !f.name.startsWith(".") }
                     ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
                     .orEmpty()
+                val sz = HashMap<String, Long>(list.size)
+                for (f in list) {
+                    if (f.isFile) sz[f.absolutePath] = f.length().coerceAtLeast(0L)
+                }
+                list to sz
             }
+            localItems = loaded
+            localSizeMap = localSizeMap + sizes
             localLoading = false
         }
     }
@@ -999,7 +1007,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                         SharePickRow(
                                             name = f.name,
                                             isDirectory = f.isDirectory,
-                                            sizeBytes = if (f.isFile) f.length() else 0L,
+                                            sizeBytes = localSizeMap[f.absolutePath] ?: 0L,
                                             selected = isPicked,
                                             divider = idx < localItems.lastIndex,
                                             onRowClick = {
@@ -1027,8 +1035,8 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     }
 
                     if (selectedLocal.isNotEmpty()) {
-                        val chosenFiles = remember(selectedLocal) { selectedLocal.map { File(it) }.filter { it.exists() } }
-                        val chosenBytes = remember(chosenFiles) { chosenFiles.sumOf { if (it.isFile) it.length() else 0L } }
+                        val chosenFiles = remember(selectedLocal) { selectedLocal.map { File(it) } }
+                        val chosenBytes = remember(selectedLocal, localSizeMap) { selectedLocal.sumOf { localSizeMap[it] ?: 0L } }
                         val targetLabel = if (sendToCurrentRemoteFolder && remotePath != "/") remotePath else "/Download/CronosManager"
                         Column(
                             modifier = Modifier
