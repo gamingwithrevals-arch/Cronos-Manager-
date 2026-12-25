@@ -20,7 +20,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
@@ -48,7 +47,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,7 +55,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,16 +66,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.cronosmanager.app.ui.components.BackCircle
-import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
-import com.cronosmanager.app.ui.components.SolidDialogCard
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.GlassWhite
 import com.cronosmanager.app.ui.theme.TextPrimary
@@ -87,7 +78,6 @@ import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.util.formatBytes
 import java.io.File
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.cronosmanager.app.ui.components.bounceClick
 
@@ -106,201 +96,6 @@ object ViewerTypes {
 
     private fun extensionOf(path: String): String =
         File(path).name.substringAfterLast('.', "").lowercase()
-}
-
-/** Largest file the editor will open. Bigger files are too slow to edit on a phone. */
-private const val MAX_EDIT_BYTES = 2L * 1024 * 1024
-
-private fun countLines(text: String): Int {
-    if (text.isEmpty()) return 0
-    var count = 1
-    for (ch in text) {
-        if (ch == '\n') count++
-    }
-    return count
-}
-
-@Composable
-fun TextEditorScreen(path: String, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val file = remember(path) { File(path) }
-    var loading by remember(path) { mutableStateOf(true) }
-    var loadError by remember(path) { mutableStateOf<String?>(null) }
-    var text by remember(path) { mutableStateOf("") }
-    var savedText by remember(path) { mutableStateOf("") }
-    var saving by remember(path) { mutableStateOf(false) }
-    var status by remember(path) { mutableStateOf<String?>(null) }
-    var confirmClose by remember(path) { mutableStateOf(false) }
-    val dirty = text != savedText
-    val lineCount = remember(text) { countLines(text) }
-
-    LaunchedEffect(path) {
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    !file.canRead() -> throw IllegalStateException("This file can't be read.")
-                    file.length() > MAX_EDIT_BYTES ->
-                        throw IllegalStateException("This file is larger than 2 MB, so it can't be edited here.")
-                    else -> file.readText()
-                }
-            }
-        }
-        result
-            .onSuccess {
-                text = it
-                savedText = it
-            }
-            .onFailure { loadError = it.message ?: "The file could not be opened." }
-        loading = false
-    }
-
-    // The phone back button asks before throwing away unsaved edits.
-    BackHandler(enabled = dirty) { confirmClose = true }
-
-    fun save() {
-        saving = true
-        status = null
-        val toWrite = text
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { file.writeText(toWrite) } }
-            saving = false
-            result
-                .onSuccess {
-                    savedText = toWrite
-                    status = "Saved."
-                }
-                .onFailure { status = it.message ?: "Could not save this file." }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BackCircle(onClick = { if (dirty) confirmClose = true else onClose() })
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = when {
-                        loading -> "Opening…"
-                        dirty -> "Unsaved changes"
-                        else -> "Saved"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (dirty) Warning else TextSecondary,
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                loading -> CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = CronosCyan,
-                )
-                loadError != null -> Text(
-                    text = loadError ?: "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Warning,
-                    modifier = Modifier.align(Alignment.Center).padding(16.dp),
-                )
-                else -> OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    modifier = Modifier.fillMaxSize(),
-                    textStyle = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 14.sp,
-                        color = TextPrimary,
-                    ),
-                )
-            }
-        }
-
-        if (!loading && loadError == null) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "$lineCount lines · ${formatBytes(text.length.toLong())}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-            )
-        }
-        status?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = CronosCyan,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            SecondaryButton(
-                text = "Revert",
-                modifier = Modifier.weight(1f),
-                enabled = dirty && !saving,
-                onClick = {
-                    text = savedText
-                    status = null
-                },
-            )
-            PrimaryButton(
-                text = if (saving) "Saving…" else "Save",
-                modifier = Modifier.weight(1f),
-                enabled = dirty && !saving && !loading && loadError == null,
-                onClick = { save() },
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-    }
-
-    if (confirmClose) {
-        Dialog(onDismissRequest = { confirmClose = false }) {
-            SolidDialogCard(glow = Warning) {
-                Text("Discard changes?", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Your edits have not been saved.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextSecondary,
-                )
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton(
-                        text = "Keep editing",
-                        modifier = Modifier.weight(1f),
-                        onClick = { confirmClose = false },
-                    )
-                    PrimaryButton(
-                        text = "Discard",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            confirmClose = false
-                            onClose()
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-private sealed interface PhotoMedia {
-    data object Loading : PhotoMedia
-    data class Animated(val drawable: AnimatedImageDrawable) : PhotoMedia
-    data class Static(val bitmap: ImageBitmap) : PhotoMedia
-    data class Failed(val message: String) : PhotoMedia
 }
 
 @Composable

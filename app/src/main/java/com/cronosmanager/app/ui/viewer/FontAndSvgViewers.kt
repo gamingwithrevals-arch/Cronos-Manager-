@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import java.io.ByteArrayOutputStream
 import android.annotation.SuppressLint
 import android.graphics.Typeface
 import android.util.Base64
@@ -345,9 +346,27 @@ fun SvgViewerScreen(path: String, onClose: () -> Unit) {
                 if (!file.isFile) return@runCatching SvgLoadState.Failed("SVG file not found.")
                 if (file.length() > 32L * 1024L * 1024L) return@runCatching SvgLoadState.Failed("SVG files up to 32 MB are supported.")
                 val raw = file.readBytes()
+                val maxSvgBytes = 24 * 1024 * 1024
                 val bytes = if (raw.size >= 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte()) {
-                    GZIPInputStream(raw.inputStream()).use { it.readBytes() }
+                    GZIPInputStream(raw.inputStream()).use { gz ->
+                        val out = ByteArrayOutputStream(minOf(raw.size * 4, 256 * 1024))
+                        val chunk = ByteArray(32 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = gz.read(chunk)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxSvgBytes) {
+                                return@runCatching SvgLoadState.Failed("Decompressed SVG exceeds the 24 MB safety limit.")
+                            }
+                            out.write(chunk, 0, n)
+                        }
+                        out.toByteArray()
+                    }
                 } else {
+                    if (raw.size > maxSvgBytes) {
+                        return@runCatching SvgLoadState.Failed("SVG files up to 24 MB are supported.")
+                    }
                     raw
                 }
                 val head = String(bytes, 0, minOf(bytes.size, 65536), Charsets.UTF_8)

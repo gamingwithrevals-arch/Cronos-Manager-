@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.viewer
 
+import java.io.File
+import com.cronosmanager.app.ui.screens.FileTextEditor
+import com.cronosmanager.app.data.FileItem
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.remember
+import android.widget.Toast
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -66,8 +72,30 @@ private fun ViewerRoot(path: String, forceMode: String?, onClose: () -> Unit) {
                 FontViewerScreen(path = path, onClose = onClose)
             forceMode == ViewerActivity.MODE_IMAGE || (forceMode == null && ViewerTypes.isImage(path)) ->
                 PhotoViewerScreen(path = path, onClose = onClose)
-            else ->
-                TextEditorScreen(path = path, onClose = onClose)
+            else -> {
+                val context = LocalContext.current
+                val item = remember(path) {
+                    val f = File(path)
+                    FileItem(
+                        name = f.name.ifBlank { path },
+                        path = path,
+                        directory = false,
+                        size = 0L,
+                        modified = 0L,
+                        archive = false,
+                    )
+                }
+                FileTextEditor(
+                    item = item,
+                    onSaved = {
+                        Toast.makeText(context, "Saved ${item.name}", Toast.LENGTH_SHORT).show()
+                    },
+                    onError = { err ->
+                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                    },
+                    onDismiss = onClose,
+                )
+            }
         }
     }
 }
