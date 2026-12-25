@@ -1,5 +1,6 @@
 package com.cronosmanager.app.viewmodel
 
+import java.util.concurrent.atomic.AtomicBoolean
 import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.CompressionLevel
 import com.cronosmanager.app.data.ArchivePickClip
@@ -61,6 +62,7 @@ import kotlinx.coroutines.withContext
 
 class CronosViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ArchiveRepository()
+    private val convertPacking = AtomicBoolean(false)
     private val settingsStore = SettingsStore(application)
     private val historyStore = HistoryStore(application)
 
@@ -451,26 +453,31 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     listOf(workDir.absolutePath)
                 }
-                val packResult = Compressor.compressAdvanced(
-                    output = outFile.absolutePath,
-                    inputs = packInputs,
-                    format = targetFormat,
-                    level = CompressionLevel.Normal,
-                    keepSources = false,
-                    keepFree = options.keepFree,
-                    onProgress = { p ->
-                        val now = SystemClock.elapsedRealtime()
-                        val spd = rollingEta.update(p.done, now)
-                        _extraction.update { st ->
-                            st.copy(
-                                done = p.done,
-                                total = p.total.coerceAtLeast(1L),
-                                speed = spd,
-                                currentFile = p.current ?: st.currentFile,
-                            )
-                        }
-                    },
-                )
+                convertPacking.set(true)
+                val packResult = try {
+                    Compressor.compressAdvanced(
+                        output = outFile.absolutePath,
+                        inputs = packInputs,
+                        format = targetFormat,
+                        level = CompressionLevel.Normal,
+                        keepSources = false,
+                        keepFree = options.keepFree,
+                        onProgress = { p ->
+                            val now = SystemClock.elapsedRealtime()
+                            val spd = rollingEta.update(p.done, now)
+                            _extraction.update { st ->
+                                st.copy(
+                                    done = p.done,
+                                    total = p.total.coerceAtLeast(1L),
+                                    speed = spd,
+                                    currentFile = p.current ?: st.currentFile,
+                                )
+                            }
+                        },
+                    )
+                } finally {
+                    convertPacking.set(false)
+                }
                 packResult.getOrThrow()
                 if (workDir.exists()) {
                     workDir.deleteRecursively()
@@ -729,6 +736,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         }
         appendLog("Pause requested. The current batch is finished safely, then progress is saved.")
         repository.cancel()
+        if (convertPacking.get()) Compressor.cancel()
     }
 
     fun adoptUntrackedAndResume(archivePath: String) {
