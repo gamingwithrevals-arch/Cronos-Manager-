@@ -113,7 +113,13 @@ object LanTransfer {
         move: Boolean,
         onProgress: (LanProgress) -> Unit,
     ) {
-        sendBatch(remote, listOf(local), remoteDir, move, onProgress)
+        sendBatch(
+            remote = remote,
+            locals = listOf(local),
+            remoteDir = remoteDir,
+            move = move,
+            onProgress = onProgress,
+        )
     }
 
     fun sendBatch(
