@@ -35,9 +35,9 @@ Unpack and pack massive archives without needing double the free space—backed 
 <details>
 <summary><b>📊 How It Works &amp; Real-World Space Savings</b></summary>
 
-1. **Pre-Flight Plan** — Checks exact peak space needed before writing a byte.
+1. **Pre-Flight Plan** — Checks exact peak space needed (including 2× split staging and cross-volume moves) before writing a byte.
 2. **Progressive Reclaim** — Trims finished archive chunks on extract; deletes verified source batches on ZIP/RAR5 pack.
-3. **Crash-Safe Recovery** — Pause/resume mid-block (including solid 7Z), restore half-extracted archives, or salvage `.partial.rar` / broken ZIPs.
+3. **Crash-Safe Recovery** — Pause/resume mid-block (including solid 7Z & RAR5 packing), restore half-extracted archives, or repair interrupted RARs / salvage broken ZIPs.
 
 | Archive Size | Approx. Free Space Needed |
 | :--- | :--- |
@@ -59,10 +59,10 @@ Unpack and pack massive archives without needing double the free space—backed 
 
 | Format | Extract | Shrink-in-Place | Create | Highlights |
 | :--- | :---: | :---: | :---: | :--- |
-| **ZIP** | ✅ | ✅ *(Extract & Pack)* | ✅ | Store → Zstd-19, AES-256, split volumes, ZIP Salvage |
-| **7Z** | ✅ | ✅ | ✅ | Store → LZMA2 Ultra (L9), solid mid-block resume |
-| **RAR / RAR5** | ✅ | ✅ *(Extract & Pack)* | ✅ *(RAR5)* | Store → Solid Ultra (L5), AES-256, `.part01.rar` (`UnRAR` + `rars`) |
-| **TAR / GZ / XZ / ZST / BZ2** | ✅ | ✅ | TAR / TAR.GZ | Streaming pack/unpack + multi-volume support |
+| **ZIP** | ✅ | ✅ *(Extract & Pack)* | ✅ | Store → Zstd-19, AES-256 / AES-128 / ZipCrypto, split volumes, ZIP Salvage |
+| **7Z** | ✅ | ✅ | ✅ | Multi-threaded LZMA2 (Store → Ultra), AES-256 + header encryption, mid-block resume |
+| **RAR / RAR5** | ✅ | ✅ *(Extract & Pack)* | ✅ *(RAR5)* | Store → Solid Ultra (L5), AES-256, resumable packing & repair, `.part01.rar` (`UnRAR` + `rars`) |
+| **TAR / GZ / XZ / ZST / BZ2** | ✅ | ✅ | ✅ *(All + Raw)* | `TAR`, `TAR.GZ/BZ2/XZ/ZST` + raw `.gz`/`.bz2`/`.xz`/`.zst` streams, multi-threaded XZ/ZST |
 | **PS4 `.pkg`** | ✅ | ✅ | — | Native Rust streaming extraction |
 | **macOS `.dmg` & `.pkg`** | ✅ | ✅ | — | HFS+, APFS & XAR with safe RAM cap |
 | **`.iso`** | ✅ | ✅ | — | Zero-copy kernel transfer, >4 GB multi-extent |
@@ -77,9 +77,10 @@ Unpack and pack massive archives without needing double the free space—backed 
 
 | Area | Highlights |
 | :--- | :--- |
-| **🗂️ File Manager** | Dual-pane split view · Internal, SAF (SD/USB/App) & Shizuku/Root (`Android/data`, `obb`) · Instant live Properties · Return-to-folder pulse · Swipe actions |
-| **🧰 Compression** | Native RAR5, ZIP, 7Z, TAR & TAR.GZ · Byte-sampled size preview & storage check · Sliding format/level bars · Live Tasks tab with `MB/s` & Stop |
-| **🔥 Power Tools** | PIN-hardened Wi-Fi LAN FTP + QR pairing · Visual storage treemap & cache cleaner · APK Inspector, per-device signer & XAPK/APKS installer · Side-by-side Diff & built-in media/PDF/code viewers |
+| **🗂️ File Manager** | Dual-pane split view · Tap-icon instant select · 1-tap bookmark chips · Create folders mid-copy/move · Instant same-volume moves & zero-copy background transfers · Internal, SAF (SD/USB/App) & Shizuku/Root (`Android/data`, `obb`) · Live PDF & EPUB thumbnails |
+| **🧰 Compression** | Native ZIP, 7Z, RAR5, TAR & `.tar.{gz,bz2,xz,zst}` + raw streams · Background WakeLock packing with 1-tap Cancel · Byte-sampled size preview & split-volume Space Plan · Live Tasks tab with `MB/s` & ETA |
+| **📡 Cronos Share** | Local device-to-device sharing for **Images**, **Videos**, **Apps** (auto-bundles split APKs), **Files & Folders** & **Text** · Automatic nearby device discovery + QR pairing · Live dual-device progress & remote **Get files** |
+| **🔥 Power Tools** | Visual storage treemap, duplicate finder & cache cleaner · APK Inspector, per-device signer & XAPK/APKS installer · Side-by-side Diff · Pro Text Editor (with external file launch), Hex Editor & built-in media/PDF/EPUB/Office viewers |
 | **🎨 UI & Updater** | Smoked-glass GPU blur (in-app Haze + One UI / Android 12+ floating quick-unzip) · 120Hz swipe-down sheets · Landscape & tablet pill dock · Material You, AMOLED, Light & custom HSV themes · Auto-cleanup GitHub updater |
 
 <details>
