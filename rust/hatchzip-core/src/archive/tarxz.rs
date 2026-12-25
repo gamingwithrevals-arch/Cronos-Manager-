@@ -944,9 +944,9 @@ impl XzFeed {
     fn take_over(&mut self) -> Result<()> {
         let (_, at) = self.taking.take().expect("a block decoded ahead");
         let b = &self.blocks[self.block];
-        let len = b.uncomp_len;
-        let counted = if len > 0 {
-            ((b.comp_len as u128 * at as u128) / (len as u128)) as u64
+        let len = b.uncomp_len as usize;
+        let counted = if b.uncomp_len > 0 {
+            ((b.comp_len as u128 * at as u128) / (b.uncomp_len as u128)) as u64
         } else {
             0
         };
