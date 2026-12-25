@@ -1,6 +1,7 @@
 //! Builds ZIP, 7Z, RAR (RAR5), TAR, and TAR.GZ archives from files and folders with compression
 //! levels, optional AES-256 encryption, and optional multi-volume splitting.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -876,6 +877,26 @@ fn file_name_of(path: &Path) -> String {
 
 const RAR_MOBILE_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 
+/// Runs `rars` parallel compression inside a thermally bounded Rayon pool so
+/// sustained 50 GB+ mobile encodes never pin all 8 cores and trigger OS overheat kills.
+fn run_rar_thermal_safe<T: Send>(level: i64, work: impl FnOnce() -> T + Send) -> T {
+    let max_threads: usize = match level {
+        0 => 2,
+        1..=6 => compress_worker_threads().clamp(2, 4) as usize,
+        _ => compress_worker_threads().clamp(2, 3) as usize,
+    };
+    match rayon::ThreadPoolBuilder::new().num_threads(max_threads).build() {
+        Ok(pool) => pool.install(work),
+        Err(_) => work(),
+    }
+}
+
+fn rar_timestamp(modified: Option<std::time::SystemTime>) -> Option<rars::Timestamp> {
+    modified
+        .and_then(|t| rars::Timestamp::try_from(t).ok())
+        .map(|t| rars::Timestamp::from_unix_seconds(t.unix_seconds()))
+}
+
 struct CronosRarProgress<'a> {
     stop: &'a AtomicBool,
     base_done: u64,
@@ -964,65 +985,67 @@ fn write_rar(
     stop: &AtomicBool,
     on_progress: &(dyn Fn(u64, u64, &str) + Send + Sync),
 ) -> Result<(usize, u64)> {
-    let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50);
-    builder = match level {
-        0 => builder.store(true),
-        1..=2 => builder.compression_level(Some(1)),
-        3..=6 => builder.compression_level(Some(3)),
-        7..=9 => builder.compression_level(Some(4)),
-        _ => builder.compression_level(Some(5)).solid(true),
-    };
+    run_rar_thermal_safe(level, || {
+        let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50);
+        builder = match level {
+            0 => builder.store(true),
+            1..=2 => builder.compression_level(Some(1)),
+            3..=6 => builder.compression_level(Some(3)),
+            7..=9 => builder.compression_level(Some(4)),
+            _ => builder.compression_level(Some(5)).solid(true),
+        };
 
-    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
-        builder = builder.password(Some(pwd.as_bytes().to_vec()));
-    }
-
-    if split_bytes > 0 {
-        let vol_size = usize::try_from(split_bytes).map_err(|_| {
-            anyhow::anyhow!("Split volume size is too large for 32-bit devices. Choose 2 GB or smaller.")
-        })?;
-        builder = builder.volume_size(Some(vol_size));
-    }
-
-    let mut count = 0usize;
-    let mut bytes = 0u64;
-    for input in inputs {
-        let path = PathBuf::from(input);
-        let name = file_name_of(&path);
-        add_rar_path(&mut builder, &path, &name, &mut count, &mut bytes, stop)?;
-    }
-
-    if count == 0 {
-        bail!("Nothing to compress.");
-    }
-
-    let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        resources = resources.with_temp_dir(parent);
-    }
-
-    let progress = CronosRarProgress::new(stop, 0, total_bytes, on_progress);
-    let write_res = if split_bytes > 0 {
-        builder
-            .write_volumes_to_path(output, false, &resources, Some(&progress))
-            .map(|_| ())
-    } else {
-        builder.write_to_path_with_resources(output, &resources, Some(&progress))
-    };
-
-    match write_res {
-        Ok(()) => {
-            on_progress(total_bytes, total_bytes, "");
-            Ok((count, bytes))
+        if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+            builder = builder.password(Some(pwd.as_bytes().to_vec()));
         }
-        Err(rars::Error::Cancelled) => bail!("Compression cancelled."),
-        Err(err) => {
-            if stop.load(Ordering::Relaxed) {
-                bail!("Compression cancelled.");
+
+        if split_bytes > 0 {
+            let vol_size = usize::try_from(split_bytes).map_err(|_| {
+                anyhow::anyhow!("Split volume size is too large for 32-bit devices. Choose 2 GB or smaller.")
+            })?;
+            builder = builder.volume_size(Some(vol_size));
+        }
+
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        for input in inputs {
+            let path = PathBuf::from(input);
+            let name = file_name_of(&path);
+            add_rar_path(&mut builder, &path, &name, &mut count, &mut bytes, stop)?;
+        }
+
+        if count == 0 {
+            bail!("Nothing to compress.");
+        }
+
+        let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            resources = resources.with_temp_dir(parent);
+        }
+
+        let progress = CronosRarProgress::new(stop, 0, total_bytes, on_progress);
+        let write_res = if split_bytes > 0 {
+            builder
+                .write_volumes_to_path(output, false, &resources, Some(&progress))
+                .map(|_| ())
+        } else {
+            builder.write_to_path_with_resources(output, &resources, Some(&progress))
+        };
+
+        match write_res {
+            Ok(()) => {
+                on_progress(total_bytes, total_bytes, "");
+                Ok((count, bytes))
             }
-            Err(anyhow::anyhow!("creating RAR5 archive: {err}"))
+            Err(rars::Error::Cancelled) => bail!("Compression cancelled."),
+            Err(err) => {
+                if stop.load(Ordering::Relaxed) {
+                    bail!("Compression cancelled.");
+                }
+                Err(anyhow::anyhow!("creating RAR5 archive: {err}"))
+            }
         }
-    }
+    })
 }
 
 fn add_rar_path(
@@ -1104,7 +1127,7 @@ struct RarEntryPlan {
     path: PathBuf,
     archive_name: String,
     size: u64,
-    mtime: Option<rars::Timestamp>,
+    mtime: Option<std::time::SystemTime>,
     mode: Option<u32>,
 }
 
@@ -1360,6 +1383,146 @@ fn verify_rar5_appended_blocks(file: &mut File, start: u64, end: u64) -> Result<
     Ok((file_blocks, endarc))
 }
 
+/// Extracts the UTF-8 archive entry name from a RAR5 HEAD_FILE (type 2) header body
+/// starting immediately after the `data_size` field (matching `hatchzip-core/src/archive/rar.rs:file5`).
+fn parse_rar5_file_entry_name(body: &[u8], start: usize) -> Option<String> {
+    let mut p = start;
+    let file_flags = read_vint_slice(body, &mut p).ok()??;
+    let _unpacked_size = read_vint_slice(body, &mut p).ok()??;
+    let _attr = read_vint_slice(body, &mut p).ok()??;
+    if (file_flags & 2) != 0 {
+        p = p.checked_add(4)?;
+    }
+    if (file_flags & 4) != 0 {
+        p = p.checked_add(4)?;
+    }
+    let _comp_info = read_vint_slice(body, &mut p).ok()??;
+    let _host_os = read_vint_slice(body, &mut p).ok()??;
+    let name_len = usize::try_from(read_vint_slice(body, &mut p).ok()??).ok()?;
+    let end = p.checked_add(name_len)?;
+    let raw = body.get(p..end)?;
+    Some(String::from_utf8_lossy(raw).into_owned())
+}
+
+/// Scans an interrupted `.cronos-rar-packing` file from byte 0, verifying every header CRC-32
+/// and block boundary. Stops cleanly before any truncated/corrupted trailing block or ENDARC,
+/// returning `(last_committed_offset, committed_entry_names)`.
+fn scan_committed_rar5_work_file(file: &mut File) -> Result<(u64, HashSet<String>)> {
+    let file_len = file.metadata().context("reading interrupted RAR5 size")?.len();
+    if file_len < (RAR5_SIGNATURE.len() + RAR5_MAIN_HEADER.len()) as u64 {
+        bail!("Interrupted RAR5 file is too small to resume.");
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut sig = [0u8; 8];
+    file.read_exact(&mut sig)?;
+    if sig != RAR5_SIGNATURE {
+        bail!("Interrupted file does not have a valid RAR5 signature.");
+    }
+
+    let mut pos = 8u64;
+    let mut saw_main = false;
+    let mut last_valid_end = 8u64;
+    let mut committed_names = HashSet::new();
+
+    while pos < file_len {
+        if file_len - pos < 6 {
+            break;
+        }
+        if file.seek(SeekFrom::Start(pos)).is_err() {
+            break;
+        }
+        let mut crc_bytes = [0u8; 4];
+        if file.read_exact(&mut crc_bytes).is_err() {
+            break;
+        }
+        let stored_crc = u32::from_le_bytes(crc_bytes);
+
+        let mut crc_buf = Vec::with_capacity(64);
+        let Ok(hdr_size_u64) = read_vint_file(file, &mut crc_buf) else {
+            break;
+        };
+        let Some(hdr_size) = usize::try_from(hdr_size_u64)
+            .ok()
+            .filter(|&s| s > 0 && s <= RAR5_MAX_HEADER_BYTES)
+        else {
+            break;
+        };
+        let vint_len = crc_buf.len();
+        let header_total = 4u64
+            .saturating_add(vint_len as u64)
+            .saturating_add(hdr_size as u64);
+        if pos.saturating_add(header_total) > file_len {
+            break;
+        }
+
+        crc_buf.resize(vint_len + hdr_size, 0);
+        if file.read_exact(&mut crc_buf[vint_len..]).is_err() {
+            break;
+        }
+        if crc32fast::hash(&crc_buf) != stored_crc {
+            break;
+        }
+
+        let body = &crc_buf[vint_len..];
+        let mut bp = 0usize;
+        let Ok(Some(htype)) = read_vint_slice(body, &mut bp) else {
+            break;
+        };
+        let Ok(Some(hflags)) = read_vint_slice(body, &mut bp) else {
+            break;
+        };
+        if (hflags & 0x0001) != 0 && read_vint_slice(body, &mut bp).ok().flatten().is_none() {
+            break;
+        }
+        let data_size = if (hflags & 0x0002) != 0 {
+            let Ok(Some(ds)) = read_vint_slice(body, &mut bp) else {
+                break;
+            };
+            ds
+        } else {
+            0
+        };
+
+        let Some(next_pos) = pos
+            .checked_add(header_total)
+            .and_then(|v| v.checked_add(data_size))
+        else {
+            break;
+        };
+        if next_pos > file_len {
+            break;
+        }
+
+        if !saw_main {
+            if htype != 1 {
+                bail!("Interrupted RAR5 file is missing its main header.");
+            }
+            saw_main = true;
+            last_valid_end = next_pos;
+            pos = next_pos;
+            continue;
+        }
+
+        if htype == 5 {
+            last_valid_end = pos;
+            break;
+        }
+
+        if htype == 2 {
+            if let Some(name) = parse_rar5_file_entry_name(body, bp) {
+                committed_names.insert(name);
+            }
+        }
+        last_valid_end = next_pos;
+        pos = next_pos;
+    }
+
+    if !saw_main {
+        bail!("Interrupted RAR5 file has a damaged main header.");
+    }
+    Ok((last_valid_end, committed_names))
+}
+
 fn collect_rar_entries(
     path: &Path,
     name: &str,
@@ -1374,11 +1537,7 @@ fn collect_rar_entries(
         *skipped_any = true;
         return Ok(());
     }
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| rars::Timestamp::try_from(t).ok())
-        .map(|t| rars::Timestamp::from_unix_seconds(t.unix_seconds()));
+    let mtime = meta.modified().ok();
     let mode = rar_unix_mode(&meta);
 
     if meta.is_dir() {
@@ -1412,25 +1571,6 @@ fn collect_rar_entries(
         *skipped_any = true;
     }
     Ok(())
-}
-
-fn unique_partial_rar_path(output: &Path) -> PathBuf {
-    let parent = output.parent().unwrap_or_else(|| Path::new("."));
-    let stem = output
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Archive".to_string());
-    let first = parent.join(format!("{stem}.partial.rar"));
-    if !first.exists() {
-        return first;
-    }
-    for n in 2..1000 {
-        let cand = parent.join(format!("{stem}.partial-{n}.rar"));
-        if !cand.exists() {
-            return cand;
-        }
-    }
-    parent.join(format!("{stem}.partial-{}.rar", std::process::id()))
 }
 
 fn make_rar_batch_builder(level: i64, password: Option<&str>) -> rars::Builder {
@@ -1471,13 +1611,16 @@ fn pack_rar_in_place(
         collect_rar_entries(&path, &name, &mut dirs, &mut files, &mut skipped_any, stop)?;
     }
 
+    let work_path = PathBuf::from(format!("{}.cronos-rar-packing", output.display()));
+    let resuming_work = work_path.is_file();
+
     let total_entries = dirs.len() + files.len();
-    if total_entries == 0 {
+    if total_entries == 0 && !resuming_work {
         bail!("Nothing to compress.");
     }
 
-    // Single-file (or directory-only) archives cannot reclaim space mid-stream anyway; use direct path.
-    if files.len() <= 1 {
+    // Single-file (or directory-only) fresh archives cannot reclaim space mid-stream anyway; use direct path.
+    if !resuming_work && files.len() <= 1 {
         let (count, bytes) = write_rar(
             output,
             inputs,
@@ -1501,53 +1644,74 @@ fn pack_rar_in_place(
         return Ok((count, bytes));
     }
 
-    let work_path = PathBuf::from(format!("{}.cronos-rar-packing", output.display()));
-    if work_path.exists() {
-        bail!(
-            "An interrupted RAR packing file ({}) already exists. Rename or remove it first.",
-            file_name_of(&work_path)
-        );
-    }
+    let (mut work_file, mut committed_end, mut deleted_any, mut packed_entries, existing_names) =
+        if resuming_work {
+            let mut wf = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&work_path)
+                .with_context(|| format!("resuming {}", work_path.display()))?;
+            let (valid_end, names) = scan_committed_rar5_work_file(&mut wf)?;
+            wf.set_len(valid_end)?;
+            wf.seek(SeekFrom::Start(valid_end))?;
+            wf.write_all(&RAR5_END_HEADER)?;
+            wf.sync_all()?;
+            let count = names.len();
+            (wf, valid_end, count > 0, count, names)
+        } else {
+            let mut wf = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&work_path)
+                .with_context(|| format!("creating {}", work_path.display()))?;
+            wf.write_all(&RAR5_SIGNATURE)?;
+            wf.write_all(&RAR5_MAIN_HEADER)?;
+            wf.write_all(&RAR5_END_HEADER)?;
+            wf.sync_all()?;
+            let start_end = (RAR5_SIGNATURE.len() + RAR5_MAIN_HEADER.len()) as u64;
+            (wf, start_end, false, 0usize, HashSet::new())
+        };
 
-    let mut work_file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&work_path)
-        .with_context(|| format!("creating {}", work_path.display()))?;
-
-    work_file.write_all(&RAR5_SIGNATURE)?;
-    work_file.write_all(&RAR5_MAIN_HEADER)?;
-    work_file.write_all(&RAR5_END_HEADER)?;
-    work_file.sync_all()?;
-
-    let mut committed_end: u64 = (RAR5_SIGNATURE.len() + RAR5_MAIN_HEADER.len()) as u64;
-    let mut deleted_any = false;
+    // On resume, skip any directory or file already safely committed inside `.cronos-rar-packing`.
+    let pending_dirs: Vec<&RarEntryPlan> = dirs
+        .iter()
+        .filter(|d| !existing_names.contains(&d.archive_name))
+        .collect();
+    let files: Vec<RarEntryPlan> = files
+        .into_iter()
+        .filter(|f| !existing_names.contains(&f.archive_name))
+        .collect();
+    let remaining_total_bytes: u64 = files.iter().map(|f| f.size).sum();
+    let progress_total = if resuming_work {
+        remaining_total_bytes.max(1)
+    } else {
+        total_bytes
+    };
     let mut base_done = 0u64;
-    let mut packed_entries = 0usize;
     let mut packed_bytes = 0u64;
-
-    let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
-    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-        resources = resources.with_temp_dir(parent);
-    }
+    let temp_parent = output.parent().filter(|p| !p.as_os_str().is_empty());
 
     let run_result: Result<()> = (|| {
         // 1. Write directory entries up front (directories are only removed at the very end)
-        if !dirs.is_empty() {
+        if !pending_dirs.is_empty() {
             check_stop(stop)?;
-            let mut dir_builder = rars::Builder::new(rars::ArchiveVersion::Rar50)
-                .solid(false)
-                .store(true);
-            for d in &dirs {
-                dir_builder
-                    .add_directory(d.archive_name.as_bytes().to_vec(), d.mtime, d.mode)
-                    .map_err(|e| anyhow::anyhow!("adding folder {}: {e}", d.archive_name))?;
-            }
             work_file.seek(SeekFrom::Start(committed_end))?;
             work_file.set_len(committed_end)?;
-            let progress = CronosRarProgress::new(stop, 0, total_bytes, on_progress);
             {
+                let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
+                if let Some(parent) = temp_parent {
+                    resources = resources.with_temp_dir(parent);
+                }
+                let mut dir_builder = rars::Builder::new(rars::ArchiveVersion::Rar50)
+                    .solid(false)
+                    .store(true);
+                for d in &pending_dirs {
+                    dir_builder
+                        .add_directory(d.archive_name.as_bytes().to_vec(), rar_timestamp(d.mtime), d.mode)
+                        .map_err(|e| anyhow::anyhow!("adding folder {}: {e}", d.archive_name))?;
+                }
+                let progress = CronosRarProgress::new(stop, 0, progress_total, on_progress);
                 let mut splice = Rar5SpliceWriter::new(&mut work_file);
                 match dir_builder.write_to(&mut splice, &resources, Some(&progress)) {
                     Ok(()) => splice.finish()?,
@@ -1564,18 +1728,18 @@ fn pack_rar_in_place(
             let new_end = work_file.metadata()?.len();
             let (written_blocks, endarc_off) =
                 verify_rar5_appended_blocks(&mut work_file, committed_end, new_end)?;
-            if written_blocks != dirs.len() {
+            if written_blocks != pending_dirs.len() {
                 bail!(
                     "RAR5 folder verification mismatch (expected {}, wrote {}).",
-                    dirs.len(),
+                    pending_dirs.len(),
                     written_blocks
                 );
             }
             committed_end = endarc_off;
-            packed_entries += dirs.len();
+            packed_entries += pending_dirs.len();
         }
 
-        // 2. Pack regular files in bounded batches, verifying & freeing each batch on the fly
+        // 2. Pack regular files in bounded batches inside a thermally safe Rayon pool
         let mut cursor = 0usize;
         while cursor < files.len() {
             check_stop(stop)?;
@@ -1598,34 +1762,37 @@ fn pack_rar_in_place(
             }
             let batch = &files[batch_start..cursor];
 
-            let mut builder = make_rar_batch_builder(level, password);
-            for item in batch {
-                builder
-                    .add_source(
-                        item.archive_name.as_bytes().to_vec(),
-                        rars::EntrySource::from_path(&item.path),
-                        item.mtime,
-                        item.mode,
-                    )
-                    .map_err(|e| anyhow::anyhow!("adding {}: {e}", item.archive_name))?;
-            }
-
             work_file.seek(SeekFrom::Start(committed_end))?;
             work_file.set_len(committed_end)?;
-            let progress = CronosRarProgress::new(stop, base_done, total_bytes, on_progress);
-            {
+            run_rar_thermal_safe(level, || -> Result<()> {
+                let mut resources = rars::WriterResources::default().with_memory_limit(RAR_MOBILE_MEMORY_LIMIT);
+                if let Some(parent) = temp_parent {
+                    resources = resources.with_temp_dir(parent);
+                }
+                let mut builder = make_rar_batch_builder(level, password);
+                for item in batch {
+                    builder
+                        .add_source(
+                            item.archive_name.as_bytes().to_vec(),
+                            rars::EntrySource::from_path(&item.path),
+                            rar_timestamp(item.mtime),
+                            item.mode,
+                        )
+                        .map_err(|e| anyhow::anyhow!("adding {}: {e}", item.archive_name))?;
+                }
+                let progress = CronosRarProgress::new(stop, base_done, progress_total, on_progress);
                 let mut splice = Rar5SpliceWriter::new(&mut work_file);
                 match builder.write_to(&mut splice, &resources, Some(&progress)) {
-                    Ok(()) => splice.finish()?,
+                    Ok(()) => splice.finish(),
                     Err(rars::Error::Cancelled) => bail!("Compression cancelled."),
                     Err(err) => {
                         if stop.load(Ordering::Relaxed) {
                             bail!("Compression cancelled.");
                         }
-                        return Err(anyhow::anyhow!("creating RAR5 archive: {err}"));
+                        Err(anyhow::anyhow!("creating RAR5 archive: {err}"))
                     }
                 }
-            }
+            })?;
             work_file.sync_all()?;
 
             let new_end = work_file.metadata()?.len();
@@ -1643,7 +1810,7 @@ fn pack_rar_in_place(
             packed_bytes = packed_bytes.saturating_add(batch_bytes);
             packed_entries += batch.len();
             if let Some(last) = batch.last() {
-                on_progress(base_done.min(total_bytes), total_bytes, &last.archive_name);
+                on_progress(base_done.min(progress_total), progress_total, &last.archive_name);
             }
 
             // Verified & synced on disk — safe to free this batch's original files now!
@@ -1669,14 +1836,9 @@ fn pack_rar_in_place(
             return Err(err);
         }
 
-        let partial = unique_partial_rar_path(output);
-        let saved_name = if fs::rename(&work_path, &partial).is_ok() {
-            file_name_of(&partial)
-        } else {
-            file_name_of(&work_path)
-        };
+        let saved_name = file_name_of(&work_path);
         bail!(
-            "{err} Already-packed files were safely saved in {saved_name}; remaining files are still in the source folder."
+            "{err} Progress was safely saved in {saved_name}. Run RAR Compress again on this folder to resume, or tap {saved_name} to repair & extract back."
         );
     }
 
@@ -1696,6 +1858,6 @@ fn pack_rar_in_place(
         }
     }
 
-    on_progress(total_bytes, total_bytes, "");
+    on_progress(progress_total, progress_total, "");
     Ok((packed_entries, packed_bytes))
 }
