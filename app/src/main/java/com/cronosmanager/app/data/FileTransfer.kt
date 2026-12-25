@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -326,14 +327,49 @@ object FileTransfer {
             val part = File(dst.parentFile, "${dst.name}.${System.nanoTime()}.cronos-part")
             try {
                 FileInputStream(src).use { input ->
-                    FileOutputStream(part).use { output ->
-                        while (true) {
+                    FileOutputStream(part).use { rawOut ->
+                        val inCh = input.channel
+                        val outCh = rawOut.channel
+                        val totalLen = inCh.size()
+                        var pos = 0L
+                        var zeroCount = 0
+                        var fallback = false
+                        while (pos < totalLen) {
                             checkCancel(token)
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            output.write(buffer, 0, n)
-                            tally.bytes += n
-                            step(src.name)
+                            val chunk = minOf(8L * 1024L * 1024L, totalLen - pos)
+                            val sent = runCatching { inCh.transferTo(pos, chunk, outCh) }.getOrDefault(-1L)
+                            if (sent < 0L) {
+                                fallback = true
+                                break
+                            }
+                            if (sent == 0L) {
+                                zeroCount++
+                                if (zeroCount >= 4) {
+                                    fallback = true
+                                    break
+                                }
+                                Thread.yield()
+                            } else {
+                                zeroCount = 0
+                                pos += sent
+                                tally.bytes += sent
+                                step(src.name)
+                            }
+                        }
+                        if (fallback && pos < totalLen) {
+                            inCh.position(pos)
+                            outCh.position(pos)
+                            BufferedOutputStream(rawOut, 2 * 1024 * 1024).use { bufOut ->
+                                while (true) {
+                                    checkCancel(token)
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    bufOut.write(buffer, 0, n)
+                                    tally.bytes += n
+                                    step(src.name)
+                                }
+                                bufOut.flush()
+                            }
                         }
                     }
                 }

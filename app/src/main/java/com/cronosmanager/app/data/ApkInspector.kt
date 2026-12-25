@@ -434,12 +434,20 @@ object ApkInspector {
                             val rem = (dataOffsetWithoutExtra % alignment).toInt()
                             val padLen = if (rem == 0) 0 else alignment - rem
 
-                            val (sizeVal, crcVal, cachedBytes) = if (orig.method == ZipEntry.STORED && orig.size >= 0L && orig.crc >= 0L) {
-                                Triple(orig.size, orig.crc, null as ByteArray?)
+                            val (sizeVal, crcVal) = if (orig.method == ZipEntry.STORED && orig.size >= 0L && orig.crc >= 0L) {
+                                orig.size to orig.crc
                             } else {
-                                val bytes = zip.getInputStream(orig).use { it.readBytes() }
-                                val crcCalc = CRC32().apply { update(bytes) }
-                                Triple(bytes.size.toLong(), crcCalc.value, bytes)
+                                val crcCalc = CRC32()
+                                var streamedSize = 0L
+                                zip.getInputStream(orig).use { input ->
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        crcCalc.update(buf, 0, n)
+                                        streamedSize += n
+                                    }
+                                }
+                                streamedSize to crcCalc.value
                             }
 
                             val outEntry = ZipEntry(name).apply {
@@ -451,15 +459,11 @@ object ApkInspector {
                                 if (padLen > 0) extra = ByteArray(padLen)
                             }
                             zos.putNextEntry(outEntry)
-                            if (cachedBytes != null) {
-                                zos.write(cachedBytes)
-                            } else {
-                                zip.getInputStream(orig).use { input ->
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        zos.write(buf, 0, n)
-                                    }
+                            zip.getInputStream(orig).use { input ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n <= 0) break
+                                    zos.write(buf, 0, n)
                                 }
                             }
                             zos.closeEntry()

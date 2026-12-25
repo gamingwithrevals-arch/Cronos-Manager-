@@ -66,7 +66,7 @@ object Compressor {
 
     fun cancel() {
         if (NativeBridge.loaded) {
-            NativeBridge.nativeCancel()
+            NativeBridge.nativeCancelCompress()
         }
     }
 
