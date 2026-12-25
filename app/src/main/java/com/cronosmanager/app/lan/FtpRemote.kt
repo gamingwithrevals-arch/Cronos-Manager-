@@ -1,5 +1,6 @@
 package com.cronosmanager.app.lan
 
+import java.util.Base64
 import androidx.compose.runtime.Immutable
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -216,6 +217,16 @@ class FtpRemote(
     fun announceBatchDone() {
         activeBatch = null
         runCatching { client.sendCommand("SITE", "CRONOS DONE") }
+    }
+
+    fun sendText(text: String): Boolean {
+        val rawBytes = text.toByteArray(Charsets.UTF_8)
+        if (rawBytes.isEmpty() || rawBytes.size > 32 * 1024) return false
+        val encoded = Base64.getEncoder().encodeToString(rawBytes)
+        return runCatching {
+            val code = client.sendCommand("SITE", "CRONOS TEXT $encoded")
+            FTPReply.isPositiveCompletion(code)
+        }.getOrDefault(false)
     }
 
     fun currentDirectory(): String = withRetry { client.printWorkingDirectory() ?: "/" }

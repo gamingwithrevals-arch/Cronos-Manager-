@@ -181,6 +181,12 @@ class LanServerService : Service() {
         val label = addresses.firstOrNull()?.let { "ftp://$it:$boundPort · $modeTag" } ?: "Port $boundPort · $modeTag"
         idleLabel = label
         LanShare.publishActivity(LanServerActivity())
+        LanDiscovery.startBroadcast(
+            deviceName = LanShare.friendlyDeviceName(),
+            ftpPort = boundPort,
+            pinRequired = sessionPin != null,
+            readOnly = readOnly,
+        )
         promoteToForeground(notification(label))
         LanShare.publish(
             LanShare.Status(
@@ -253,6 +259,7 @@ class LanServerService : Service() {
     }
 
     private fun release() {
+        LanDiscovery.stopBroadcast()
         runCatching { server?.close() }
         server = null
         activePassword = null

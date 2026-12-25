@@ -176,14 +176,17 @@ object LanTransferManager {
         localFiles: List<File>,
         remoteDir: String,
         move: Boolean,
+        remoteNames: Map<String, String> = emptyMap(),
+        cleanupAfter: List<File> = emptyList(),
         onCompleteSuccess: () -> Unit = {},
     ): Boolean {
         if (localFiles.isEmpty()) return false
         if (!running.compareAndSet(false, true)) return false
         val appContext = context.applicationContext
+        val firstName = remoteNames[localFiles.first().absolutePath] ?: localFiles.first().name
         val initial = LanProgress(
             title = if (move) "Moving to device" else "Sending",
-            currentFile = localFiles.first().name,
+            currentFile = firstName,
             doneBytes = 0L,
             totalBytes = localFiles.sumOf { if (it.isFile) it.length() else 0L },
             speedBytesPerSec = 0.0,
@@ -208,13 +211,14 @@ object LanTransferManager {
                         locals = localFiles,
                         remoteDir = remoteDir,
                         move = move,
+                        remoteNames = remoteNames,
                     ) { p ->
                         lastTotal = p.totalBytes.coerceAtLeast(p.doneBytes)
                         _state.value = _state.value.copy(progress = p)
                         LanTransferService.updateProgress(appContext, p)
                     }
                     onCompleteSuccess()
-                    val label = if (localFiles.size == 1) localFiles.first().name else "$sentCount items"
+                    val label = if (localFiles.size == 1) firstName else "$sentCount items"
                     recorded = ClientTransferRecord(
                         title = label,
                         directionLabel = if (move) "Moved to device" else "Sent",
@@ -227,6 +231,7 @@ object LanTransferManager {
                 isError = true
                 message = e.message ?: "Transfer failed."
             } finally {
+                cleanupAfter.forEach { tmp -> runCatching { tmp.delete() } }
                 running.set(false)
                 LanTransferService.stop(appContext)
                 val updatedHistory = recorded?.let { rec ->

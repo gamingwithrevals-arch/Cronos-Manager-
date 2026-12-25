@@ -1,5 +1,6 @@
 package com.cronosmanager.app.lan
 
+import java.util.Base64
 import androidx.compose.runtime.Immutable
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
@@ -91,11 +92,20 @@ data class ServerTransferRecord(
 )
 
 @Immutable
+data class ReceivedTextMessage(
+    val id: Long,
+    val text: String,
+    val peerName: String,
+    val timestampMs: Long,
+)
+
+@Immutable
 data class LanServerActivity(
     val connectedPeers: Int = 0,
     val peerNames: List<String> = emptyList(),
     val activeTransfer: ServerTransferSnapshot? = null,
     val recentHistory: List<ServerTransferRecord> = emptyList(),
+    val receivedTexts: List<ReceivedTextMessage> = emptyList(),
 )
 
 /** Tracks active peers, live transfer telemetry, and recent session history with ~150ms throttling. */
@@ -107,6 +117,8 @@ private class ServerActivityTracker(
     private var activeSessionId: Int = -1
     private var activeSnapshot: ServerTransferSnapshot? = null
     private val history = ArrayDeque<ServerTransferRecord>()
+    private val texts = ArrayDeque<ReceivedTextMessage>()
+    private var nextTextId: Long = 1L
     private var lastPublishNs: Long = 0L
 
     fun onPeerConnected(sessionId: Int, ip: String) {
@@ -162,6 +174,23 @@ private class ServerActivityTracker(
         }
     }
 
+    fun addReceivedText(peerName: String, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        synchronized(lock) {
+            texts.addFirst(
+                ReceivedTextMessage(
+                    id = nextTextId++,
+                    text = clean,
+                    peerName = peerName,
+                    timestampMs = System.currentTimeMillis(),
+                ),
+            )
+            while (texts.size > 6) texts.removeLast()
+            emitLocked(force = true)
+        }
+    }
+
     fun clearAll() {
         synchronized(lock) {
             peers.clear()
@@ -182,6 +211,7 @@ private class ServerActivityTracker(
             peerNames = distinctPeers,
             activeTransfer = activeSnapshot,
             recentHistory = history.toList(),
+            receivedTexts = texts.toList(),
         )
         runCatching { cb(snapshot) }
     }
@@ -566,6 +596,21 @@ private class FtpSession(
                 }
                 activity.finishTransfer(sessionId, record)
                 reply(200, "OK")
+            }
+            "TEXT" -> {
+                if (payload.isEmpty() || payload.length > 48_000) {
+                    reply(501, "Invalid text payload")
+                    return
+                }
+                val decoded = runCatching {
+                    String(Base64.getDecoder().decode(payload), Charsets.UTF_8)
+                }.getOrNull()
+                if (decoded.isNullOrBlank()) {
+                    reply(501, "Invalid base64 text")
+                    return
+                }
+                activity.addReceivedText(peerName, decoded)
+                reply(200, "Text received")
             }
             else -> reply(502, "Command not supported")
         }

@@ -121,20 +121,22 @@ object LanTransfer {
         locals: List<File>,
         remoteDir: String,
         move: Boolean,
+        remoteNames: Map<String, String> = emptyMap(),
         onProgress: (LanProgress) -> Unit,
     ): Int {
         cancelled.set(false)
         if (locals.isEmpty()) return 0
         ensureRemoteDir(remote, remoteDir)
         val totalBytes = locals.sumOf { localSize(it) }
-        val batchTitle = if (locals.size == 1) locals.first().name else "${locals.size} items"
+        val firstDisplayName = remoteNames[locals.first().absolutePath] ?: locals.first().name
+        val batchTitle = if (locals.size == 1) firstDisplayName else "${locals.size} items"
         val tracker = SpeedTracker(
             title = if (move) "Moving to device" else "Sending",
             totalBytes = totalBytes,
             totalItems = locals.size,
             onProgress = onProgress,
         )
-        tracker.currentFile = locals.first().name
+        tracker.currentFile = firstDisplayName
         tracker.emit(force = true)
 
         val existingTop = runCatching { remote.list(remoteDir).map { it.name }.toMutableSet() }.getOrDefault(mutableSetOf())
@@ -149,7 +151,8 @@ object LanTransfer {
         try {
             for (local in locals) {
                 checkCancel()
-                val placed = uploadTree(remote, local, remoteDir, existingTop, tracker)
+                val overrideName = remoteNames[local.absolutePath]
+                val placed = uploadTree(remote, local, remoteDir, existingTop, overrideName, tracker)
                 existingTop.add(placed.substringAfterLast('/'))
                 if (move && !local.deleteRecursively()) {
                     throw IOException("Sent ${local.name}, but the original could not be removed.")
@@ -236,20 +239,22 @@ object LanTransfer {
         local: File,
         remoteDir: String,
         existingNames: Set<String>?,
+        overrideName: String?,
         tracker: SpeedTracker,
     ): String {
         checkCancel()
-        val finalName = if (existingNames != null) uniqueName(existingNames, local.name) else local.name
+        val desiredName = overrideName?.takeIf { it.isNotBlank() } ?: local.name
+        val finalName = if (existingNames != null) uniqueName(existingNames, desiredName) else desiredName
         val target = remoteJoin(remoteDir, finalName)
         if (local.isDirectory) {
             remote.mkdir(target)
             val children = local.listFiles()
                 ?: throw IOException("Could not read folder ${local.name}.")
             children.sortedBy { it.name }.forEach { child ->
-                uploadTree(remote, child, target, null, tracker)
+                uploadTree(remote, child, target, null, null, tracker)
             }
         } else {
-            tracker.beginFile(local.name)
+            tracker.beginFile(finalName)
             remote.upload(
                 source = local,
                 remotePath = target,
