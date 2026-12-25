@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.theme.Warning
 import com.cronosmanager.app.data.ZipEncryptionMode
 import android.os.StatFs
 import androidx.compose.animation.AnimatedVisibility
@@ -127,9 +128,9 @@ private data class SampleScanResult(
 )
 
 /**
- * Samples evenly-spaced 64 KiB slices from the actual source files (up to 512 KiB total)
- * and runs real Deflate compression on those bytes so estimates reflect real content
- * (including APKs with uncompressed native .so libraries, game assets, etc.).
+ * Samples interior 64 KiB slices from the largest source files using 64-bit Long offsets
+ * (safe for >2 GB game assets) and computes a size-weighted Deflate compressibility ratio.
+ * Avoids offset-0 header bias and never promises fake savings on pre-compressed game packs.
  */
 private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fallbackCount: Int): SampleScanResult {
     val isSingleDir = inputs.size == 1 && File(inputs.first()).isDirectory
@@ -158,47 +159,11 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
         return SampleScanResult(totalBytes, largestFileBytes, freeBytes, fallbackCount, isSingleDir, 1.0, 1.0, 1.0)
     }
 
-    val maxSampleTotal = 512 * 1024
-    val sliceSize = 64 * 1024
-    val sampleOut = ByteArrayOutputStream(minOf(totalBytes, maxSampleTotal.toLong()).toInt())
-    val topFiles = allFiles.sortedByDescending { it.length() }.take(8)
-    val perFileBudget = (maxSampleTotal / topFiles.size).coerceAtLeast(sliceSize)
-
-    for (f in topFiles) {
-        if (sampleOut.size() >= maxSampleTotal) break
-        val len = f.length()
-        val budget = minOf(len.toInt(), perFileBudget, maxSampleTotal - sampleOut.size())
-        if (budget <= 0) continue
-        runCatching {
-            RandomAccessFile(f, "r").use { raf ->
-                if (len <= budget) {
-                    val buf = ByteArray(len.toInt())
-                    raf.readFully(buf)
-                    sampleOut.write(buf)
-                } else {
-                    val slices = (budget / sliceSize).coerceAtLeast(1)
-                    val buf = ByteArray(sliceSize)
-                    val step = (len - sliceSize).coerceAtLeast(1L) / slices.coerceAtLeast(1)
-                    for (i in 0 until slices) {
-                        val pos = (i * step).coerceAtMost(len - sliceSize)
-                        raf.seek(pos)
-                        val k = raf.read(buf, 0, sliceSize)
-                        if (k > 0) sampleOut.write(buf, 0, k)
-                    }
-                }
-            }
-        }
-    }
-
-    val sample = sampleOut.toByteArray()
-    if (sample.isEmpty()) {
-        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), isSingleDir, 1.0, 1.0, 1.0)
-    }
-
-    fun measureDeflate(level: Int): Double {
+    fun measureDeflate(bytes: ByteArray, level: Int): Double {
+        if (bytes.isEmpty()) return 1.0
         val deflater = Deflater(level, true)
         try {
-            deflater.setInput(sample)
+            deflater.setInput(bytes)
             deflater.finish()
             val outBuf = ByteArray(32 * 1024)
             var compressed = 0L
@@ -207,25 +172,77 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
                 if (n == 0 && deflater.needsInput()) break
                 compressed += n
             }
-            return (compressed.toDouble() / sample.size.toDouble()).coerceIn(0.05, 1.0)
+            return (compressed.toDouble() / bytes.size.toDouble()).coerceIn(0.05, 1.0)
         } finally {
             deflater.end()
         }
     }
 
-    val fast = measureDeflate(1)
-    val normal = measureDeflate(6)
-    val max = measureDeflate(9)
+    val sliceSize = 64 * 1024
+    val maxSlicesPerFile = 3
+    val topFiles = allFiles.sortedByDescending { it.length() }.take(12)
+    val sliceBuf = ByteArray(sliceSize)
+    var weightSum = 0.0
+    var wFast = 0.0
+    var wNormal = 0.0
+    var wMax = 0.0
+
+    for (f in topFiles) {
+        val len = f.length()
+        if (len <= 0L) continue
+        val fileSample = runCatching {
+            val out = ByteArrayOutputStream(minOf(len, (sliceSize * maxSlicesPerFile).toLong()).toInt())
+            RandomAccessFile(f, "r").use { raf ->
+                if (len <= sliceSize.toLong() * maxSlicesPerFile.toLong()) {
+                    val buf = ByteArray(len.toInt())
+                    raf.readFully(buf)
+                    out.write(buf)
+                } else {
+                    val usable = (len - sliceSize.toLong()).coerceAtLeast(0L)
+                    val anchors = doubleArrayOf(0.15, 0.48, 0.78)
+                    for (frac in anchors) {
+                        val pos = (usable.toDouble() * frac).toLong().coerceIn(0L, usable)
+                        raf.seek(pos)
+                        val k = raf.read(sliceBuf, 0, sliceSize)
+                        if (k > 0) out.write(sliceBuf, 0, k)
+                    }
+                }
+            }
+            out.toByteArray()
+        }.getOrNull() ?: continue
+        if (fileSample.isEmpty()) continue
+
+        val weight = len.toDouble()
+        weightSum += weight
+        wFast += measureDeflate(fileSample, 1) * weight
+        wNormal += measureDeflate(fileSample, 6) * weight
+        wMax += measureDeflate(fileSample, 9) * weight
+    }
+
+    if (weightSum <= 0.0) {
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), isSingleDir, 1.0, 1.0, 1.0)
+    }
+
     return SampleScanResult(
         totalBytes = totalBytes,
         largestFileBytes = largestFileBytes,
         freeBytes = freeBytes,
         fileCount = allFiles.size.coerceAtLeast(fallbackCount),
         isSingleDirectory = isSingleDir,
-        deflateFastRatio = fast,
-        deflateNormalRatio = normal,
-        deflateMaxRatio = max,
+        deflateFastRatio = (wFast / weightSum).coerceIn(0.05, 1.0),
+        deflateNormalRatio = (wNormal / weightSum).coerceIn(0.05, 1.0),
+        deflateMaxRatio = (wMax / weightSum).coerceIn(0.05, 1.0),
     )
+}
+
+/**
+ * Scales extra codec efficiency strictly against the actually compressible fraction `(1 - baseRatio)`
+ * so pre-compressed data (high-entropy game assets, video, encrypted blobs) never shows fake savings.
+ */
+private fun scaleCodecGain(baseRatio: Double, extraFractionOfCompressible: Double): Double {
+    val compressible = (1.0 - baseRatio).coerceIn(0.0, 1.0)
+    val extraSaved = compressible * extraFractionOfCompressible
+    return (baseRatio - extraSaved).coerceIn(0.04, 1.0)
 }
 
 private fun estimateFromMeasuredRatio(
@@ -247,7 +264,7 @@ private fun estimateFromMeasuredRatio(
             CompressionLevel.Fast -> fastRatio
             CompressionLevel.Normal -> normalRatio
             CompressionLevel.Maximum -> maxRatio
-            CompressionLevel.Extreme -> if (isShrinkInPlaceZip) maxRatio else (maxRatio * 0.90).coerceIn(0.04, 0.99)
+            CompressionLevel.Extreme -> if (isShrinkInPlaceZip) maxRatio else scaleCodecGain(maxRatio, 0.14)
         }
         ArchiveFormat.TarGz -> when (level) {
             CompressionLevel.Store -> 1.0
@@ -257,37 +274,37 @@ private fun estimateFromMeasuredRatio(
         }
         ArchiveFormat.TarBz2 -> when (level) {
             CompressionLevel.Store -> 1.0
-            CompressionLevel.Fast -> (fastRatio * 0.96).coerceIn(0.05, 0.99)
-            CompressionLevel.Normal -> (normalRatio * 0.92).coerceIn(0.05, 0.99)
-            CompressionLevel.Maximum, CompressionLevel.Extreme -> (maxRatio * 0.88).coerceIn(0.05, 0.99)
+            CompressionLevel.Fast -> scaleCodecGain(fastRatio, 0.08)
+            CompressionLevel.Normal -> scaleCodecGain(normalRatio, 0.14)
+            CompressionLevel.Maximum, CompressionLevel.Extreme -> scaleCodecGain(maxRatio, 0.18)
         }
         ArchiveFormat.TarXz -> when (level) {
             CompressionLevel.Store -> 1.0
-            CompressionLevel.Fast -> (fastRatio * 0.92).coerceIn(0.04, 0.99)
-            CompressionLevel.Normal -> (normalRatio * 0.86).coerceIn(0.04, 0.99)
-            CompressionLevel.Maximum -> (maxRatio * 0.82).coerceIn(0.04, 0.99)
-            CompressionLevel.Extreme -> (maxRatio * 0.78).coerceIn(0.04, 0.99)
+            CompressionLevel.Fast -> scaleCodecGain(fastRatio, 0.14)
+            CompressionLevel.Normal -> scaleCodecGain(normalRatio, 0.22)
+            CompressionLevel.Maximum -> scaleCodecGain(maxRatio, 0.28)
+            CompressionLevel.Extreme -> scaleCodecGain(maxRatio, 0.34)
         }
         ArchiveFormat.TarZst -> when (level) {
             CompressionLevel.Store -> 1.0
             CompressionLevel.Fast -> fastRatio
-            CompressionLevel.Normal -> (normalRatio * 0.95).coerceIn(0.05, 0.99)
-            CompressionLevel.Maximum -> (maxRatio * 0.90).coerceIn(0.05, 0.99)
-            CompressionLevel.Extreme -> (maxRatio * 0.85).coerceIn(0.05, 0.99)
+            CompressionLevel.Normal -> scaleCodecGain(normalRatio, 0.10)
+            CompressionLevel.Maximum -> scaleCodecGain(maxRatio, 0.16)
+            CompressionLevel.Extreme -> scaleCodecGain(maxRatio, 0.22)
         }
         ArchiveFormat.SevenZ -> when (level) {
             CompressionLevel.Store -> 1.0
-            CompressionLevel.Fast -> (fastRatio * 0.92).coerceIn(0.04, 0.99)
-            CompressionLevel.Normal -> (normalRatio * 0.86).coerceIn(0.04, 0.99)
-            CompressionLevel.Maximum -> (maxRatio * 0.82).coerceIn(0.04, 0.99)
-            CompressionLevel.Extreme -> (maxRatio * 0.78).coerceIn(0.04, 0.99)
+            CompressionLevel.Fast -> scaleCodecGain(fastRatio, 0.14)
+            CompressionLevel.Normal -> scaleCodecGain(normalRatio, 0.22)
+            CompressionLevel.Maximum -> scaleCodecGain(maxRatio, 0.28)
+            CompressionLevel.Extreme -> scaleCodecGain(maxRatio, 0.34)
         }
         ArchiveFormat.Rar -> when (level) {
             CompressionLevel.Store -> 1.0
-            CompressionLevel.Fast -> (fastRatio * 0.95).coerceIn(0.04, 0.99)
-            CompressionLevel.Normal -> (normalRatio * 0.89).coerceIn(0.04, 0.99)
-            CompressionLevel.Maximum -> (maxRatio * 0.85).coerceIn(0.04, 0.99)
-            CompressionLevel.Extreme -> (maxRatio * 0.80).coerceIn(0.04, 0.99)
+            CompressionLevel.Fast -> scaleCodecGain(fastRatio, 0.08)
+            CompressionLevel.Normal -> scaleCodecGain(normalRatio, 0.14)
+            CompressionLevel.Maximum -> scaleCodecGain(maxRatio, 0.20)
+            CompressionLevel.Extreme -> if (isShrinkInPlaceZip) scaleCodecGain(maxRatio, 0.22) else scaleCodecGain(maxRatio, 0.28)
         }
         ArchiveFormat.Tar -> 1.0
     }
@@ -461,6 +478,17 @@ fun CompressDialog(
     val fits = freeBytes >= requiredTotal
     val shortByBytes = (requiredTotal - freeBytes).coerceAtLeast(0L)
     val dividerColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
+    val pendingRarResumeFile = remember(destDir, name, format, isTrueShrinkInPlace) {
+        if (format == ArchiveFormat.Rar && isTrueShrinkInPlace && name.isNotBlank()) {
+            val trimmed = name.trim()
+            val rarName = if (trimmed.endsWith(".rar", ignoreCase = true)) trimmed else "$trimmed.rar"
+            File(destDir, "$rarName.cronos-rar-packing").takeIf { it.isFile }
+        } else {
+            null
+        }
+    }
+    val isIncompressibleData = !scanning && totalSourceBytes > 0L && maxRatio >= 0.92 &&
+        format != ArchiveFormat.Tar && effectiveLevel != CompressionLevel.Store
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onCancel() }, glow = CronosCyan) {
         Column(
@@ -1078,6 +1106,22 @@ fun CompressDialog(
             }
         }
 
+        if (pendingRarResumeFile != null && !busy) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Found interrupted RAR (${formatBytes(pendingRarResumeFile.length())}) — tapping Resume will continue cleanly without re-packing finished files.",
+                style = MaterialTheme.typography.labelSmall,
+                color = CronosCyan,
+            )
+        } else if (isIncompressibleData && !busy) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Files are already heavily compressed (~${100 - (maxRatio * 100).toInt()}% shrinkable). Use Store or Fast to finish quickly and avoid overheating.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Warning,
+            )
+        }
+
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SecondaryButton(
@@ -1086,7 +1130,11 @@ fun CompressDialog(
                 onClick = { if (busy) onCancelCompress() else onCancel() },
             )
             PrimaryButton(
-                text = if (busy) "Packing…" else "Compress archive",
+                text = when {
+                    busy -> "Packing…"
+                    pendingRarResumeFile != null -> "Resume RAR packing"
+                    else -> "Compress archive"
+                },
                 modifier = Modifier.weight(0.62f),
                 enabled = !busy && name.isNotBlank() && count > 0,
                 onClick = {

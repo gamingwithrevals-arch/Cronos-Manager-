@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.util.RarPackingRepair
 import com.cronosmanager.app.data.FileClipboard
 import androidx.compose.animation.core.animateDpAsState
 import com.cronosmanager.app.util.hasArchiveSignature
@@ -1058,6 +1059,8 @@ fun FileManagerScreen(
     var editingTextItem by remember { mutableStateOf<FileItem?>(null) }
     var hexEditItem by remember { mutableStateOf<FileItem?>(null) }
     var openAsItem by remember { mutableStateOf<FileItem?>(null) }
+    var repairRarItem by remember { mutableStateOf<FileItem?>(null) }
+    var repairingRar by remember { mutableStateOf(false) }
     var inspectApkPath by remember { mutableStateOf<String?>(null) }
     var stagedCompareApk by remember { mutableStateOf<String?>(null) }
     var activeApkCompare by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -1167,6 +1170,10 @@ fun FileManagerScreen(
 
     fun handleOpenFile(item: FileItem) {
         if (item.directory) return
+        if (!SafStorage.isSaf(item.path) && RarPackingRepair.isInterruptedRarPacking(item.name)) {
+            repairRarItem = item
+            return
+        }
         if (isTextEditable(item.name)) {
             editingTextItem = item
             return
@@ -2632,6 +2639,61 @@ fun FileManagerScreen(
         }
     }
 
+    repairRarItem?.let { target ->
+        CronosBottomSheet(onDismissRequest = { if (!repairingRar) repairRarItem = null }, glow = Warning) {
+            Text("Interrupted RAR5 archive", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "${target.name} · ${formatBytes(target.size)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = CronosCyan,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Every verified batch already packed is safely inside this file, and any remaining files are still in your source folder. Repairing trims only the unfinished tail and turns this into a valid .rar you can shrink-extract right back into your folder.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Prefer to finish compressing instead? Cancel here, tap Compress on your source folder, choose RAR + Shrink in place with the same archive name, and Cronos will auto-resume.",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary.copy(alpha = 0.85f),
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("Cancel", Modifier.weight(0.42f), enabled = !repairingRar) {
+                    repairRarItem = null
+                }
+                PrimaryButton(
+                    text = if (repairingRar) "Repairing…" else "Repair & Open RAR",
+                    modifier = Modifier.weight(0.58f),
+                    enabled = !repairingRar,
+                    onClick = {
+                        repairingRar = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                RarPackingRepair.repairInPlace(File(target.path))
+                            }
+                            repairingRar = false
+                            res.onSuccess { info ->
+                                repairRarItem = null
+                                refresh++
+                                val trimTxt = if (info.trimmedBytes > 0L) " (trimmed ${formatBytes(info.trimmedBytes)} tail)" else ""
+                                message = "Repaired ${info.repairedFile.name} · ${info.validEntries} entries recovered$trimTxt."
+                                onOpenArchive(info.repairedFile.absolutePath)
+                            }.onFailure { err ->
+                                message = err.message ?: "Could not repair interrupted RAR5 archive."
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     inspectApkPath?.let { apkPath ->
         ApkInspectorSheet(
             apkPath = apkPath,
@@ -3720,6 +3782,12 @@ private fun PaneView(
                 )
                 Spacer(Modifier.height(12.dp))
                 Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    if (!item.directory && !SafStorage.isSaf(item.path) && RarPackingRepair.isInterruptedRarPacking(item.name)) {
+                        ActionSheetRow(Icons.Rounded.Archive, "Repair & Open RAR", Warning) {
+                            actionItem = null
+                            onOpenFile(item)
+                        }
+                    }
                     if (isBundle && !SafStorage.isSaf(item.path)) {
                         ActionSheetRow(Icons.Rounded.Apps, "Install app bundle (XAPK / APKS)", Success) {
                             actionItem = null
