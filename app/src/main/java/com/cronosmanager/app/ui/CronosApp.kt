@@ -107,7 +107,6 @@ import com.cronosmanager.app.ui.components.PlanBar
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.screens.AppUpdateDialog
-import com.cronosmanager.app.ui.screens.ArchiveDetailsScreen
 import com.cronosmanager.app.ui.screens.ArchiveViewerScreen
 import com.cronosmanager.app.ui.screens.BatchExtractScreen
 import com.cronosmanager.app.ui.screens.BrowseRequest
@@ -143,7 +142,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 private object Routes {
     const val Onboarding = "onboarding"
     const val Home = "home"
-    const val Details = "details"
     const val Settings = "settings"
     const val Files = "files"
     const val ThemePicker = "theme"
@@ -447,7 +445,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         nav.popBackStack()
                     }
                 }
-                composable(Routes.Details) { ArchiveDetailsScreen(viewModel) { nav.popBackStack() } }
                 composable(Routes.ThemePicker) { ThemeScreen(viewModel = viewModel) { nav.popBackStack() } }
                 composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
                 composable(Routes.Apps) { InstalledAppsScreen { nav.popBackStack() } }
