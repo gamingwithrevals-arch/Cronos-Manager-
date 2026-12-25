@@ -189,6 +189,26 @@ object InstalledApps {
         }
     }
 
+    fun shareFileName(app: InstalledApp): String {
+        val ext = if (app.isSplit) "apks" else "apk"
+        return "${baseName(app)}.$ext"
+    }
+
+    /** Packs a split-APK app into a fast stored `.apks` bundle in cacheDir for Quick Share. */
+    fun stageSplitBundleForShare(context: Context, app: InstalledApp): Result<File> = runCatching {
+        val dir = File(context.cacheDir, "lan_share_stage").apply { mkdirs() }
+        val output = File(dir, shareFileName(app))
+        if (output.exists()) output.delete()
+        app.sourcePaths.forEach { path ->
+            if (!File(path).canRead()) {
+                throw IllegalStateException("Android does not allow reading ${File(path).name} for ${app.label}.")
+            }
+        }
+        val buffer = ByteArray(BUFFER_SIZE)
+        writeBundle(app.sourcePaths, output, buffer) { }
+        output
+    }
+
     private fun baseName(app: InstalledApp): String {
         val label = app.label.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { app.packageName }
         val version = app.versionName.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { "unknown" }
