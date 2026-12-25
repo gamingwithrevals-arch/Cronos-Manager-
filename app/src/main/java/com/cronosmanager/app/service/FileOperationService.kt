@@ -1,5 +1,6 @@
 package com.cronosmanager.app.service
 
+import com.cronosmanager.app.data.FileTransfer
 import android.os.PowerManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -37,6 +38,13 @@ class FileOperationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel(this)
+        if (intent?.action == ACTION_CANCEL) {
+            FileTransfer.cancel()
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         val notification = buildNotification(this, "File operation", "Working…", 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -46,6 +54,7 @@ class FileOperationService : Service() {
         // If the operation already finished while the service was starting, stop cleanly AFTER startForeground().
         if (!BackgroundFileOps.isBusy) {
             releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -54,6 +63,7 @@ class FileOperationService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        FileTransfer.cancel()
         releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
@@ -80,6 +90,7 @@ class FileOperationService : Service() {
     }
 
     companion object {
+        const val ACTION_CANCEL = "com.cronosmanager.app.service.CANCEL_FILE_OP"
         private const val CHANNEL_ID = "cronos_file_ops"
         private const val NOTIF_ID = 4402
         private const val NOTIF_THROTTLE_MS = 400L
@@ -134,11 +145,22 @@ class FileOperationService : Service() {
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setProgress(100, percent, percent == 0)
+                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setContentIntent(
                     PendingIntent.getActivity(
                         context,
                         0,
                         Intent(context, MainActivity::class.java),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    ),
+                )
+                .addAction(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    "Cancel",
+                    PendingIntent.getService(
+                        context,
+                        2,
+                        Intent(context, FileOperationService::class.java).setAction(ACTION_CANCEL),
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     ),
                 )
@@ -151,6 +173,7 @@ object BackgroundFileOps {
     private const val SERVICE_DELAY_MS = 350L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = AtomicInteger(0)
+    private val serviceRunning = AtomicBoolean(false)
 
     val isBusy: Boolean
         get() = activeJobs.get() > 0
@@ -174,14 +197,13 @@ object BackgroundFileOps {
         onFinished: (() -> Unit)? = null,
     ) {
         val appContext = context.applicationContext
-        val serviceStarted = AtomicBoolean(false)
         activeJobs.incrementAndGet()
         LiveTaskStore.updateTransfer(initial)
 
         // Only promote to a foreground service if the operation takes longer than 350ms.
         val serviceTimer = scope.launch {
             delay(SERVICE_DELAY_MS)
-            if (isBusy && serviceStarted.compareAndSet(false, true)) {
+            if (isBusy && serviceRunning.compareAndSet(false, true)) {
                 FileOperationService.start(appContext)
                 FileOperationService.updateProgress(appContext, initial, force = true)
             }
@@ -191,7 +213,7 @@ object BackgroundFileOps {
             val result = try {
                 work { progress ->
                     LiveTaskStore.updateTransfer(progress)
-                    if (serviceStarted.get()) {
+                    if (serviceRunning.get()) {
                         FileOperationService.updateProgress(appContext, progress)
                     }
                 }
@@ -202,7 +224,7 @@ object BackgroundFileOps {
                 val remaining = activeJobs.decrementAndGet().coerceAtLeast(0)
                 if (remaining == 0) {
                     LiveTaskStore.updateTransfer(null)
-                    if (serviceStarted.get()) {
+                    if (serviceRunning.compareAndSet(true, false)) {
                         FileOperationService.stop(appContext)
                     }
                 }
