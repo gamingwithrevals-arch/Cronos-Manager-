@@ -98,6 +98,13 @@ object ViewerTypes {
         File(path).name.substringAfterLast('.', "").lowercase()
 }
 
+private sealed interface PhotoMedia {
+    data object Loading : PhotoMedia
+    data class Animated(val drawable: AnimatedImageDrawable) : PhotoMedia
+    data class Static(val bitmap: ImageBitmap) : PhotoMedia
+    data class Failed(val message: String) : PhotoMedia
+}
+
 @Composable
 fun PhotoViewerScreen(path: String, onClose: () -> Unit) {
     var siblings by remember(path) { mutableStateOf(listOf(path)) }
