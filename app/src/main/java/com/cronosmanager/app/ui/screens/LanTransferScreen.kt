@@ -22,17 +22,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -60,29 +56,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FontDownload
-import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Photo
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -90,11 +85,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Slideshow
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -141,12 +133,14 @@ import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.FileClipboard
 import com.cronosmanager.app.lan.FtpRemote
 import com.cronosmanager.app.lan.LanProgress
+import com.cronosmanager.app.lan.LanServerActivity
 import com.cronosmanager.app.lan.LanServerService
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.lan.LanTransfer
 import com.cronosmanager.app.lan.LanTransferManager
+import com.cronosmanager.app.lan.LanTransferMode
 import com.cronosmanager.app.lan.RemoteEntry
-import com.cronosmanager.app.lan.remoteJoin
+import com.cronosmanager.app.lan.ServerTransferSnapshot
 import com.cronosmanager.app.lan.remoteParent
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.FastScrollbar
@@ -184,13 +178,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class LanTab { Share, Connect }
-
-private enum class RemoteSort(val label: String) {
-    NameAsc("Name (A → Z)"),
-    NameDesc("Name (Z → A)"),
-    SizeDesc("Largest first"),
-    SizeAsc("Smallest first"),
-}
+private enum class ShareHubMode { Receive, Send }
 
 private const val LAN_PREFS = "cronoszip.lan"
 private const val KEY_LAST_HOST = "last_host"
@@ -198,9 +186,9 @@ private const val KEY_LAST_PORT = "last_port"
 private const val KEY_REQUIRE_PIN = "require_session_pin"
 private const val KEY_READ_ONLY = "share_read_only"
 
-private val LanRowShape = RoundedCornerShape(12.dp)
-private val LanThumbShape = RoundedCornerShape(10.dp)
-private val LanBadgeShape = RoundedCornerShape(6.dp)
+private val ShareRowShape = RoundedCornerShape(14.dp)
+private val ShareThumbShape = RoundedCornerShape(11.dp)
+private val QuickFolderNames = listOf("Download", "Games", "DCIM", "Documents", "Movies", "Music")
 
 private fun closeRemoteAsync(open: FtpRemote) {
     CoroutineScope(Dispatchers.IO).launch { runCatching { open.close() } }
@@ -214,6 +202,8 @@ fun LanTransferScreen(onBack: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val status by LanShare.status.collectAsState()
+    val serverActivity by LanShare.activity.collectAsState()
+    val bgTransfer by LanTransferManager.state.collectAsState()
     val prefs = remember(context) { context.getSharedPreferences(LAN_PREFS, Context.MODE_PRIVATE) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -227,14 +217,16 @@ fun LanTransferScreen(onBack: () -> Unit) {
     }
 
     var tab by remember { mutableStateOf(LanTab.Share) }
+    var hubMode by remember { mutableStateOf(ShareHubMode.Receive) }
     var showScanner by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     var noteIsError by remember { mutableStateOf(false) }
     var copiedAddress by remember { mutableStateOf<String?>(null) }
-    val bgTransfer by LanTransferManager.state.collectAsState()
+
     val liveProgress = bgTransfer.progress
     val isTransferBusy = busy || bgTransfer.active
+    val hasServerTransfer = serverActivity.activeTransfer != null
 
     var host by remember { mutableStateOf(prefs.getString(KEY_LAST_HOST, "").orEmpty()) }
     var portText by remember {
@@ -244,48 +236,68 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var requireSessionPin by remember { mutableStateOf(prefs.getBoolean(KEY_REQUIRE_PIN, true)) }
     var shareReadOnly by remember { mutableStateOf(prefs.getBoolean(KEY_READ_ONLY, false)) }
 
+    // Remote ("Get Files") state
     var remote by remember { mutableStateOf<FtpRemote?>(null) }
+    var peerDeviceName by remember { mutableStateOf<String?>(null) }
     var remotePath by remember { mutableStateOf("/") }
     var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var selectingMode by remember { mutableStateOf(false) }
-    var showHiddenRemote by remember { mutableStateOf(AppPrefs.showHidden) }
+    var selectedRemote by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var remoteSort by remember { mutableStateOf(RemoteSort.NameAsc) }
     var pullRefreshing by remember { mutableStateOf(false) }
     var saveDestination by remember { mutableStateOf(LanTransfer.inbox()) }
-
-    var showSortSheet by remember { mutableStateOf(false) }
-    var showRemoteMoreSheet by remember { mutableStateOf(false) }
-    var showNewFolderSheet by remember { mutableStateOf(false) }
-    var newFolderName by remember { mutableStateOf("") }
-    var showSendPickerSheet by remember { mutableStateOf(false) }
     var showDestPickerSheet by remember { mutableStateOf(false) }
-    var actionEntry by remember { mutableStateOf<RemoteEntry?>(null) }
-    var confirmDeleteEntries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
+
+    // Local ("Send Files") state
+    val localRoot = remember { Environment.getExternalStorageDirectory() }
+    var localSendDir by remember { mutableStateOf(localRoot) }
+    var localItems by remember { mutableStateOf<List<File>>(emptyList()) }
+    var localLoading by remember { mutableStateOf(false) }
+    var selectedLocal by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sendToCurrentRemoteFolder by remember { mutableStateOf(false) }
 
     val remoteListState = rememberLazyListState()
+    val localListState = rememberLazyListState()
 
-    val visibleEntries = remember(entries, showHiddenRemote, searchQuery, remoteSort) {
+    val visibleRemote = remember(entries, searchQuery) {
         val q = searchQuery.trim()
-        val filtered = entries.filter { item ->
-            (showHiddenRemote || !item.name.startsWith(".")) &&
-                (q.isEmpty() || item.name.contains(q, ignoreCase = true))
-        }
-        val cmp = when (remoteSort) {
-            RemoteSort.NameAsc -> compareBy<RemoteEntry>({ !it.directory }, { it.name.lowercase() })
-            RemoteSort.NameDesc -> compareBy<RemoteEntry>({ !it.directory }).thenByDescending { it.name.lowercase() }
-            RemoteSort.SizeDesc -> compareBy<RemoteEntry>({ !it.directory }).thenByDescending { it.size }.thenBy { it.name.lowercase() }
-            RemoteSort.SizeAsc -> compareBy<RemoteEntry>({ !it.directory }).thenBy { it.size }.thenBy { it.name.lowercase() }
-        }
-        filtered.sortedWith(cmp)
+        entries
+            .filter { item ->
+                !item.name.startsWith(".") &&
+                    (q.isEmpty() || item.name.contains(q, ignoreCase = true))
+            }
+            .sortedWith(compareBy<RemoteEntry>({ !it.directory }, { it.name.lowercase() }))
     }
 
-    val isSelecting = selectingMode || selected.isNotEmpty()
+    val quickRemoteShortcuts = remember(visibleRemote, remotePath) {
+        if (remotePath != "/") emptyList()
+        else QuickFolderNames.mapNotNull { want ->
+            visibleRemote.firstOrNull { it.directory && it.name.equals(want, ignoreCase = true) }
+        }
+    }
 
-    DisposableEffect(isTransferBusy) {
-        view.keepScreenOn = isTransferBusy
+    val quickLocalShortcuts = remember(localRoot) {
+        QuickFolderNames.mapNotNull { name ->
+            File(localRoot, name).takeIf { it.isDirectory }
+        }
+    }
+
+    LaunchedEffect(localSendDir, hubMode, remote) {
+        if (remote != null && hubMode == ShareHubMode.Send) {
+            localLoading = true
+            val showHidden = AppPrefs.showHidden
+            localItems = withContext(Dispatchers.IO) {
+                localSendDir.listFiles()
+                    ?.filter { f -> showHidden || !f.name.startsWith(".") }
+                    ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+                    .orEmpty()
+            }
+            localLoading = false
+        }
+    }
+
+    DisposableEffect(isTransferBusy, hasServerTransfer) {
+        view.keepScreenOn = isTransferBusy || hasServerTransfer
         onDispose { view.keepScreenOn = false }
     }
 
@@ -300,8 +312,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     val open = remote ?: return@runCatching
                     val list = withContext(Dispatchers.IO) { open.list(remotePath) }
                     entries = list
-                    selected = emptySet()
-                    selectingMode = false
+                    selectedRemote = emptySet()
                 }
             }
         }
@@ -315,6 +326,10 @@ fun LanTransferScreen(onBack: () -> Unit) {
 
     LaunchedEffect(remotePath) {
         remoteListState.scrollToItem(0)
+    }
+
+    LaunchedEffect(localSendDir) {
+        localListState.scrollToItem(0)
     }
 
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -348,22 +363,30 @@ fun LanTransferScreen(onBack: () -> Unit) {
         val list = withContext(Dispatchers.IO) { open.list(path) }
         remotePath = path
         entries = list
-        selected = emptySet()
-        selectingMode = false
+        selectedRemote = emptySet()
         searchQuery = ""
     }
 
-    BackHandler(enabled = tab == LanTab.Connect && remote != null && (searchOpen || isSelecting || remotePath != "/")) {
+    val isPaired = tab == LanTab.Connect && remote != null
+
+    BackHandler(
+        enabled = isPaired && (
+            searchOpen ||
+                (hubMode == ShareHubMode.Receive && (selectedRemote.isNotEmpty() || remotePath != "/")) ||
+                (hubMode == ShareHubMode.Send && (selectedLocal.isNotEmpty() || localSendDir.absolutePath != localRoot.absolutePath))
+            ),
+    ) {
         when {
             searchOpen -> {
                 searchQuery = ""
                 searchOpen = false
             }
-            isSelecting -> {
-                selected = emptySet()
-                selectingMode = false
+            hubMode == ShareHubMode.Receive && selectedRemote.isNotEmpty() -> selectedRemote = emptySet()
+            hubMode == ShareHubMode.Receive && !busy && remotePath != "/" -> runTask { loadFolder(remoteParent(remotePath)) }
+            hubMode == ShareHubMode.Send && selectedLocal.isNotEmpty() -> selectedLocal = emptySet()
+            hubMode == ShareHubMode.Send && localSendDir.absolutePath != localRoot.absolutePath -> {
+                localSendDir.parentFile?.let { localSendDir = it }
             }
-            !busy && remotePath != "/" -> runTask { loadFolder(remoteParent(remotePath)) }
         }
     }
 
@@ -379,11 +402,13 @@ fun LanTransferScreen(onBack: () -> Unit) {
         portText = port.toString()
         connectPassword = cleanPass
         val connected = withContext(Dispatchers.IO) {
-            FtpRemote(cleanHost, port, cleanPass).also { it.connect() }
+            FtpRemote(cleanHost, port, cleanPass, LanShare.friendlyDeviceName()).also { it.connect() }
         }
         prefs.edit().putString(KEY_LAST_HOST, cleanHost).putString(KEY_LAST_PORT, port.toString()).apply()
         remote?.let { closeRemoteAsync(it) }
         remote = connected
+        peerDeviceName = connected.peerDeviceName
+        hubMode = if (FileClipboard.path != null) ShareHubMode.Send else ShareHubMode.Receive
         val start = withContext(Dispatchers.IO) { connected.currentDirectory() }
         loadFolder(start)
     }
@@ -391,59 +416,30 @@ fun LanTransferScreen(onBack: () -> Unit) {
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            showScanner = true
-        } else {
-            postNote("Camera permission is needed to scan QR codes.", error = true)
-        }
+        if (granted) showScanner = true
+        else postNote("Camera permission is needed to scan QR codes.", error = true)
     }
 
     fun openQrScanner() {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            showScanner = true
-        } else {
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (granted) showScanner = true else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
     fun disconnect() {
         remote?.let { closeRemoteAsync(it) }
         remote = null
+        peerDeviceName = null
         entries = emptyList()
-        selected = emptySet()
-        selectingMode = false
+        selectedRemote = emptySet()
+        selectedLocal = emptySet()
         searchOpen = false
         searchQuery = ""
         note = null
     }
 
-    fun toggleSelectEntry(entry: RemoteEntry) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val next = if (entry.path in selected) selected - entry.path else selected + entry.path
-        selected = next
-        if (next.isEmpty()) selectingMode = false
-    }
-
-    fun handleRowTap(entry: RemoteEntry) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        when {
-            isSelecting -> toggleSelectEntry(entry)
-            entry.directory -> if (!busy) runTask { loadFolder(entry.path) }
-            else -> {
-                selected = selected + entry.path
-            }
-        }
-    }
-
-    fun startReceiveEntries(chosen: List<RemoteEntry>, move: Boolean) {
-        if (remote == null || chosen.isEmpty()) {
-            postNote("Select one or more items first.", error = true)
-            return
-        }
+    fun startReceiveSelected(move: Boolean) {
+        val chosen = entries.filter { it.path in selectedRemote }
+        if (remote == null || chosen.isEmpty()) return
         val targetPort = portText.trim().toIntOrNull() ?: LanShare.DEFAULT_PORT
         val started = LanTransferManager.startReceive(
             context = context,
@@ -455,66 +451,36 @@ fun LanTransferScreen(onBack: () -> Unit) {
             destinationDir = saveDestination,
         )
         if (started) {
-            selected = emptySet()
-            selectingMode = false
+            selectedRemote = emptySet()
             note = null
             noteIsError = false
         } else {
-            postNote("A LAN transfer is already running.", error = true)
+            postNote("A transfer is already in progress.", error = true)
         }
     }
 
-    fun startSendLocal(localFile: File, cut: Boolean) {
-        if (remote == null) return
-        if (!localFile.exists()) {
-            postNote("Selected item no longer exists.", error = true)
-            return
-        }
-        val folder = remotePath
+    fun startSendFiles(filesToSend: List<File>, cut: Boolean, onDone: () -> Unit = {}) {
+        if (remote == null || filesToSend.isEmpty()) return
+        val destFolder = if (sendToCurrentRemoteFolder && remotePath != "/") remotePath else "/Download/CronosManager"
         val targetPort = portText.trim().toIntOrNull() ?: LanShare.DEFAULT_PORT
-        val started = LanTransferManager.startSend(
+        val started = LanTransferManager.startSendBatch(
             context = context,
             host = host,
             port = targetPort,
             password = connectPassword,
-            localFile = localFile,
-            remoteDir = folder,
+            localFiles = filesToSend,
+            remoteDir = destFolder,
             move = cut,
-            onCompleteSuccess = { if (cut) FileClipboard.clear() },
+            onCompleteSuccess = onDone,
         )
         if (started) {
+            selectedLocal = emptySet()
             note = null
             noteIsError = false
         } else {
-            postNote("A LAN transfer is already running.", error = true)
+            postNote("A transfer is already in progress.", error = true)
         }
     }
-
-    fun pasteClipboardHere() {
-        val source = FileClipboard.path
-        if (source == null) {
-            postNote("Copy a file in Files first, or tap Send file to pick one here.", error = true)
-            return
-        }
-        startSendLocal(File(source), FileClipboard.cut)
-    }
-
-    fun deleteRemoteEntries(targets: List<RemoteEntry>) = runTask {
-        val open = remote ?: return@runTask
-        var deleted = 0
-        withContext(Dispatchers.IO) {
-            for (item in targets) {
-                if (item.directory) open.removeDirectory(item.path) else open.delete(item.path)
-                deleted++
-            }
-        }
-        selected = emptySet()
-        selectingMode = false
-        postNote("Deleted $deleted item(s) on $host.")
-        loadFolder(remotePath)
-    }
-
-    val isConnectedBrowse = tab == LanTab.Connect && remote != null
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -525,13 +491,13 @@ fun LanTransferScreen(onBack: () -> Unit) {
                 .widthIn(max = 720.dp)
                 .fillMaxSize()
                 .safeDrawingPadding()
-                .padding(horizontal = if (isConnectedBrowse) 12.dp else 16.dp, vertical = if (isConnectedBrowse) 8.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (isConnectedBrowse) 8.dp else 12.dp),
+                .padding(horizontal = if (isPaired) 14.dp else 16.dp, vertical = if (isPaired) 10.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isPaired) 10.dp else 12.dp),
         ) {
-            if (!isConnectedBrowse) {
+            if (!isPaired) {
                 ScreenHeader(
-                    title = "Quick Share (LAN)",
-                    subtitle = "High-speed Wi-Fi & hotspot file transfer",
+                    title = "Quick Share",
+                    subtitle = "High-speed Wi-Fi & hotspot sharing",
                     onBack = onBack,
                 )
             }
@@ -542,7 +508,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         Icon(Icons.Rounded.Shield, null, tint = Danger, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "All files access is off. Turn it on so other devices can see your files.",
+                            text = "All files access is off. Turn it on so devices can share files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextPrimary,
                         )
@@ -556,7 +522,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (!isConnectedBrowse) {
+            if (!isPaired) {
                 val tabSlide by animateFloatAsState(
                     targetValue = if (tab == LanTab.Connect) 1f else 0f,
                     animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 440f) else tween(0),
@@ -582,142 +548,108 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     )
                     Row(Modifier.fillMaxWidth()) {
                         ModePill(
-                            label = "Share this device",
+                            label = "Share this phone",
                             selected = tab == LanTab.Share,
                             modifier = Modifier.weight(1f),
                             onClick = { tab = LanTab.Share },
                         )
                         ModePill(
-                            label = "Connect to device",
+                            label = "Connect to phone",
                             selected = tab == LanTab.Connect,
                             modifier = Modifier.weight(1f),
                             onClick = { tab = LanTab.Connect },
                         )
                     }
                 }
-            }
-
-            if (isConnectedBrowse) {
-                // Files-matched Top Bar for connected remote browsing
+            } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(38.dp)
                             .clip(CircleShape)
-                            .background(GlassWhite.copy(alpha = 0.07f))
+                            .background(GlassWhite.copy(alpha = 0.08f))
                             .bounceClick(pressedScale = 0.88f, onClick = onBack),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ArrowUpward,
-                            contentDescription = "Back",
-                            tint = TextPrimary,
-                            modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = -90f },
-                        )
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary, modifier = Modifier.size(19.dp))
                     }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Success.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = Success, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = peerDeviceName ?: host,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(Success),
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(Success))
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = host,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
+                                text = if (peerDeviceName != null) "Connected · $host" else "Connected on Wi-Fi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = if (busy) "Loading…" else "${visibleEntries.size} ${if (visibleEntries.size == 1) "item" else "items"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            maxLines = 1,
-                        )
                     }
-                    LanHeaderIcon(
-                        icon = Icons.Rounded.Checklist,
-                        desc = if (isSelecting) "Exit selection" else "Select items",
-                        active = isSelecting,
-                    ) {
-                        if (isSelecting) {
-                            selected = emptySet()
-                            selectingMode = false
-                        } else {
-                            selectingMode = true
-                        }
-                    }
-                    LanHeaderIcon(
-                        icon = Icons.Rounded.Search,
-                        desc = "Search folder",
-                        active = searchOpen,
-                    ) {
-                        if (searchOpen) {
-                            searchQuery = ""
-                            searchOpen = false
-                        } else {
-                            searchOpen = true
-                        }
-                    }
-                    LanHeaderIcon(
-                        icon = Icons.Rounded.Sort,
-                        desc = "Sort",
-                        active = remoteSort != RemoteSort.NameAsc,
-                    ) { showSortSheet = true }
-                    LanHeaderIcon(
-                        icon = Icons.Rounded.MoreVert,
-                        desc = "More options",
-                        active = false,
-                    ) { showRemoteMoreSheet = true }
-                    LanHeaderIcon(
-                        icon = Icons.Rounded.LinkOff,
-                        desc = "Disconnect",
-                        active = false,
-                        tint = Danger,
-                    ) { disconnect() }
+                    GlassChip(text = "Disconnect", onClick = { disconnect() })
                 }
 
-                // Files-matched Breadcrumb Path Bar
-                RemoteBreadcrumbBar(
-                    remotePath = remotePath,
-                    busy = busy,
-                    onUp = { if (!busy && remotePath != "/") runTask { loadFolder(remoteParent(remotePath)) } },
-                    onNavigate = { target -> if (!busy && target != remotePath) runTask { loadFolder(target) } },
-                    onRefresh = { if (!busy) runTask { loadFolder(remotePath) } },
+                val hubSlide by animateFloatAsState(
+                    targetValue = if (hubMode == ShareHubMode.Send) 1f else 0f,
+                    animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 440f) else tween(0),
+                    label = "hubModeSlide",
                 )
-
-                // Collapsible Search Bar
-                AnimatedVisibility(
-                    visible = searchOpen,
-                    enter = fadeIn(tween(150)) + expandVertically(),
-                    exit = fadeOut(tween(120)) + shrinkVertically(),
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(GlassWhite.copy(alpha = 0.06f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(50))
+                        .padding(3.dp),
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("Filter items in this folder…", color = TextSecondary) },
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = CronosCyan, modifier = Modifier.size(18.dp)) },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(Icons.Rounded.Close, "Clear", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
+                    val halfW = maxWidth / 2
+                    val halfPx = with(LocalDensity.current) { halfW.toPx() }
+                    Box(
+                        modifier = Modifier
+                            .width(halfW)
+                            .height(36.dp)
+                            .graphicsLayer { translationX = hubSlide * halfPx }
+                            .clip(RoundedCornerShape(50))
+                            .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
                     )
+                    Row(Modifier.fillMaxWidth()) {
+                        ModePill(
+                            label = "Get Files",
+                            selected = hubMode == ShareHubMode.Receive,
+                            modifier = Modifier.weight(1f),
+                            heightDp = 36,
+                            onClick = { hubMode = ShareHubMode.Receive },
+                        )
+                        ModePill(
+                            label = "Send Files",
+                            selected = hubMode == ShareHubMode.Send,
+                            modifier = Modifier.weight(1f),
+                            heightDp = 36,
+                            onClick = { hubMode = ShareHubMode.Send },
+                        )
+                    }
                 }
             }
 
@@ -738,258 +670,420 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background((if (noteIsError) Danger else CronosCyan).copy(alpha = 0.12f))
-                        .border(0.8.dp, (if (noteIsError) Danger else CronosCyan).copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+                        .background((if (noteIsError) Danger else Success).copy(alpha = 0.13f))
+                        .border(0.8.dp, (if (noteIsError) Danger else Success).copy(alpha = 0.34f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Icon(
+                        imageVector = if (noteIsError) Icons.Rounded.Close else Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = if (noteIsError) Danger else Success,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (noteIsError) Danger else TextPrimary,
+                        color = TextPrimary,
                         modifier = Modifier.weight(1f),
                     )
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = "Dismiss",
                         tint = TextSecondary,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { note = null },
+                        modifier = Modifier.size(16.dp).clickable { note = null },
                     )
                 }
             }
 
-            if (isConnectedBrowse) {
-                val pullState = rememberPullToRefreshState()
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    PullToRefreshBox(
-                        isRefreshing = pullRefreshing,
-                        state = pullState,
-                        onRefresh = {
-                            if (!busy) {
-                                pullRefreshing = true
-                                runTask { loadFolder(remotePath) }
+            if (isPaired) {
+                if (hubMode == ShareHubMode.Receive) {
+                    SharePathBar(
+                        label = if (remotePath == "/") peerDeviceName ?: "Connected phone" else remotePath.trimStart('/').replace("/", " › "),
+                        canGoUp = remotePath != "/",
+                        busy = busy,
+                        searchOpen = searchOpen,
+                        onUp = { if (!busy && remotePath != "/") runTask { loadFolder(remoteParent(remotePath)) } },
+                        onToggleSearch = {
+                            if (searchOpen) {
+                                searchQuery = ""
+                                searchOpen = false
+                            } else {
+                                searchOpen = true
                             }
                         },
-                        modifier = Modifier.fillMaxSize(),
+                        onRefresh = { if (!busy) runTask { loadFolder(remotePath) } },
+                    )
+
+                    AnimatedVisibility(
+                        visible = searchOpen,
+                        enter = fadeIn(tween(150)) + expandVertically(),
+                        exit = fadeOut(tween(120)) + shrinkVertically(),
                     ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("Find a file or folder…", color = TextSecondary) },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = CronosCyan, modifier = Modifier.size(18.dp)) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Rounded.Close, "Clear", tint = TextSecondary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                    }
+
+                    if (quickRemoteShortcuts.isNotEmpty() && searchQuery.isBlank()) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(quickRemoteShortcuts, key = { it.path }) { folder ->
+                                GlassChip(
+                                    text = folder.name,
+                                    selected = false,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (!busy) runTask { loadFolder(folder.path) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    val pullState = rememberPullToRefreshState()
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        PullToRefreshBox(
+                            isRefreshing = pullRefreshing,
+                            state = pullState,
+                            onRefresh = {
+                                if (!busy) {
+                                    pullRefreshing = true
+                                    runTask { loadFolder(remotePath) }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            when {
+                                busy && entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                                }
+                                visibleRemote.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (searchQuery.isNotBlank()) "No matching files." else "This folder is empty.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                else -> {
+                                    LazyColumn(
+                                        state = remoteListState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentPadding = PaddingValues(vertical = 2.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            items = visibleRemote,
+                                            key = { _, item -> item.path },
+                                            contentType = { _, item -> if (item.directory) "dir" else "file" },
+                                        ) { idx, entry ->
+                                            val isPicked = entry.path in selectedRemote
+                                            SharePickRow(
+                                                name = entry.name,
+                                                isDirectory = entry.directory,
+                                                sizeBytes = entry.size,
+                                                selected = isPicked,
+                                                divider = idx < visibleRemote.lastIndex,
+                                                onRowClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (entry.directory && selectedRemote.isEmpty()) {
+                                                        if (!busy) runTask { loadFolder(entry.path) }
+                                                    } else {
+                                                        selectedRemote = if (isPicked) selectedRemote - entry.path else selectedRemote + entry.path
+                                                    }
+                                                },
+                                                onCheckClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedRemote = if (isPicked) selectedRemote - entry.path else selectedRemote + entry.path
+                                                },
+                                            )
+                                        }
+                                    }
+                                    FastScrollbar(
+                                        listState = remoteListState,
+                                        totalItems = visibleRemote.size,
+                                        modifier = Modifier.align(Alignment.CenterEnd),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (selectedRemote.isNotEmpty()) {
+                        val chosen = remember(entries, selectedRemote) { entries.filter { it.path in selectedRemote } }
+                        val chosenBytes = remember(chosen) { chosen.sumOf { if (it.directory) 0L else it.size.coerceAtLeast(0L) } }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(20.dp)
+                                .border(0.9.dp, CronosCyan.copy(alpha = 0.32f), RoundedCornerShape(20.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("${chosen.size} ready")
+                                        if (chosenBytes > 0L) append(" · ${formatBytes(chosenBytes)}")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CronosCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                GlassChip(
+                                    text = "Save to: ${saveDestination.name}",
+                                    onClick = { showDestPickerSheet = true },
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                GlassChip(text = "Clear", onClick = { selectedRemote = emptySet() })
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                PrimaryButton(
+                                    text = "Receive",
+                                    modifier = Modifier.weight(1.25f),
+                                    enabled = !isTransferBusy,
+                                    icon = Icons.Rounded.Download,
+                                    onClick = { startReceiveSelected(move = false) },
+                                )
+                                SecondaryButton(
+                                    text = "Move",
+                                    modifier = Modifier.weight(0.75f),
+                                    enabled = !isTransferBusy,
+                                    icon = Icons.Rounded.DriveFileMove,
+                                    onClick = { startReceiveSelected(move = true) },
+                                )
+                            }
+                        }
+                    } else if (bgTransfer.recentHistory.isNotEmpty()) {
+                        val latest = bgTransfer.recentHistory.first()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GlassWhite.copy(alpha = 0.05f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, null, tint = Success, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${latest.directionLabel} ${latest.title} · ${formatBytes(latest.totalBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("Tap files to get", style = MaterialTheme.typography.labelSmall, color = CronosCyan)
+                        }
+                    } else {
+                        Text(
+                            text = "Tap any folder to browse, or tap items to receive at full Wi-Fi speed.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+                } else {
+                    val clipPath = FileClipboard.path
+                    if (clipPath != null) {
+                        val clipFile = remember(clipPath) { File(clipPath) }
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            glow = CronosCyan,
+                            contentPadding = PaddingValues(12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(ShareThumbShape)
+                                        .background(CronosCyan.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Upload, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Ready from clipboard", style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontWeight = FontWeight.Bold)
+                                    Text(clipFile.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                GlassChip(
+                                    text = "Send now",
+                                    selected = true,
+                                    onClick = {
+                                        if (!isTransferBusy) {
+                                            val cut = FileClipboard.cut
+                                            startSendFiles(listOf(clipFile), cut) { if (cut) FileClipboard.clear() }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    val localCanUp = localSendDir.absolutePath != localRoot.absolutePath && localSendDir.parentFile != null
+                    val localDisplay = remember(localSendDir) {
+                        val p = localSendDir.absolutePath
                         when {
-                            busy && entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            p == localRoot.absolutePath -> "This phone"
+                            p.startsWith("${localRoot.absolutePath}/") -> p.removePrefix("${localRoot.absolutePath}/").replace("/", " › ")
+                            else -> p
+                        }
+                    }
+                    SharePathBar(
+                        label = localDisplay,
+                        canGoUp = localCanUp,
+                        busy = localLoading,
+                        searchOpen = false,
+                        showSearchButton = false,
+                        onUp = { localSendDir.parentFile?.let { localSendDir = it } },
+                        onToggleSearch = {},
+                        onRefresh = { localSendDir = File(localSendDir.absolutePath) },
+                    )
+
+                    if (localSendDir.absolutePath == localRoot.absolutePath && quickLocalShortcuts.isNotEmpty()) {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(quickLocalShortcuts, key = { it.absolutePath }) { folder ->
+                                GlassChip(
+                                    text = folder.name,
+                                    selected = false,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        localSendDir = folder
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when {
+                            localLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
                             }
-                            visibleEntries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (searchQuery.isNotBlank()) "No matching items."
-                                    else if (entries.isNotEmpty() && !showHiddenRemote) "Only hidden items here. Enable Show hidden in ⋮."
-                                    else "This folder is empty.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextSecondary,
-                                )
+                            localItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("This folder is empty.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
                             else -> {
                                 LazyColumn(
-                                    state = remoteListState,
+                                    state = localListState,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
+                                    contentPadding = PaddingValues(vertical = 2.dp),
                                 ) {
-                                    if (remotePath != "/" && searchQuery.isBlank()) {
-                                        item(key = "..remote_up..", contentType = "up") {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(LanRowShape)
-                                                    .clickable(enabled = !busy) {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        runTask { loadFolder(remoteParent(remotePath)) }
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 9.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .clip(LanThumbShape)
-                                                        .background(CronosBlue.copy(alpha = 0.16f)),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Icon(Icons.Rounded.ArrowUpward, null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                                    itemsIndexed(localItems, key = { _, f -> f.absolutePath }) { idx, f ->
+                                        val isPicked = f.absolutePath in selectedLocal
+                                        SharePickRow(
+                                            name = f.name,
+                                            isDirectory = f.isDirectory,
+                                            sizeBytes = if (f.isFile) f.length() else 0L,
+                                            selected = isPicked,
+                                            divider = idx < localItems.lastIndex,
+                                            onRowClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (f.isDirectory && selectedLocal.isEmpty()) {
+                                                    localSendDir = f
+                                                } else {
+                                                    selectedLocal = if (isPicked) selectedLocal - f.absolutePath else selectedLocal + f.absolutePath
                                                 }
-                                                Spacer(Modifier.width(12.dp))
-                                                Text(
-                                                    text = "Up one folder",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = TextSecondary,
-                                                    fontWeight = FontWeight.Medium,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    itemsIndexed(
-                                        items = visibleEntries,
-                                        key = { _, item -> item.path },
-                                        contentType = { _, item -> if (item.directory) "dir" else "file" },
-                                    ) { index, entry ->
-                                        RemoteEntryRow(
-                                            entry = entry,
-                                            selecting = isSelecting,
-                                            checked = entry.path in selected,
-                                            divider = index < visibleEntries.lastIndex,
-                                            onTap = { handleRowTap(entry) },
-                                            onIconTap = { toggleSelectEntry(entry) },
-                                            onMore = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                actionEntry = entry
+                                            },
+                                            onCheckClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                selectedLocal = if (isPicked) selectedLocal - f.absolutePath else selectedLocal + f.absolutePath
                                             },
                                         )
                                     }
                                 }
                                 FastScrollbar(
-                                    listState = remoteListState,
-                                    totalItems = visibleEntries.size + (if (remotePath != "/") 1 else 0),
+                                    listState = localListState,
+                                    totalItems = localItems.size,
                                     modifier = Modifier.align(Alignment.CenterEnd),
                                 )
                             }
                         }
                     }
-                }
 
-                // Smart Context-Aware Bottom Dock (Selection Dock OR Quick Send + New Folder Bar)
-                if (selected.isNotEmpty()) {
-                    val chosenEntries = remember(visibleEntries, entries, selected) {
-                        entries.filter { it.path in selected }
-                    }
-                    val chosenBytes = remember(chosenEntries) {
-                        chosenEntries.sumOf { if (it.directory) 0L else it.size.coerceAtLeast(0L) }
-                    }
-                    val allVisibleSelected = visibleEntries.isNotEmpty() && visibleEntries.all { it.path in selected }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .liquidGlass(20.dp)
-                            .border(0.9.dp, CronosCyan.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                    if (selectedLocal.isNotEmpty()) {
+                        val chosenFiles = remember(selectedLocal) { selectedLocal.map { File(it) }.filter { it.exists() } }
+                        val chosenBytes = remember(chosenFiles) { chosenFiles.sumOf { if (it.isFile) it.length() else 0L } }
+                        val targetLabel = if (sendToCurrentRemoteFolder && remotePath != "/") remotePath else "/Download/CronosManager"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(20.dp)
+                                .border(0.9.dp, CronosCyan.copy(alpha = 0.32f), RoundedCornerShape(20.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("${chosenFiles.size} selected")
+                                        if (chosenBytes > 0L) append(" · ${formatBytes(chosenBytes)}")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = CronosCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (remotePath != "/") {
+                                    GlassChip(
+                                        text = if (sendToCurrentRemoteFolder) "To: ${remotePath.substringAfterLast('/')}" else "To: Inbox",
+                                        selected = sendToCurrentRemoteFolder,
+                                        onClick = { sendToCurrentRemoteFolder = !sendToCurrentRemoteFolder },
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                GlassChip(text = "Clear", onClick = { selectedLocal = emptySet() })
+                            }
+                            PrimaryButton(
+                                text = "Send to ${peerDeviceName ?: host}",
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !isTransferBusy,
+                                icon = Icons.Rounded.Upload,
+                                onClick = { startSendFiles(chosenFiles, cut = false) },
+                            )
                             Text(
-                                text = buildString {
-                                    append("${selected.size} selected")
-                                    if (chosenBytes > 0L) append(" · ${formatBytes(chosenBytes)}")
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = CronosCyan,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f),
+                                text = "Destination: $targetLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            GlassChip(
-                                text = "→ ${saveDestination.name}",
-                                selected = false,
-                                onClick = { showDestPickerSheet = true },
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            GlassChip(
-                                text = if (allVisibleSelected) "Clear" else "All",
-                                selected = allVisibleSelected,
-                                onClick = {
-                                    if (allVisibleSelected) {
-                                        selected = emptySet()
-                                        selectingMode = false
-                                    } else {
-                                        selected = visibleEntries.map { it.path }.toSet()
-                                    }
-                                },
-                            )
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            PrimaryButton(
-                                text = "Receive",
-                                modifier = Modifier.weight(1f),
-                                enabled = !isTransferBusy,
-                                icon = Icons.Rounded.Download,
-                                onClick = { startReceiveEntries(chosenEntries, move = false) },
-                            )
-                            SecondaryButton(
-                                text = "Move",
-                                modifier = Modifier.weight(0.85f),
-                                enabled = !isTransferBusy,
-                                icon = Icons.Rounded.DriveFileMove,
-                                onClick = { startReceiveEntries(chosenEntries, move = true) },
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(Danger.copy(alpha = 0.14f))
-                                    .border(0.8.dp, Danger.copy(alpha = 0.36f), RoundedCornerShape(16.dp))
-                                    .bounceClick(enabled = !isTransferBusy, pressedScale = 0.90f) {
-                                        confirmDeleteEntries = chosenEntries
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete on device", tint = Danger, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    }
-                } else {
-                    val clipPath = FileClipboard.path
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (clipPath != null) {
-                            val clipName = remember(clipPath) { File(clipPath).name }
-                            PrimaryButton(
-                                text = "Send $clipName",
-                                modifier = Modifier.weight(1f),
-                                enabled = !isTransferBusy,
-                                icon = Icons.Rounded.Upload,
-                                onClick = { pasteClipboardHere() },
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(GlassWhite.copy(alpha = 0.08f))
-                                    .border(0.8.dp, GlassWhite.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-                                    .bounceClick(enabled = !isTransferBusy, pressedScale = 0.90f) { showSendPickerSheet = true },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = "Pick another file to send", tint = CronosCyan, modifier = Modifier.size(20.dp))
-                            }
-                        } else {
-                            PrimaryButton(
-                                text = "Send file or folder",
-                                modifier = Modifier.weight(1f),
-                                enabled = !isTransferBusy,
-                                icon = Icons.Rounded.Upload,
-                                onClick = { showSendPickerSheet = true },
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(GlassWhite.copy(alpha = 0.08f))
-                                .border(0.8.dp, GlassWhite.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-                                .bounceClick(enabled = !isTransferBusy, pressedScale = 0.90f) {
-                                    newFolderName = ""
-                                    showNewFolderSheet = true
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder on device", tint = TextPrimary, modifier = Modifier.size(20.dp))
-                        }
+                    } else {
+                        Text(
+                            text = "Tap any file or folder check icon to send straight to ${peerDeviceName ?: host}.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
                     }
                 }
             } else {
@@ -1000,674 +1094,640 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                if (tab == LanTab.Share) {
-                    GlassCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        glow = if (status.running) CronosCyan else CronosBlue,
-                        contentPadding = PaddingValues(20.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    if (tab == LanTab.Share) {
+                        val activeServerTransfer = serverActivity.activeTransfer
+                        AnimatedVisibility(
+                            visible = activeServerTransfer != null,
+                            enter = cronosDockEnter(),
+                            exit = cronosDockExit(),
                         ) {
-                            ShareRadarOrb(active = status.running)
-                            Spacer(Modifier.height(14.dp))
-                            Text(
-                                text = if (status.running) "Visible on local network" else "Ready to share",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = TextPrimary,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (status.running) {
-                                    if (!status.password.isNullOrEmpty()) {
-                                        "Scan the QR code from another Cronos phone, or connect with the IP and session PIN."
-                                    } else {
-                                        "Scan the QR code or connect via IP. Anonymous open mode is active."
-                                    }
-                                } else {
-                                    "Join the same 5GHz Wi-Fi or hotspot, then tap Start to share at full speed."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextSecondary,
-                            )
-                            if (status.running) {
-                                Spacer(Modifier.height(10.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    StatusPill(
-                                        text = if (!status.password.isNullOrEmpty()) "PIN protected" else "Open access",
-                                        color = if (!status.password.isNullOrEmpty()) Success else Danger,
-                                    )
-                                    StatusPill(
-                                        text = if (status.readOnly) "Read-only" else "Read & write",
-                                        color = if (status.readOnly) CronosCyan else Warning,
-                                    )
-                                }
+                            activeServerTransfer?.let { sx ->
+                                ServerLiveTransferCard(transfer = sx)
                             }
                         }
 
-                        if (status.running) {
-                            Spacer(Modifier.height(14.dp))
-                            val activePin = status.password
-                            val warnColor = if (activePin.isNullOrEmpty() && !status.readOnly) Danger else Warning
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(warnColor.copy(alpha = 0.12f))
-                                    .border(0.8.dp, warnColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Warning,
-                                    contentDescription = null,
-                                    tint = warnColor,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = buildString {
-                                        append("FTP over Wi-Fi is unencrypted. ")
-                                        append(if (status.readOnly) "Downloads only (writes blocked)." else "Paired devices can upload or delete files.")
-                                        append(" Stop sharing on public Wi-Fi.")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextPrimary,
-                                )
-                            }
+                        if (status.running && (serverActivity.connectedPeers > 0 || serverActivity.recentHistory.isNotEmpty())) {
+                            ServerActivitySummaryCard(activity = serverActivity)
+                        }
 
-                            if (!activePin.isNullOrEmpty()) {
-                                Spacer(Modifier.height(10.dp))
-                                val pinCopied = copiedAddress == activePin
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(CronosBlue.copy(alpha = 0.14f))
-                                        .border(1.dp, CronosCyan.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
-                                        .bounceClick(pressedScale = 0.97f) {
-                                            copyToClipboard(context, activePin)
-                                            copiedAddress = activePin
-                                            postNote("Copied session PIN")
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = "SESSION PIN (USER: cronos)",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = TextSecondary,
-                                        )
-                                        Text(
-                                            text = activePin,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = TextPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (pinCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy PIN",
-                                        tint = if (pinCopied) Success else TextPrimary,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(14.dp))
-                            if (status.addresses.isEmpty()) {
-                                Text(
-                                    text = "No Wi-Fi or hotspot IP found. Turn on Wi-Fi or Mobile Hotspot.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Danger,
-                                )
-                            } else {
-                                LanQrShareSection(
-                                    addresses = status.addresses,
-                                    port = status.port,
-                                    password = activePin,
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    status.addresses.forEach { ip ->
-                                        val url = "ftp://$ip:${status.port}"
-                                        val isCopied = copiedAddress == url
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(GlassWhite.copy(alpha = 0.08f))
-                                                .border(1.dp, CronosCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                                .bounceClick(pressedScale = 0.97f) {
-                                                    copyToClipboard(context, url)
-                                                    copiedAddress = url
-                                                    postNote("Copied $url")
-                                                }
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "$ip:${status.port}",
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    color = TextPrimary,
-                                                    fontWeight = FontWeight.Bold,
-                                                )
-                                                Text(
-                                                    text = url,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = CronosCyan,
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                                contentDescription = "Copy address",
-                                                tint = if (isCopied) Success else TextPrimary,
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            SecondaryButton(
-                                text = "Stop sharing",
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { LanServerService.stop(context) },
-                            )
-                        } else {
-                            Spacer(Modifier.height(14.dp))
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            glow = if (status.running) CronosCyan else CronosBlue,
+                            contentPadding = PaddingValues(20.dp),
+                        ) {
                             Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(GlassWhite.copy(alpha = 0.05f))
-                                    .border(0.8.dp, GlassWhite.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                            ) {
-                                LanShareToggleRow(
-                                    title = "Require session PIN",
-                                    subtitle = "Generates a fresh 6-digit PIN per session (auto-filled by QR)",
-                                    checked = requireSessionPin,
-                                    onCheckedChange = {
-                                        requireSessionPin = it
-                                        prefs.edit().putBoolean(KEY_REQUIRE_PIN, it).apply()
-                                    },
-                                )
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(0.6.dp)
-                                        .background(GlassWhite.copy(alpha = 0.09f)),
-                                )
-                                LanShareToggleRow(
-                                    title = "Read-only mode",
-                                    subtitle = "Allow downloads only — block uploads, renames, and deletes",
-                                    checked = shareReadOnly,
-                                    onCheckedChange = {
-                                        shareReadOnly = it
-                                        prefs.edit().putBoolean(KEY_READ_ONLY, it).apply()
-                                    },
-                                )
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            PrimaryButton(
-                                text = "Start Quick Share",
                                 modifier = Modifier.fillMaxWidth(),
-                                enabled = storageOk,
-                                onClick = {
-                                    LanServerService.start(
-                                        context = context,
-                                        requirePassword = requireSessionPin,
-                                        readOnly = shareReadOnly,
-                                    )
-                                },
-                            )
-                        }
-
-                        status.error?.let { err ->
-                            Spacer(Modifier.height(10.dp))
-                            Text(text = err, style = MaterialTheme.typography.bodySmall, color = Danger)
-                        }
-                    }
-                } else {
-                    GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(18.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(CronosCyan.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
-                            }
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
+                                ShareRadarOrb(active = status.running)
+                                Spacer(Modifier.height(14.dp))
                                 Text(
-                                    text = "Instant QR Connect",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = if (status.running) "Ready to share" else "Start Quick Share",
+                                    style = MaterialTheme.typography.titleLarge,
                                     color = TextPrimary,
                                     fontWeight = FontWeight.Bold,
                                 )
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "Scan the QR shown on the sender phone to pair immediately.",
+                                    text = if (status.running) {
+                                        "Scan this QR from another Cronos phone, or connect via IP."
+                                    } else {
+                                        "Connect both phones to the same 5 GHz Wi-Fi or Hotspot for 100+ MB/s transfers."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
                                 )
+                                if (status.running) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        StatusPill(
+                                            text = if (!status.password.isNullOrEmpty()) "PIN protected" else "Open access",
+                                            color = if (!status.password.isNullOrEmpty()) Success else Danger,
+                                        )
+                                        StatusPill(
+                                            text = if (status.readOnly) "Download only" else "Send & Receive",
+                                            color = if (status.readOnly) CronosCyan else Success,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (status.running) {
+                                val activePin = status.password
+                                if (!activePin.isNullOrEmpty()) {
+                                    Spacer(Modifier.height(14.dp))
+                                    val pinCopied = copiedAddress == activePin
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(CronosBlue.copy(alpha = 0.14f))
+                                            .border(1.dp, CronosCyan.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                                            .bounceClick(pressedScale = 0.97f) {
+                                                copyToClipboard(context, activePin)
+                                                copiedAddress = activePin
+                                                postNote("Copied session PIN")
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text("SESSION PIN", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                            Text(activePin, style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                        }
+                                        Icon(
+                                            imageVector = if (pinCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy PIN",
+                                            tint = if (pinCopied) Success else TextPrimary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.height(14.dp))
+                                if (status.addresses.isEmpty()) {
+                                    Text(
+                                        text = "No Wi-Fi or hotspot IP found. Turn on Wi-Fi or Mobile Hotspot.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Danger,
+                                    )
+                                } else {
+                                    LanQrShareSection(
+                                        addresses = status.addresses,
+                                        port = status.port,
+                                        password = activePin,
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        status.addresses.forEach { ip ->
+                                            val url = "ftp://$ip:${status.port}"
+                                            val isCopied = copiedAddress == url
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(GlassWhite.copy(alpha = 0.08f))
+                                                    .border(1.dp, CronosCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                                    .bounceClick(pressedScale = 0.97f) {
+                                                        copyToClipboard(context, url)
+                                                        copiedAddress = url
+                                                        postNote("Copied $url")
+                                                    }
+                                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text("$ip:${status.port}", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                                    Text(url, style = MaterialTheme.typography.labelSmall, color = CronosCyan)
+                                                }
+                                                Icon(
+                                                    imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Copy address",
+                                                    tint = if (isCopied) Success else TextPrimary,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                SecondaryButton(
+                                    text = "Stop sharing",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { LanServerService.stop(context) },
+                                )
+                            } else {
+                                Spacer(Modifier.height(14.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(GlassWhite.copy(alpha = 0.05f))
+                                        .border(0.8.dp, GlassWhite.copy(alpha = 0.10f), RoundedCornerShape(16.dp))
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    LanShareToggleRow(
+                                        title = "Session PIN",
+                                        subtitle = "Auto-filled by QR; keeps random devices out",
+                                        checked = requireSessionPin,
+                                        onCheckedChange = {
+                                            requireSessionPin = it
+                                            prefs.edit().putBoolean(KEY_REQUIRE_PIN, it).apply()
+                                        },
+                                    )
+                                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassWhite.copy(alpha = 0.09f)))
+                                    LanShareToggleRow(
+                                        title = "Download only (Read-only)",
+                                        subtitle = "Block the other device from uploading or moving files",
+                                        checked = shareReadOnly,
+                                        onCheckedChange = {
+                                            shareReadOnly = it
+                                            prefs.edit().putBoolean(KEY_READ_ONLY, it).apply()
+                                        },
+                                    )
+                                }
+                                Spacer(Modifier.height(16.dp))
+                                PrimaryButton(
+                                    text = "Start Sharing",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = storageOk,
+                                    onClick = {
+                                        LanServerService.start(
+                                            context = context,
+                                            requirePassword = requireSessionPin,
+                                            readOnly = shareReadOnly,
+                                        )
+                                    },
+                                )
                             }
                         }
-                        Spacer(Modifier.height(14.dp))
-                        PrimaryButton(
-                            text = if (busy) "Connecting…" else "Scan QR to Connect",
-                            icon = Icons.Rounded.QrCodeScanner,
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy,
-                            onClick = { openQrScanner() },
-                        )
-                    }
 
-                    GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosBlue, contentPadding = PaddingValues(18.dp)) {
-                        Text(
-                            text = "Or connect by IP address",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Enter the IP shown by the device running any standard FTP server.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        OutlinedTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text("IP address") },
-                            placeholder = { Text("192.168.43.1") },
-                            singleLine = true,
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = portText,
-                            onValueChange = { portText = it },
-                            label = { Text("Port") },
-                            singleLine = true,
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = connectPassword,
-                            onValueChange = { connectPassword = it },
-                            label = { Text("Session PIN / Password (optional)") },
-                            placeholder = { Text("Leave blank if open") },
-                            singleLine = true,
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        )
-                        Spacer(Modifier.height(16.dp))
-                        SecondaryButton(
-                            text = if (busy) "Pairing…" else "Connect via IP",
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy && host.isNotBlank(),
-                            onClick = { connectNow() },
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    if (showSortSheet) {
-        CronosBottomSheet(onDismissRequest = { showSortSheet = false }, glow = CronosCyan) {
-            Text("Sort remote files", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            RemoteSort.entries.forEach { mode ->
-                val picked = mode == remoteSort
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (picked) CronosBlue.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
-                        .bounceClick(pressedScale = 0.96f) {
-                            remoteSort = mode
-                            showSortSheet = false
+                        status.error?.let { err ->
+                            GlassCard(modifier = Modifier.fillMaxWidth(), glow = Danger, contentPadding = PaddingValues(14.dp)) {
+                                Text(err, style = MaterialTheme.typography.bodySmall, color = Danger)
+                            }
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = mode.label,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (picked) TextPrimary else TextSecondary,
-                        fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (picked) {
-                        Icon(Icons.Rounded.Check, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                    } else {
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            glow = CronosCyan,
+                            contentPadding = PaddingValues(20.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(CronosBlue.copy(alpha = 0.25f), CronosCyan.copy(alpha = 0.22f))))
+                                        .border(1.dp, CronosCyan.copy(alpha = 0.45f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.QrCodeScanner, null, tint = CronosCyan, modifier = Modifier.size(30.dp))
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Text("Instant QR Connect", style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Point at the QR code shown on the other phone to pair in 1 second.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                PrimaryButton(
+                                    text = if (busy) "Connecting…" else "Scan QR Code",
+                                    icon = Icons.Rounded.QrCodeScanner,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !busy,
+                                    onClick = { openQrScanner() },
+                                )
+                            }
+                        }
+
+                        GlassCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            glow = CronosBlue,
+                            contentPadding = PaddingValues(18.dp),
+                        ) {
+                            Text("Or enter IP manually", style = MaterialTheme.typography.titleSmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = host,
+                                    onValueChange = { host = it },
+                                    modifier = Modifier.weight(1.7f),
+                                    label = { Text("IP address") },
+                                    placeholder = { Text("192.168.x.x") },
+                                    singleLine = true,
+                                    enabled = !busy,
+                                )
+                                OutlinedTextField(
+                                    value = portText,
+                                    onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                                    modifier = Modifier.weight(0.9f),
+                                    label = { Text("Port") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    enabled = !busy,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = connectPassword,
+                                onValueChange = { connectPassword = it.take(32) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Session PIN (if required)") },
+                                placeholder = { Text("6-digit PIN from sharing phone") },
+                                singleLine = true,
+                                enabled = !busy,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            SecondaryButton(
+                                text = if (busy) "Connecting…" else "Connect via IP",
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy && host.isNotBlank(),
+                                onClick = { connectNow() },
+                            )
+                        }
                     }
                 }
             }
         }
-    }
 
-    if (showRemoteMoreSheet) {
-        CronosBottomSheet(onDismissRequest = { showRemoteMoreSheet = false }, glow = CronosCyan) {
-            Text("Remote options", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-            Text("Connected to $host", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(GlassWhite.copy(alpha = 0.05f))
-                    .bounceClick(pressedScale = 0.97f) { showHiddenRemote = !showHiddenRemote }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.Visibility, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Show hidden files", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                    Text("Display dot-files like .trash or .config", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                }
-                Switch(checked = showHiddenRemote, onCheckedChange = { showHiddenRemote = it })
-            }
-            LanSheetRow(
-                icon = Icons.Rounded.CreateNewFolder,
-                title = "New folder on device",
-                subtitle = "Create a folder inside $remotePath",
-            ) {
-                showRemoteMoreSheet = false
-                newFolderName = ""
-                showNewFolderSheet = true
-            }
-            LanSheetRow(
-                icon = Icons.Rounded.FolderOpen,
-                title = "Save received files to…",
-                subtitle = saveDestination.name,
-            ) {
-                showRemoteMoreSheet = false
-                showDestPickerSheet = true
-            }
-            LanSheetRow(
-                icon = Icons.Rounded.Upload,
-                title = "Send file or folder from phone",
-                subtitle = "Upload straight into $remotePath",
-            ) {
-                showRemoteMoreSheet = false
-                showSendPickerSheet = true
-            }
-            LanSheetRow(
-                icon = Icons.Rounded.LinkOff,
-                title = "Disconnect",
-                subtitle = "Close browse session with $host",
-                tint = Danger,
-            ) {
-                showRemoteMoreSheet = false
-                disconnect()
-            }
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton("Close", Modifier.fillMaxWidth()) { showRemoteMoreSheet = false }
-        }
-    }
-
-    if (showNewFolderSheet) {
-        CronosBottomSheet(onDismissRequest = { showNewFolderSheet = false }, glow = CronosCyan) {
-            Text("New remote folder", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-            Text("Inside $remotePath on $host", style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(
-                value = newFolderName,
-                onValueChange = { newFolderName = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Folder name", color = TextSecondary) },
-                singleLine = true,
+        if (showDestPickerSheet) {
+            SaveFolderPickerSheet(
+                initialDir = saveDestination,
+                onPicked = { dir ->
+                    saveDestination = dir
+                    showDestPickerSheet = false
+                    postNote("Saving received files to ${dir.name}")
+                },
+                onDismiss = { showDestPickerSheet = false },
             )
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton("Cancel", Modifier.weight(1f)) { showNewFolderSheet = false }
-                PrimaryButton("Create", Modifier.weight(1f), enabled = newFolderName.isNotBlank() && !busy) {
-                    val name = newFolderName.trim()
-                    val targetDir = remoteJoin(remotePath, name)
-                    showNewFolderSheet = false
-                    runTask {
-                        val open = remote ?: return@runTask
-                        withContext(Dispatchers.IO) { open.mkdir(targetDir) }
-                        postNote("Created $name on $host.")
-                        loadFolder(remotePath)
+        }
+
+        AnimatedVisibility(
+            visible = showScanner,
+            enter = cronosOverlayEnter(),
+            exit = cronosOverlayExit(),
+        ) {
+            LanQrScannerOverlay(
+                onScanned = { payload ->
+                    showScanner = false
+                    val parsed = parseLanQrTarget(payload, LanShare.DEFAULT_PORT)
+                    if (parsed != null) {
+                        tab = LanTab.Connect
+                        connectNow(parsed.host, parsed.port.toString(), parsed.password.orEmpty())
+                    } else {
+                        postNote("Unrecognized QR code. Scan the QR shown on Cronos Quick Share.", error = true)
                     }
-                }
-            }
-        }
-    }
-
-    actionEntry?.let { item ->
-        CronosBottomSheet(onDismissRequest = { actionEntry = null }, glow = CronosCyan) {
-            Text(item.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(if (item.directory) "Remote folder" else formatBytes(item.size), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
-            Spacer(Modifier.height(10.dp))
-            LanSheetRow(Icons.Rounded.Download, "Receive to phone", "Save into ${saveDestination.name}", CronosCyan) {
-                actionEntry = null
-                startReceiveEntries(listOf(item), move = false)
-            }
-            LanSheetRow(Icons.Rounded.DriveFileMove, "Move to phone", "Receive then delete from $host", CronosBlue) {
-                actionEntry = null
-                startReceiveEntries(listOf(item), move = true)
-            }
-            LanSheetRow(Icons.Rounded.Checklist, "Select") {
-                actionEntry = null
-                selectingMode = true
-                selected = selected + item.path
-            }
-            LanSheetRow(Icons.Rounded.DeleteOutline, "Delete on $host", tint = Danger) {
-                actionEntry = null
-                confirmDeleteEntries = listOf(item)
-            }
-            Spacer(Modifier.height(8.dp))
-            SecondaryButton("Close", Modifier.fillMaxWidth()) { actionEntry = null }
-        }
-    }
-
-    if (confirmDeleteEntries.isNotEmpty()) {
-        val count = confirmDeleteEntries.size
-        val label = if (count == 1) confirmDeleteEntries.first().name else "$count items"
-        CronosBottomSheet(onDismissRequest = { confirmDeleteEntries = emptyList() }, glow = Danger) {
-            Text("Delete on $host?", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Permanently delete $label on the connected device? Non-empty folders require deleting contents first.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
+                },
+                onClose = { showScanner = false },
             )
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SecondaryButton("Cancel", Modifier.weight(1f)) { confirmDeleteEntries = emptyList() }
-                PrimaryButton("Delete", Modifier.weight(1f)) {
-                    val targets = confirmDeleteEntries
-                    confirmDeleteEntries = emptyList()
-                    deleteRemoteEntries(targets)
-                }
-            }
         }
-    }
-
-    if (showSendPickerSheet) {
-        LocalPickerSheet(
-            title = "Send to $host",
-            subtitle = "Tap any file or tap Send on a folder to upload into $remotePath",
-            pickFolderOnly = false,
-            initialDir = Environment.getExternalStorageDirectory(),
-            onPicked = { chosenFile ->
-                showSendPickerSheet = false
-                startSendLocal(chosenFile, cut = false)
-            },
-            onDismiss = { showSendPickerSheet = false },
-        )
-    }
-
-    if (showDestPickerSheet) {
-        LocalPickerSheet(
-            title = "Save received files to",
-            subtitle = "Choose where downloaded LAN files are saved on this phone",
-            pickFolderOnly = true,
-            initialDir = saveDestination,
-            onPicked = { chosenDir ->
-                saveDestination = chosenDir
-                showDestPickerSheet = false
-                postNote("Saving received files to ${chosenDir.name}.")
-            },
-            onDismiss = { showDestPickerSheet = false },
-        )
-    }
-
-    AnimatedVisibility(
-        visible = showScanner,
-        enter = cronosOverlayEnter(),
-        exit = cronosOverlayExit(),
-    ) {
-        LanQrScannerOverlay(
-            onScanned = { payload ->
-                showScanner = false
-                val parsed = parseLanQrTarget(payload, LanShare.DEFAULT_PORT)
-                if (parsed != null) {
-                    tab = LanTab.Connect
-                    connectNow(parsed.host, parsed.port.toString(), parsed.password.orEmpty())
-                } else {
-                    postNote("Unrecognized QR code. Scan the QR shown on Cronos Quick Share.", error = true)
-                }
-            },
-            onClose = { showScanner = false },
-        )
-    }
     }
 }
 
 @Composable
-private fun ModePill(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val labelColor by animateColorAsState(
-        targetValue = if (selected) onAccentColor() else TextSecondary,
-        animationSpec = tween(160),
-        label = "lanPillLabel",
-    )
-    Box(
-        modifier = modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(50))
-            .bounceClick(pressedScale = 0.95f, onClick = onClick),
-        contentAlignment = Alignment.Center,
+private fun ServerLiveTransferCard(transfer: ServerTransferSnapshot) {
+    val isMoving = transfer.mode == LanTransferMode.SendingMove || transfer.mode == LanTransferMode.ReceivingMove
+    val isReceiving = transfer.mode == LanTransferMode.Receiving || transfer.mode == LanTransferMode.ReceivingMove
+    val accent = when {
+        isMoving -> Warning
+        isReceiving -> Success
+        else -> CronosCyan
+    }
+    val pct = (transfer.fraction * 100f).toInt().coerceIn(0, 100)
+    val speedText = if (transfer.speedBytesPerSec > 1024.0) "${formatBytes(transfer.speedBytesPerSec.toLong())}/s" else "…"
+    val etaText = if (transfer.etaSeconds > 0L) " · ${formatDuration(transfer.etaSeconds)} left" else ""
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        glow = accent,
+        contentPadding = PaddingValues(16.dp),
     ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isReceiving) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${transfer.mode.serverLabel} · $speedText",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${if (isReceiving) "From" else "To"} ${transfer.peerName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            StatusPill(text = "$pct%", color = accent)
+        }
+        Spacer(Modifier.height(10.dp))
+        LinearProgressIndicator(
+            progress = { transfer.fraction },
+            modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)),
+            color = accent,
+            trackColor = Color.White.copy(alpha = 0.08f),
+        )
+        Spacer(Modifier.height(8.dp))
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = labelColor,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            text = if (transfer.title != transfer.currentFile) "${transfer.title} · ${transfer.currentFile}" else transfer.currentFile,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextPrimary.copy(alpha = 0.90f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = if (transfer.totalBytes > 0L) {
+                "${formatBytes(transfer.doneBytes)} / ${formatBytes(transfer.totalBytes)}$etaText"
+            } else {
+                "${formatBytes(transfer.doneBytes)} transferred"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+        )
     }
 }
 
 @Composable
-private fun ShareRadarOrb(active: Boolean) {
-    Box(modifier = Modifier.size(112.dp), contentAlignment = Alignment.Center) {
-        if (active) {
-            RadarPulseRings()
+private fun ServerActivitySummaryCard(activity: LanServerActivity) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        glow = Success,
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        if (activity.connectedPeers > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Success))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "${activity.connectedPeers} ${if (activity.connectedPeers == 1) "device" else "devices"} connected",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = activity.peerNames.joinToString(", "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CronosCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        if (activity.recentHistory.isNotEmpty()) {
+            if (activity.connectedPeers > 0) Spacer(Modifier.height(8.dp))
+            Text("RECENT TRANSFERS", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            activity.recentHistory.take(4).forEach { rec ->
+                val verb = when (rec.mode) {
+                    LanTransferMode.SendingCopy -> "Sent"
+                    LanTransferMode.SendingMove -> "Moved out"
+                    LanTransferMode.Receiving -> "Received"
+                    LanTransferMode.ReceivingMove -> "Received"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, null, tint = Success, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "$verb ${rec.title}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${formatBytes(rec.totalBytes)} · ${formatDuration(rec.durationSec)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharePathBar(
+    label: String,
+    canGoUp: Boolean,
+    busy: Boolean,
+    searchOpen: Boolean,
+    showSearchButton: Boolean = true,
+    onUp: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .liquidGlass(15.dp)
+            .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 460f))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (canGoUp) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(CronosBlue.copy(alpha = 0.22f))
+                    .bounceClick(enabled = !busy, pressedScale = 0.88f, onClick = onUp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Back a folder", tint = CronosCyan, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(8.dp))
+        } else {
+            Icon(Icons.Rounded.FolderOpen, null, tint = CronosCyan, modifier = Modifier.size(17.dp).padding(start = 2.dp))
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (showSearchButton) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (searchOpen) CronosCyan.copy(alpha = 0.16f) else Color.Transparent)
+                    .bounceClick(pressedScale = 0.86f, onClick = onToggleSearch),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = "Filter", tint = if (searchOpen) CronosCyan else TextSecondary, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(2.dp))
         }
         Box(
             modifier = Modifier
-                .size(68.dp)
+                .size(28.dp)
                 .clip(CircleShape)
-                .background(
-                    if (active) Brush.linearGradient(listOf(CronosBlue, CronosCyan))
-                    else Brush.linearGradient(listOf(GlassWhite.copy(alpha = 0.12f), GlassWhite.copy(alpha = 0.06f))),
-                )
-                .border(0.8.dp, if (active) CronosCyan else Color.White.copy(alpha = 0.12f), CircleShape),
+                .bounceClick(enabled = !busy, pressedScale = 0.86f, onClick = onRefresh),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Wifi,
-                contentDescription = null,
-                tint = if (active) Color.White else TextSecondary,
-                modifier = Modifier.size(30.dp),
-            )
+            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = TextSecondary, modifier = Modifier.size(16.dp))
         }
     }
 }
 
 @Composable
-private fun RadarPulseRings() {
-    val transition = rememberInfiniteTransition(label = "radar")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "radarPulse",
-    )
-    Box(
-        modifier = Modifier
-            .size(104.dp)
-            .graphicsLayer {
-                val s = 0.65f + (pulse * 0.45f)
-                scaleX = s
-                scaleY = s
-                alpha = (1f - pulse) * 0.55f
+private fun SharePickRow(
+    name: String,
+    isDirectory: Boolean,
+    sizeBytes: Long,
+    selected: Boolean,
+    divider: Boolean,
+    onRowClick: () -> Unit,
+    onCheckClick: () -> Unit,
+) {
+    val style = remoteStyleOf(name, isDirectory)
+    val bgMod = if (selected) Modifier.clip(ShareRowShape).background(CronosBlue.copy(alpha = 0.16f)) else Modifier
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(bgMod)
+                .clickable(onClick = onRowClick)
+                .padding(horizontal = 6.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(ShareThumbShape)
+                    .background(style.bg)
+                    .clickable(onClick = onCheckClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(style.icon, contentDescription = null, tint = style.tint, modifier = Modifier.size(20.dp))
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(CronosBlue.copy(alpha = 0.88f))
+                            .border(1.3.dp, CronosCyan, ShareThumbShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
             }
-            .clip(CircleShape)
-            .border(2.dp, CronosCyan, CircleShape),
-    )
-    val second = (pulse + 0.5f) % 1f
-    Box(
-        modifier = Modifier
-            .size(104.dp)
-            .graphicsLayer {
-                val s = 0.65f + (second * 0.45f)
-                scaleX = s
-                scaleY = s
-                alpha = (1f - second) * 0.55f
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (isDirectory) "Folder" else formatBytes(sizeBytes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1,
+                )
             }
-            .clip(CircleShape)
-            .border(2.dp, CronosBlue, CircleShape),
-    )
+            if (isDirectory && !selected) {
+                Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.50f), modifier = Modifier.size(18.dp))
+            }
+        }
+        if (divider) {
+            Box(Modifier.fillMaxWidth().padding(start = 56.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.06f)))
+        }
+    }
 }
 
 @Composable
 private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
-    val percent = (progress.fraction * 100f).toInt()
+    val percent = (progress.fraction * 100f).toInt().coerceIn(0, 100)
     val speedText = if (progress.speedBytesPerSec > 1024.0) "${formatBytes(progress.speedBytesPerSec.toLong())}/s" else "…"
     val etaText = if (progress.etaSeconds > 0L) " · ${formatDuration(progress.etaSeconds)} left" else ""
+    val isSending = progress.title.startsWith("Sending", ignoreCase = true) || progress.title.startsWith("Moving to device", ignoreCase = true)
+    val accent = if (isSending) Success else CronosCyan
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
-        glow = CronosCyan,
+        glow = accent,
         contentPadding = PaddingValues(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isSending) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = "${progress.title} · $speedText",
@@ -1683,18 +1743,13 @@ private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = "$percent%",
-                style = MaterialTheme.typography.titleSmall,
-                color = CronosCyan,
-                fontWeight = FontWeight.Bold,
-            )
+            StatusPill(text = "$percent%", color = accent)
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         LinearProgressIndicator(
             progress = { progress.fraction },
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
-            color = CronosCyan,
+            color = accent,
             trackColor = Color.White.copy(alpha = 0.08f),
         )
         Spacer(Modifier.height(6.dp))
@@ -1717,131 +1772,196 @@ private fun LanProgressCard(progress: LanProgress, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun LanHeaderIcon(
-    icon: ImageVector,
-    desc: String,
-    active: Boolean,
-    tint: Color = TextPrimary,
+private fun SaveFolderPickerSheet(
+    initialDir: File,
+    onPicked: (File) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val root = remember { Environment.getExternalStorageDirectory() }
+    val haptics = LocalHapticFeedback.current
+    var currentDir by remember { mutableStateOf(if (initialDir.isDirectory) initialDir else root) }
+    var folders by remember { mutableStateOf<List<File>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(currentDir) {
+        loading = true
+        folders = withContext(Dispatchers.IO) {
+            currentDir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?.sortedBy { it.name.lowercase() }
+                .orEmpty()
+        }
+        loading = false
+    }
+
+    val canUp = currentDir.absolutePath != root.absolutePath && currentDir.parentFile != null
+    val relPath = remember(currentDir) {
+        val p = currentDir.absolutePath
+        if (p == root.absolutePath) "Internal" else p.removePrefix("${root.absolutePath}/").replace("/", " › ")
+    }
+
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        Text("Save received files to", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(GlassWhite.copy(alpha = 0.06f))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (canUp) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(CronosBlue.copy(alpha = 0.22f))
+                        .bounceClick(pressedScale = 0.88f) { currentDir.parentFile?.let { currentDir = it } },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", tint = CronosCyan, modifier = Modifier.size(15.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(relPath, style = MaterialTheme.typography.labelMedium, color = CronosCyan, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp)) {
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                }
+                folders.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("No subfolders here.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                }
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(folders, key = { it.absolutePath }) { f ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(ShareRowShape)
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentDir = f
+                                }
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Rounded.Folder, null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(f.name, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton("Cancel", Modifier.weight(1f), onClick = onDismiss)
+            PrimaryButton("Use this folder", Modifier.weight(1.3f)) { onPicked(currentDir) }
+        }
+    }
+}
+
+@Composable
+private fun ModePill(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    heightDp: Int = 40,
     onClick: () -> Unit,
 ) {
+    val textColor by animateColorAsState(
+        targetValue = if (selected) onAccentColor() else TextSecondary,
+        animationSpec = tween(180),
+        label = "lanPillText",
+    )
     Box(
-        modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(if (active) CronosCyan.copy(alpha = 0.16f) else Color.Transparent)
-            .bounceClick(pressedScale = 0.88f, onClick = onClick),
+        modifier = modifier
+            .height(heightDp.dp)
+            .clip(RoundedCornerShape(50))
+            .bounceClick(pressedScale = 0.96f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = desc,
-            tint = if (active) CronosCyan else tint,
-            modifier = Modifier.size(19.dp),
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = textColor,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
     }
 }
 
-private data class RemoteCrumb(val label: String, val path: String)
-
-private fun buildRemoteCrumbs(path: String): List<RemoteCrumb> {
-    val clean = path.trim().ifEmpty { "/" }
-    val out = mutableListOf(RemoteCrumb("Device", "/"))
-    if (clean == "/") return out
-    var acc = ""
-    for (seg in clean.trim('/').split('/')) {
-        if (seg.isBlank()) continue
-        acc = "$acc/$seg"
-        out.add(RemoteCrumb(seg, acc))
+@Composable
+private fun ShareRadarOrb(active: Boolean) {
+    Box(
+        modifier = Modifier.size(92.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (active && MotionPrefs.enabled) {
+            RadarPulseRings()
+        }
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(
+                    if (active) Brush.linearGradient(listOf(CronosBlue, CronosCyan))
+                    else Brush.linearGradient(listOf(GlassWhite.copy(alpha = 0.12f), GlassWhite.copy(alpha = 0.06f))),
+                )
+                .border(1.dp, if (active) Color.White.copy(alpha = 0.35f) else GlassWhite.copy(alpha = 0.15f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Wifi,
+                contentDescription = null,
+                tint = if (active) onAccentColor() else CronosCyan,
+                modifier = Modifier.size(30.dp),
+            )
+        }
     }
-    return out
 }
 
 @Composable
-private fun RemoteBreadcrumbBar(
-    remotePath: String,
-    busy: Boolean,
-    onUp: () -> Unit,
-    onNavigate: (String) -> Unit,
-    onRefresh: () -> Unit,
-) {
-    val crumbs = remember(remotePath) { buildRemoteCrumbs(remotePath) }
-    val canGoUp = remotePath != "/"
-    val rowState = rememberLazyListState()
-    LaunchedEffect(crumbs.size, remotePath) {
-        if (crumbs.isNotEmpty()) {
-            if (MotionPrefs.enabled) rowState.animateScrollToItem(crumbs.lastIndex) else rowState.scrollToItem(crumbs.lastIndex)
-        }
-    }
-    Row(
+private fun RadarPulseRings() {
+    val transition = rememberInfiniteTransition(label = "lanRadar")
+    val pulse by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "radarPulse",
+    )
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .liquidGlass(15.dp)
-            .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 460f))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        AnimatedVisibility(
-            visible = canGoUp,
-            enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
-            exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(CronosBlue.copy(alpha = 0.22f))
-                        .bounceClick(enabled = !busy, pressedScale = 0.88f, onClick = onUp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up one folder", tint = CronosCyan, modifier = Modifier.size(16.dp))
-                }
-                Spacer(Modifier.width(7.dp))
+            .size(92.dp)
+            .graphicsLayer {
+                val s = 0.65f + (pulse * 0.45f)
+                scaleX = s
+                scaleY = s
+                alpha = (1f - pulse) * 0.55f
             }
-        }
-        if (!canGoUp) {
-            Icon(Icons.Rounded.FolderOpen, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(7.dp))
-        }
-        LazyRow(
-            state = rowState,
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            itemsIndexed(crumbs, key = { idx, c -> "${c.path}#$idx" }) { idx, crumb ->
-                val isLast = idx == crumbs.lastIndex
-                Text(
-                    text = crumb.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isLast) TextPrimary else TextSecondary,
-                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .bounceClick(enabled = !isLast && !busy, pressedScale = 0.94f) { onNavigate(crumb.path) }
-                        .padding(horizontal = 5.dp, vertical = 3.dp),
-                )
-                if (!isLast) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = TextSecondary.copy(alpha = 0.50f),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
+            .clip(CircleShape)
+            .border(2.dp, CronosCyan, CircleShape),
+    )
+    val second = (pulse + 0.5f) % 1f
+    Box(
+        modifier = Modifier
+            .size(92.dp)
+            .graphicsLayer {
+                val s = 0.65f + (second * 0.45f)
+                scaleX = s
+                scaleY = s
+                alpha = (1f - second) * 0.55f
             }
-        }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .bounceClick(enabled = !busy, pressedScale = 0.86f, onClick = onRefresh),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = TextSecondary, modifier = Modifier.size(16.dp))
-        }
-    }
+            .clip(CircleShape)
+            .border(2.dp, CronosBlue, CircleShape),
+    )
 }
 
 private data class RemoteTypeStyle(val icon: ImageVector, val tint: Color, val bg: Color)
@@ -1876,309 +1996,6 @@ private fun remoteStyleOf(name: String, isDir: Boolean): RemoteTypeStyle {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun RemoteEntryRow(
-    entry: RemoteEntry,
-    selecting: Boolean,
-    checked: Boolean,
-    divider: Boolean,
-    onTap: () -> Unit,
-    onIconTap: () -> Unit,
-    onMore: () -> Unit,
-) {
-    val style = remoteStyleOf(entry.name, entry.directory)
-    val isArch = remember(entry.name, entry.directory) { !entry.directory && isArchive(entry.name) }
-    val badge = remember(entry.name, isArch) {
-        if (isArch) entry.name.substringAfterLast('.', "").uppercase().take(4) else ""
-    }
-    val rowBgMod = if (checked) {
-        Modifier.clip(LanRowShape).background(CronosBlue.copy(alpha = 0.16f))
-    } else {
-        Modifier
-    }
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(rowBgMod)
-                .combinedClickable(
-                    onClick = onTap,
-                    onLongClick = onMore,
-                )
-                .padding(horizontal = 6.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(LanThumbShape)
-                    .background(style.bg)
-                    .combinedClickable(
-                        onClick = onIconTap,
-                        onLongClick = onMore,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = style.icon,
-                    contentDescription = null,
-                    tint = style.tint,
-                    modifier = Modifier.size(19.dp),
-                )
-                if (selecting) {
-                    if (checked) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(CronosBlue.copy(alpha = 0.86f))
-                                .border(1.3.dp, CronosCyan, LanThumbShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .border(1.1.dp, TextSecondary.copy(alpha = 0.42f), LanThumbShape),
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (entry.directory) "Folder" else formatBytes(entry.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                    maxLines = 1,
-                )
-            }
-            if (!selecting) {
-                if (badge.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clip(LanBadgeShape)
-                            .background(CronosCyan.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        Text(badge, style = MaterialTheme.typography.labelSmall, color = CronosCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                if (entry.directory) {
-                    Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.45f), modifier = Modifier.size(17.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onMore),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Item actions", tint = TextSecondary, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        if (divider) {
-            Box(Modifier.fillMaxWidth().padding(start = 54.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.06f)))
-        }
-    }
-}
-
-@Composable
-private fun LanSheetRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String? = null,
-    tint: Color = CronosCyan,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(GlassWhite.copy(alpha = 0.05f))
-            .bounceClick(pressedScale = 0.97f, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = if (tint == Danger) Danger else TextPrimary)
-            if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalPickerSheet(
-    title: String,
-    subtitle: String,
-    pickFolderOnly: Boolean,
-    initialDir: File,
-    onPicked: (File) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val root = remember { Environment.getExternalStorageDirectory() }
-    val haptics = LocalHapticFeedback.current
-    var currentDir by remember { mutableStateOf(if (initialDir.isDirectory) initialDir else root) }
-    var items by remember { mutableStateOf<List<File>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(currentDir) {
-        loading = true
-        val showHidden = AppPrefs.showHidden
-        items = withContext(Dispatchers.IO) {
-            currentDir.listFiles()
-                ?.filter { f ->
-                    (showHidden || !f.name.startsWith(".")) &&
-                        (!pickFolderOnly || f.isDirectory)
-                }
-                ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
-                .orEmpty()
-        }
-        loading = false
-    }
-
-    val canUp = currentDir.absolutePath != root.absolutePath && currentDir.parentFile != null
-    val displayRel = remember(currentDir) {
-        val p = currentDir.absolutePath
-        when {
-            p == root.absolutePath -> "Internal"
-            p.startsWith("${root.absolutePath}/") -> "Internal / ${p.removePrefix("${root.absolutePath}/")}"
-            else -> p
-        }
-    }
-
-    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
-        Text(title, style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(GlassWhite.copy(alpha = 0.06f))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (canUp) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(CronosBlue.copy(alpha = 0.22f))
-                        .bounceClick(pressedScale = 0.88f) { currentDir.parentFile?.let { currentDir = it } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Up", tint = CronosCyan, modifier = Modifier.size(15.dp))
-                }
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                text = displayRel,
-                style = MaterialTheme.typography.labelMedium,
-                color = CronosCyan,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 180.dp, max = 340.dp),
-        ) {
-            when {
-                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
-                }
-                items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (pickFolderOnly) "No subfolders here." else "This folder is empty.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                }
-                else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(items, key = { it.absolutePath }) { f ->
-                        val st = remoteStyleOf(f.name, f.isDirectory)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(LanRowShape)
-                                .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (f.isDirectory) currentDir = f else onPicked(f)
-                                }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(LanThumbShape)
-                                    .background(st.bg),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(st.icon, contentDescription = null, tint = st.tint, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = f.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (f.isDirectory) "Folder" else formatBytes(f.length()),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary,
-                                )
-                            }
-                            if (f.isDirectory && !pickFolderOnly) {
-                                GlassChip(
-                                    text = "Send",
-                                    selected = false,
-                                    onClick = { onPicked(f) },
-                                )
-                            } else if (f.isDirectory) {
-                                Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton("Cancel", Modifier.weight(1f), onClick = onDismiss)
-            if (pickFolderOnly) {
-                PrimaryButton("Use this folder", Modifier.weight(1.3f)) { onPicked(currentDir) }
-            }
-        }
-    }
-}
-
 private fun copyToClipboard(context: Context, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     cm.setPrimaryClip(ClipData.newPlainText("Cronos LAN Share", text))
@@ -2199,22 +2016,10 @@ private fun LanShareToggleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-            )
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         }
         Spacer(Modifier.width(10.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
