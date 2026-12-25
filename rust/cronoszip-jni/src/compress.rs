@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -13,6 +13,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::Deserialize;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+use zip::unstable::write::FileOptionsExt;
 use zip::write::{SimpleFileOptions, ZipWriter};
 use zip::{AesMode, CompressionMethod};
 
@@ -367,10 +368,18 @@ fn add_7z_path<W: Write + Seek>(
     } else if meta.is_file() {
         let entry = ArchiveEntry::from_path(path, name.to_string());
         let source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        writer
-            .push_archive_entry(entry, Some(source))
-            .map_err(|e| anyhow::anyhow!("adding {name}: {e}"))?;
-        *bytes += meta.len();
+        let reader = ProgressReader::new(
+            BufReader::with_capacity(COMPRESS_COPY_BUF, source),
+            bytes,
+            total_bytes,
+            name,
+            stop,
+            on_progress,
+        );
+        if let Err(e) = writer.push_archive_entry(entry, Some(reader)) {
+            check_stop(stop)?;
+            return Err(anyhow::anyhow!("adding {name}: {e}"));
+        }
         *count += 1;
         on_progress(*bytes, total_bytes, name);
     }
@@ -379,6 +388,52 @@ fn add_7z_path<W: Write + Seek>(
 
 const COMPRESS_WRITE_BUF: usize = 1024 * 1024;
 const COMPRESS_COPY_BUF: usize = 512 * 1024;
+
+struct ProgressReader<'a, R: Read> {
+    inner: R,
+    bytes: &'a mut u64,
+    total_bytes: u64,
+    name: &'a str,
+    stop: &'a AtomicBool,
+    on_progress: &'a dyn Fn(u64, u64, &str),
+}
+
+impl<'a, R: Read> ProgressReader<'a, R> {
+    fn new(
+        inner: R,
+        bytes: &'a mut u64,
+        total_bytes: u64,
+        name: &'a str,
+        stop: &'a AtomicBool,
+        on_progress: &'a dyn Fn(u64, u64, &str),
+    ) -> Self {
+        Self {
+            inner,
+            bytes,
+            total_bytes,
+            name,
+            stop,
+            on_progress,
+        }
+    }
+}
+
+impl<R: Read> Read for ProgressReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "Compression cancelled.",
+            ));
+        }
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            *self.bytes = self.bytes.saturating_add(n as u64);
+            (self.on_progress)(*self.bytes, self.total_bytes, self.name);
+        }
+        Ok(n)
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn copy_buffered<R: Read, W: Write>(
@@ -409,7 +464,7 @@ fn write_zip(
     inputs: &[String],
     level: i64,
     password: Option<&str>,
-    _encryption: Option<&str>,
+    encryption: Option<&str>,
     total_bytes: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
@@ -431,7 +486,7 @@ fn write_zip(
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_zip_path(&mut writer, &path, &name, method, zip_level, pwd, &mut buf, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
+        add_zip_path(&mut writer, &path, &name, method, zip_level, pwd, encryption, &mut buf, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
     }
     let mut buffered = writer.finish().context("finishing ZIP archive")?;
     buffered.flush().context("flushing ZIP archive")?;
@@ -446,6 +501,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
     method: CompressionMethod,
     level: i64,
     password: Option<&str>,
+    encryption: Option<&str>,
     buf: &mut [u8],
     count: &mut usize,
     bytes: &mut u64,
@@ -480,6 +536,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
                 method,
                 level,
                 password,
+                encryption,
                 buf,
                 count,
                 bytes,
@@ -490,7 +547,13 @@ fn add_zip_path<W: Write + std::io::Seek>(
         }
     } else if meta.is_file() {
         if let Some(pwd) = password {
-            let encrypted = base_options.with_aes_encryption(AesMode::Aes256, pwd);
+            let encrypted = match encryption.unwrap_or("aes256") {
+                "aes128" => base_options.with_aes_encryption(AesMode::Aes128, pwd),
+                "zipcrypto" => base_options
+                    .with_deprecated_encryption(pwd.as_bytes())
+                    .context("configuring ZipCrypto encryption")?,
+                _ => base_options.with_aes_encryption(AesMode::Aes256, pwd),
+            };
             writer
                 .start_file(name, encrypted)
                 .with_context(|| format!("adding {name}"))?;
@@ -760,10 +823,22 @@ fn add_tar_path<W: Write>(
             add_tar_path(builder, &child, &format!("{name}/{child_name}"), count, bytes, total_bytes, stop, on_progress)?;
         }
     } else if meta.is_file() {
-        builder
-            .append_path_with_name(path, name)
-            .with_context(|| format!("adding {name}"))?;
-        *bytes += meta.len();
+        let source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut header = tar::Header::new_gnu();
+        header.set_metadata(&meta);
+        header.set_size(meta.len());
+        let reader = ProgressReader::new(
+            BufReader::with_capacity(COMPRESS_COPY_BUF, source),
+            bytes,
+            total_bytes,
+            name,
+            stop,
+            on_progress,
+        );
+        if let Err(err) = builder.append_data(&mut header, name, reader) {
+            check_stop(stop)?;
+            return Err(err).with_context(|| format!("adding {name}"));
+        }
         *count += 1;
         on_progress(*bytes, total_bytes, name);
     }
@@ -816,8 +891,7 @@ fn split_into_volumes(part: &Path, base_output: &str, split_bytes: u64, stop: &A
                             .open(&stage_path)
                             .with_context(|| format!("creating {}", stage_path.display()))?;
                         staged_paths.push((stage_path.clone(), final_path.clone()));
-                        vol_file = Some(f);
-                        vol_file.as_mut().unwrap()
+                        vol_file.insert(f)
                     }
                 };
                 file.write_all(&buf[..n])?;
