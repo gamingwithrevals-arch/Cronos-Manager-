@@ -132,11 +132,9 @@ object LanTransferManager {
             } finally {
                 running.set(false)
                 LanTransferService.stop(appContext)
-                val updatedHistory = if (recorded != null) {
-                    (listOf(recorded) + _state.value.recentHistory).take(8)
-                } else {
-                    _state.value.recentHistory
-                }
+                val updatedHistory = recorded?.let { rec ->
+                    (listOf(rec) + _state.value.recentHistory).take(8)
+                } ?: _state.value.recentHistory
                 _state.value = _state.value.copy(
                     active = false,
                     progress = null,
@@ -231,11 +229,9 @@ object LanTransferManager {
             } finally {
                 running.set(false)
                 LanTransferService.stop(appContext)
-                val updatedHistory = if (recorded != null) {
-                    (listOf(recorded) + _state.value.recentHistory).take(8)
-                } else {
-                    _state.value.recentHistory
-                }
+                val updatedHistory = recorded?.let { rec ->
+                    (listOf(rec) + _state.value.recentHistory).take(8)
+                } ?: _state.value.recentHistory
                 _state.value = _state.value.copy(
                     active = false,
                     progress = null,
