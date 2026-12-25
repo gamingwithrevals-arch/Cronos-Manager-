@@ -63,12 +63,25 @@ private class FastSocketFactory : SocketFactory() {
         tune(delegate.createSocket(address, port, localAddress, localPort))
 }
 
+private data class ActiveBatchAnnouncement(
+    val mode: String,
+    val totalBytes: Long,
+    val totalItems: Int,
+    val title: String,
+    var doneSoFar: Long,
+)
+
 class FtpRemote(
     private val host: String,
     private val port: Int,
     private val password: String = "",
+    private val localDeviceName: String? = null,
 ) : Closeable {
     private var client: FTPClient = newClient()
+    private var activeBatch: ActiveBatchAnnouncement? = null
+
+    var peerDeviceName: String? = null
+        private set
 
     private fun newClient(): FTPClient = FTPClient().apply {
         setSocketFactory(FastSocketFactory())
@@ -103,6 +116,8 @@ class FtpRemote(
                 }
                 client.enterLocalPassiveMode()
                 client.setFileType(FTP.BINARY_FILE_TYPE)
+                exchangeDeviceName()
+                activeBatch?.let { sendBatchCommand(it) }
                 return
             } catch (e: AuthRejectedException) {
                 throw e
@@ -161,6 +176,46 @@ class FtpRemote(
             }
         }
         throw lastError ?: IOException("The transfer failed.")
+    }
+
+    private fun exchangeDeviceName() {
+        val cleanLocal = localDeviceName?.replace('\r', ' ')?.replace('\n', ' ')?.trim()?.take(48)
+            ?.ifEmpty { null } ?: return
+        runCatching {
+            val code = client.sendCommand("SITE", "CRONOS DEVICE $cleanLocal")
+            if (FTPReply.isPositiveCompletion(code)) {
+                val reply = client.replyString?.trim().orEmpty()
+                val remoteName = reply.substringAfter(' ', "").trim()
+                if (remoteName.isNotEmpty() && !remoteName.equals("OK", ignoreCase = true)) {
+                    peerDeviceName = remoteName
+                }
+            }
+        }
+    }
+
+    private fun sendBatchCommand(batch: ActiveBatchAnnouncement) {
+        val cleanTitle = batch.title.replace('\r', ' ').replace('\n', ' ').trim().take(80).ifEmpty { "Transfer" }
+        runCatching {
+            client.sendCommand(
+                "SITE",
+                "CRONOS XFER ${batch.mode} ${batch.totalBytes} ${batch.totalItems} ${batch.doneSoFar} $cleanTitle",
+            )
+        }
+    }
+
+    fun announceBatch(mode: String, totalBytes: Long, totalItems: Int, doneSoFar: Long, title: String) {
+        val b = ActiveBatchAnnouncement(mode, totalBytes, totalItems, title, doneSoFar)
+        activeBatch = b
+        sendBatchCommand(b)
+    }
+
+    fun updateBatchProgress(doneSoFar: Long) {
+        activeBatch?.doneSoFar = doneSoFar.coerceAtLeast(0L)
+    }
+
+    fun announceBatchDone() {
+        activeBatch = null
+        runCatching { client.sendCommand("SITE", "CRONOS DONE") }
     }
 
     fun currentDirectory(): String = withRetry { client.printWorkingDirectory() ?: "/" }
@@ -411,6 +466,9 @@ class FtpRemote(
                     output = client.storeFileStream(remotePath)
                 }
                 if (output == null) {
+                    if (client.replyCode == 550 || client.replyCode == 553) {
+                        throw IOException("The other device refused the upload (Read-only mode may be enabled).")
+                    }
                     throw SocketException("Could not open upload stream for $remotePath (FTP ${client.replyCode})")
                 }
 

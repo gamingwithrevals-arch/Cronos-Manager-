@@ -1,5 +1,8 @@
 package com.cronosmanager.app.lan
 
+import com.cronosmanager.app.util.formatDuration
+import com.cronosmanager.app.util.formatBytes
+import android.os.SystemClock
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -41,8 +44,26 @@ object LanShare {
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status.asStateFlow()
 
+    private val _activity = MutableStateFlow(LanServerActivity())
+    val activity: StateFlow<LanServerActivity> = _activity.asStateFlow()
+
     fun publish(value: Status) {
         _status.value = value
+    }
+
+    fun publishActivity(value: LanServerActivity) {
+        _activity.value = value
+    }
+
+    fun friendlyDeviceName(): String {
+        val model = Build.MODEL?.trim().orEmpty()
+        val mfr = Build.MANUFACTURER?.trim().orEmpty()
+        return when {
+            model.isEmpty() -> "Cronos Phone"
+            mfr.isNotEmpty() && !model.startsWith(mfr, ignoreCase = true) ->
+                "${mfr.replaceFirstChar { it.uppercase(Locale.US) }} $model"
+            else -> model
+        }.take(42)
     }
 }
 
@@ -53,6 +74,9 @@ class LanServerService : Service() {
     private var activeReadOnly: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var idleLabel: String = "Cronos Quick Share active"
+    @Volatile
+    private var lastActivityNotifAt: Long = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -119,6 +143,11 @@ class LanServerService : Service() {
                     port = candidate,
                     password = sessionPin,
                     readOnly = readOnly,
+                    deviceName = LanShare.friendlyDeviceName(),
+                    onActivity = { act ->
+                        LanShare.publishActivity(act)
+                        updateActivityNotification(act)
+                    },
                 )
                 ftp.start()
                 server = ftp
@@ -150,6 +179,8 @@ class LanServerService : Service() {
             if (readOnly) append(" · Read-only")
         }
         val label = addresses.firstOrNull()?.let { "ftp://$it:$boundPort · $modeTag" } ?: "Port $boundPort · $modeTag"
+        idleLabel = label
+        LanShare.publishActivity(LanServerActivity())
         promoteToForeground(notification(label))
         LanShare.publish(
             LanShare.Status(
@@ -170,6 +201,55 @@ class LanServerService : Service() {
     private fun stopSharing() {
         release()
         LanShare.publish(LanShare.Status())
+        LanShare.publishActivity(LanServerActivity())
+    }
+
+    private fun updateActivityNotification(act: LanServerActivity) {
+        val now = SystemClock.elapsedRealtime()
+        val xfer = act.activeTransfer
+        if (xfer != null && (now - lastActivityNotifAt) < 450L) return
+        lastActivityNotifAt = now
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val notif = if (xfer != null) {
+            val pct = (xfer.fraction * 100f).toInt().coerceIn(0, 100)
+            val speed = if (xfer.speedBytesPerSec > 1024.0) " · ${formatBytes(xfer.speedBytesPerSec.toLong())}/s" else ""
+            val eta = if (xfer.etaSeconds > 0L) " · ${formatDuration(xfer.etaSeconds)} left" else ""
+            val title = "${xfer.mode.serverLabel} · $pct%$speed"
+            val detail = buildString {
+                append(xfer.currentFile)
+                if (xfer.totalBytes > 0L) {
+                    append(" (${formatBytes(xfer.doneBytes)} / ${formatBytes(xfer.totalBytes)}$eta)")
+                }
+            }
+            transferNotification(title, detail, pct)
+        } else {
+            val suffix = if (act.connectedPeers > 0) " · ${act.connectedPeers} device connected" else ""
+            notification(idleLabel + suffix)
+        }
+        runCatching { nm.notify(NOTIFICATION_ID, notif) }
+    }
+
+    private fun transferNotification(title: String, text: String, percent: Int): Notification {
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LanServerService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(100, percent, percent == 0)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stop)
+            .build()
     }
 
     private fun release() {

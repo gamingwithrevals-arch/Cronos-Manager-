@@ -1,5 +1,6 @@
 package com.cronosmanager.app.lan
 
+import androidx.compose.runtime.Immutable
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -28,12 +29,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+@Immutable
+data class ClientTransferRecord(
+    val title: String,
+    val directionLabel: String,
+    val totalBytes: Long,
+    val timestampMs: Long,
+)
+
 data class LanTransferUiState(
     val active: Boolean = false,
     val progress: LanProgress? = null,
     val lastMessage: String? = null,
     val lastError: Boolean = false,
     val completedTick: Int = 0,
+    val recentHistory: List<ClientTransferRecord> = emptyList(),
 )
 
 /**
@@ -87,8 +97,10 @@ object LanTransferManager {
         scope.launch {
             var message = ""
             var isError = false
+            var recorded: ClientTransferRecord? = null
+            var lastTotal = 0L
             try {
-                FtpRemote(host, port, password).use { remote ->
+                FtpRemote(host, port, password, LanShare.friendlyDeviceName()).use { remote ->
                     remote.connect()
                     val count = LanTransfer.receive(
                         remote = remote,
@@ -96,6 +108,7 @@ object LanTransferManager {
                         move = move,
                         destinationDir = destinationDir,
                     ) { p ->
+                        lastTotal = p.totalBytes.coerceAtLeast(p.doneBytes)
                         _state.value = _state.value.copy(progress = p)
                         LanTransferService.updateProgress(appContext, p)
                     }
@@ -104,6 +117,13 @@ object LanTransferManager {
                     } else {
                         destinationDir.name.ifBlank { destinationDir.absolutePath }
                     }
+                    val label = if (entries.size == 1) entries.first().name else "$count items"
+                    recorded = ClientTransferRecord(
+                        title = label,
+                        directionLabel = if (move) "Moved to phone" else "Received",
+                        totalBytes = lastTotal,
+                        timestampMs = System.currentTimeMillis(),
+                    )
                     message = "${if (move) "Moved" else "Saved"} $count item(s) to $destLabel"
                 }
             } catch (e: Exception) {
@@ -112,12 +132,18 @@ object LanTransferManager {
             } finally {
                 running.set(false)
                 LanTransferService.stop(appContext)
+                val updatedHistory = if (recorded != null) {
+                    (listOf(recorded) + _state.value.recentHistory).take(8)
+                } else {
+                    _state.value.recentHistory
+                }
                 _state.value = _state.value.copy(
                     active = false,
                     progress = null,
                     lastMessage = message,
                     lastError = isError,
                     completedTick = _state.value.completedTick + 1,
+                    recentHistory = updatedHistory,
                 )
             }
         }
@@ -133,17 +159,38 @@ object LanTransferManager {
         remoteDir: String,
         move: Boolean,
         onCompleteSuccess: () -> Unit = {},
+    ): Boolean = startSendBatch(
+        context = context,
+        host = host,
+        port = port,
+        password = password,
+        localFiles = listOf(localFile),
+        remoteDir = remoteDir,
+        move = move,
+        onCompleteSuccess = onCompleteSuccess,
+    )
+
+    fun startSendBatch(
+        context: Context,
+        host: String,
+        port: Int,
+        password: String,
+        localFiles: List<File>,
+        remoteDir: String,
+        move: Boolean,
+        onCompleteSuccess: () -> Unit = {},
     ): Boolean {
+        if (localFiles.isEmpty()) return false
         if (!running.compareAndSet(false, true)) return false
         val appContext = context.applicationContext
         val initial = LanProgress(
             title = if (move) "Moving to device" else "Sending",
-            currentFile = localFile.name,
+            currentFile = localFiles.first().name,
             doneBytes = 0L,
-            totalBytes = if (localFile.isFile) localFile.length() else 0L,
+            totalBytes = localFiles.sumOf { if (it.isFile) it.length() else 0L },
             speedBytesPerSec = 0.0,
             doneItems = 0,
-            totalItems = 1,
+            totalItems = localFiles.size,
             statusNote = "Connecting…",
         )
         _state.value = _state.value.copy(active = true, progress = initial, lastMessage = null, lastError = false)
@@ -153,33 +200,49 @@ object LanTransferManager {
         scope.launch {
             var message = ""
             var isError = false
+            var recorded: ClientTransferRecord? = null
+            var lastTotal = 0L
             try {
-                FtpRemote(host, port, password).use { remote ->
+                FtpRemote(host, port, password, LanShare.friendlyDeviceName()).use { remote ->
                     remote.connect()
-                    LanTransfer.send(
+                    val sentCount = LanTransfer.sendBatch(
                         remote = remote,
-                        local = localFile,
+                        locals = localFiles,
                         remoteDir = remoteDir,
                         move = move,
                     ) { p ->
+                        lastTotal = p.totalBytes.coerceAtLeast(p.doneBytes)
                         _state.value = _state.value.copy(progress = p)
                         LanTransferService.updateProgress(appContext, p)
                     }
+                    onCompleteSuccess()
+                    val label = if (localFiles.size == 1) localFiles.first().name else "$sentCount items"
+                    recorded = ClientTransferRecord(
+                        title = label,
+                        directionLabel = if (move) "Moved to device" else "Sent",
+                        totalBytes = lastTotal,
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                    message = "Sent $label to $remoteDir"
                 }
-                onCompleteSuccess()
-                message = "Sent ${localFile.name} to $remoteDir"
             } catch (e: Exception) {
                 isError = true
                 message = e.message ?: "Transfer failed."
             } finally {
                 running.set(false)
                 LanTransferService.stop(appContext)
+                val updatedHistory = if (recorded != null) {
+                    (listOf(recorded) + _state.value.recentHistory).take(8)
+                } else {
+                    _state.value.recentHistory
+                }
                 _state.value = _state.value.copy(
                     active = false,
                     progress = null,
                     lastMessage = message,
                     lastError = isError,
                     completedTick = _state.value.completedTick + 1,
+                    recentHistory = updatedHistory,
                 )
             }
         }

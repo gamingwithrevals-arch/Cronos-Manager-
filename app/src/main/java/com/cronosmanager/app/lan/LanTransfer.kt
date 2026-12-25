@@ -71,6 +71,7 @@ object LanTransfer {
             }
         }
 
+        val batchTitle = if (trees.size == 1) trees.first().entry.name else "${trees.size} items"
         val tracker = SpeedTracker(
             title = if (move) "Moving to phone" else "Receiving",
             totalBytes = totalBytes,
@@ -78,18 +79,31 @@ object LanTransfer {
             onProgress = onProgress,
         )
 
+        remote.announceBatch(
+            mode = if (move) "MOVE" else "COPY",
+            totalBytes = totalBytes,
+            totalItems = trees.size,
+            doneSoFar = alreadyOnDisk,
+            title = batchTitle,
+        )
         var done = 0
-        for (node in trees) {
-            checkCancel()
-            tracker.currentFile = node.entry.name
-            tracker.emit(force = true)
-            downloadNode(remote, node, destinationDir, tracker)
-            if (move) deleteNode(remote, node)
-            done++
-            tracker.doneItems = done
-            tracker.emit(force = true)
+        try {
+            for (node in trees) {
+                checkCancel()
+                tracker.currentFile = node.entry.name
+                tracker.emit(force = true)
+                downloadNode(remote, node, destinationDir, tracker)
+                if (move) deleteNode(remote, node)
+                done++
+                tracker.doneItems = done
+                tracker.emit(force = true)
+            }
+            remote.announceBatchDone()
+            return done
+        } catch (e: Exception) {
+            runCatching { remote.announceBatchDone() }
+            throw e
         }
-        return done
     }
 
     fun send(
@@ -99,24 +113,68 @@ object LanTransfer {
         move: Boolean,
         onProgress: (LanProgress) -> Unit,
     ) {
+        sendBatch(remote, listOf(local), remoteDir, move, onProgress)
+    }
+
+    fun sendBatch(
+        remote: FtpRemote,
+        locals: List<File>,
+        remoteDir: String,
+        move: Boolean,
+        onProgress: (LanProgress) -> Unit,
+    ): Int {
         cancelled.set(false)
-        val totalBytes = localSize(local)
+        if (locals.isEmpty()) return 0
+        ensureRemoteDir(remote, remoteDir)
+        val totalBytes = locals.sumOf { localSize(it) }
+        val batchTitle = if (locals.size == 1) locals.first().name else "${locals.size} items"
         val tracker = SpeedTracker(
             title = if (move) "Moving to device" else "Sending",
             totalBytes = totalBytes,
-            totalItems = 1,
+            totalItems = locals.size,
             onProgress = onProgress,
         )
-        tracker.currentFile = local.name
+        tracker.currentFile = locals.first().name
         tracker.emit(force = true)
 
-        val existingTop = runCatching { remote.list(remoteDir).map { it.name }.toSet() }.getOrDefault(emptySet())
-        uploadTree(remote, local, remoteDir, existingTop, tracker)
-        if (move && !local.deleteRecursively()) {
-            throw IOException("Sent, but the original could not be removed.")
+        val existingTop = runCatching { remote.list(remoteDir).map { it.name }.toMutableSet() }.getOrDefault(mutableSetOf())
+        remote.announceBatch(
+            mode = if (move) "UPLOAD_MOVE" else "UPLOAD",
+            totalBytes = totalBytes,
+            totalItems = locals.size,
+            doneSoFar = 0L,
+            title = batchTitle,
+        )
+        var done = 0
+        try {
+            for (local in locals) {
+                checkCancel()
+                val placed = uploadTree(remote, local, remoteDir, existingTop, tracker)
+                existingTop.add(placed.substringAfterLast('/'))
+                if (move && !local.deleteRecursively()) {
+                    throw IOException("Sent ${local.name}, but the original could not be removed.")
+                }
+                done++
+                tracker.doneItems = done
+                tracker.emit(force = true)
+            }
+            remote.announceBatchDone()
+            return done
+        } catch (e: Exception) {
+            runCatching { remote.announceBatchDone() }
+            throw e
         }
-        tracker.doneItems = 1
-        tracker.emit(force = true)
+    }
+
+    private fun ensureRemoteDir(remote: FtpRemote, remoteDir: String) {
+        val clean = remoteDir.trim().trimEnd('/')
+        if (clean.isEmpty() || clean == "/") return
+        var acc = ""
+        for (seg in clean.trimStart('/').split('/')) {
+            if (seg.isBlank()) continue
+            acc = "$acc/$seg"
+            runCatching { remote.mkdir(acc) }
+        }
     }
 
     private fun existingPartialBytes(node: RemoteTreeNode, destinationDir: File): Long {
@@ -166,7 +224,7 @@ object LanTransfer {
                 cancelled = cancelled,
                 onResumeBaseline = { baseline -> tracker.setResumeBaseline(baseline) },
                 onStatus = { status -> tracker.setStatus(status) },
-                onFileBytes = { fileBytes -> tracker.updateFileBytes(fileBytes) },
+                onFileBytes = { fileBytes -> tracker.updateFileBytes(fileBytes); remote.updateBatchProgress(tracker.currentTotalBytes()) },
             )
             tracker.finishFile(target.length().coerceAtLeast(entry.size.coerceAtLeast(0L)))
         }
@@ -198,7 +256,7 @@ object LanTransfer {
                 cancelled = cancelled,
                 onResumeBaseline = { baseline -> tracker.setResumeBaseline(baseline) },
                 onStatus = { status -> tracker.setStatus(status) },
-                onFileBytes = { fileBytes -> tracker.updateFileBytes(fileBytes) },
+                onFileBytes = { fileBytes -> tracker.updateFileBytes(fileBytes); remote.updateBatchProgress(tracker.currentTotalBytes()) },
             )
             tracker.finishFile(local.length().coerceAtLeast(0L))
         }
@@ -265,6 +323,8 @@ object LanTransfer {
 
         private val totalDoneBytes: Long
             get() = completedFilesBytes + currentFileBytes
+
+        fun currentTotalBytes(): Long = totalDoneBytes
 
         fun beginFile(name: String) {
             currentFile = name
