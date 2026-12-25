@@ -52,7 +52,9 @@ class FormattersTest {
 
     @Test
     fun formatsBytesDurationsAndNamesCleanly() {
+        assertEquals("0 B", formatBytes(-42L))
         assertEquals("512 B", formatBytes(512L))
+        assertEquals("1.0 MB", formatBytes(1024L * 1024L - 100L))
         assertEquals("1.0 KB", formatBytes(1024L))
         assertEquals("2.5 MB", formatBytes((2.5 * 1024 * 1024).toLong()))
         assertEquals("--", formatDuration(0L))
