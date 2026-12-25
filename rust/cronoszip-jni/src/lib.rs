@@ -36,7 +36,9 @@ fn ensure_state_dir() {
     });
 }
 
-static STOP: AtomicBool = AtomicBool::new(false);
+static EXTRACT_STOP: AtomicBool = AtomicBool::new(false);
+static COMPRESS_STOP: AtomicBool = AtomicBool::new(false);
+static TEST_STOP: AtomicBool = AtomicBool::new(false);
 
 const MAX_LIST_ENTRIES: usize = 5000;
 const DEFAULT_KEEP_FREE: u64 = 1 * 1024 * 1024 * 1024;
@@ -580,7 +582,7 @@ fn list_inner(cfg: ArchiveConfig) -> Result<Value> {
 
 fn test_inner(cfg: ArchiveConfig, emitter: Arc<Emitter>) -> Result<Value> {
     ensure_state_dir();
-    STOP.store(false, Ordering::SeqCst);
+    TEST_STOP.store(false, Ordering::SeqCst);
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
     let names = parse_name_encoding(cfg.name_encoding.as_deref())?;
     let (job, resuming) = open_readonly(&cfg.archive, password, names)?;
@@ -610,7 +612,7 @@ fn extract_inner(
     emitter: Arc<Emitter>,
 ) -> std::result::Result<Value, EngineError> {
     ensure_state_dir();
-    STOP.store(false, Ordering::SeqCst);
+    EXTRACT_STOP.store(false, Ordering::SeqCst);
     let archive = PathBuf::from(&cfg.archive);
     let (primary, paths) = session::locate(&archive).map_err(EngineError::from)?;
     let reads = Arc::new(Reads::default());
@@ -796,7 +798,7 @@ fn extract_inner(
         job,
         journal,
         paths,
-        stop: &STOP,
+        stop: &EXTRACT_STOP,
         progress,
         keep_free: cfg.keep_free,
     };
@@ -873,7 +875,7 @@ fn restore_inner(cfg: RestoreConfig) -> Result<Value> {
 
 fn compress_inner(cfg: compress::CompressConfig, emitter: Arc<Emitter>) -> Result<Value> {
     ensure_state_dir();
-    STOP.store(false, Ordering::SeqCst);
+    COMPRESS_STOP.store(false, Ordering::SeqCst);
     let on_progress = |done: u64, total: u64, current: &str| {
         emitter.emit_throttled(|| {
             json!({
@@ -884,7 +886,7 @@ fn compress_inner(cfg: compress::CompressConfig, emitter: Arc<Emitter>) -> Resul
             })
         });
     };
-    let (entries, bytes) = compress::compress(cfg, &STOP, &on_progress)?;
+    let (entries, bytes) = compress::compress(cfg, &COMPRESS_STOP, &on_progress)?;
     Ok(json!({ "entries": entries, "bytes": bytes }))
 }
 
@@ -1069,7 +1071,16 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeCanc
     _env: JNIEnv<'local>,
     _this: JObject<'local>,
 ) {
-    STOP.store(true, Ordering::SeqCst);
+    EXTRACT_STOP.store(true, Ordering::SeqCst);
+    TEST_STOP.store(true, Ordering::SeqCst);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeCancelCompress<'local>(
+    _env: JNIEnv<'local>,
+    _this: JObject<'local>,
+) {
+    COMPRESS_STOP.store(true, Ordering::SeqCst);
 }
 
 #[derive(Deserialize)]

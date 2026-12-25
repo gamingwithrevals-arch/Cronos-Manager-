@@ -294,7 +294,9 @@ fn write_7z(
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
 ) -> Result<(usize, u64)> {
-    let mut writer = ArchiveWriter::create(part)
+    let out_file = File::create(part)
+        .with_context(|| format!("creating {}", part.display()))?;
+    let mut writer = ArchiveWriter::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, out_file))
         .map_err(|e| anyhow::anyhow!("creating {}: {e}", part.display()))?;
     let lzma_level: u32 = match level {
         0 => 0,
@@ -329,15 +331,16 @@ fn write_7z(
         let name = file_name_of(&path);
         add_7z_path(&mut writer, &path, &name, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
     }
-    writer
+    let mut buffered = writer
         .finish()
         .map_err(|e| anyhow::anyhow!("finishing 7Z archive: {e}"))?;
+    buffered.flush().context("flushing 7Z archive")?;
     Ok((count, bytes))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn add_7z_path(
-    writer: &mut ArchiveWriter<File>,
+fn add_7z_path<W: Write + Seek>(
+    writer: &mut ArchiveWriter<W>,
     path: &Path,
     name: &str,
     count: &mut usize,
@@ -406,7 +409,7 @@ fn write_zip(
     inputs: &[String],
     level: i64,
     password: Option<&str>,
-    encryption: Option<&str>,
+    _encryption: Option<&str>,
     total_bytes: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
