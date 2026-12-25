@@ -78,7 +78,7 @@ class ChunkReader(private val source: ImageSource, chunks: List<DmgImage.Chunk>)
                 if (first == null) first = e
             }
         }
-        throw first!!
+        throw first ?: IOException("Could not read DMG block")
     }
 
     private fun unpacked(c: DmgImage.Chunk, way: ImageSource): ByteArray {
@@ -280,7 +280,7 @@ class DmgImage(val file: File, private val source: ImageSource = FileSource(file
         for (w in ways) {
             try {
                 got = readTables(w)
-                if (firstError != null) source.note("   tables read by ${w.way}; ${source.way} failed (${firstError.message})")
+                firstError?.let { err -> source.note("   tables read by ${w.way}; ${source.way} failed (${err.message})") }
                 break
             } catch (e: IOException) {
                 if (firstError == null) firstError = e
@@ -288,7 +288,7 @@ class DmgImage(val file: File, private val source: ImageSource = FileSource(file
             }
         }
         for (line in failures) source.note("   tables, $line")
-        partitions = (got ?: throw firstError!!).partitions
+        partitions = (got ?: throw (firstError ?: DmgFormatException("Could not read DMG partition tables"))).partitions
     }
 
     /** One way's failure for the log: the error, the list's CRC-32, and whether a second read of it gave the same. */

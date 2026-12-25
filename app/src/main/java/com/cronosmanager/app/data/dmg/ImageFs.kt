@@ -96,7 +96,8 @@ private class HfsFs(private val vol: HfsVolume) : ImageFs() {
         val bs = vol.blockSize.toLong()
         val out = ArrayList<Triple<Long, Long, Long>>()
         var off = 0L
-        for (x in vol.allExtents(e.id, e.data!!)) {
+        val dataFork = e.data ?: throw DmgFormatException("'${item.path}': missing HFS data fork")
+        for (x in vol.allExtents(e.id, dataFork)) {
             if (off >= e.size) break
             val len = minOf(x.blockCount * bs, e.size - off)
             out += Triple(x.startBlock * bs, len, off)
@@ -185,7 +186,8 @@ private class ApfsFs(private val vol: ApfsVolume) : ImageFs() {
 
     override fun unpackTo(item: Item, sink: (ByteArray, Int, Int) -> Unit) {
         val n = item.ref as ApfsVolume.Node
-        Decmpfs.stream(item.path, n.decmpfs!!, { vol.resourceForkOf(n) }, sink)
+        val decmpfs = n.decmpfs ?: throw DmgFormatException("'${item.path}': missing APFS decmpfs payload")
+        Decmpfs.stream(item.path, decmpfs, { vol.resourceForkOf(n) }, sink)
     }
 
     private companion object {
