@@ -90,7 +90,7 @@ object FileTransfer {
                 // Show explicit indeterminate state during single-item elevated transfers
                 onProgress(TransferProgress(title, "${source.name} (elevated…)", 0L, 0L, index, requestedSources.size))
                 val performed = if (kind == TransferKind.Delete) {
-                    PrivilegedFileAccess.delete(source.absolutePath).getOrThrow()
+                    PrivilegedFileAccess.delete(source.absolutePath, cancelToken = token).getOrThrow()
                     true
                 } else {
                     PrivilegedFileAccess.transfer(
@@ -98,6 +98,7 @@ object FileTransfer {
                         source = source.absolutePath,
                         destinationDirectory = requestedDestination?.absolutePath,
                         policy = policy,
+                        cancelToken = token,
                     ).getOrThrow()
                 }
                 if (performed) {
@@ -131,7 +132,25 @@ object FileTransfer {
             }
         }
 
-        val total = sources.sumOf { sizeOf(it) }
+        val sameStoreMove = kind == TransferKind.Move &&
+            dest != null &&
+            policy != ConflictPolicy.Merge &&
+            sources.all { src -> isSameFileStore(src, dest) }
+
+        val sourceSizes = HashMap<String, Long>(sources.size)
+        val total = when {
+            kind == TransferKind.Delete || sameStoreMove -> 0L
+            else -> {
+                var sum = 0L
+                for (src in sources) {
+                    checkCancel(token)
+                    val sz = sizeOfCancellable(src, token)
+                    sourceSizes[src.absolutePath] = sz
+                    sum += sz
+                }
+                sum
+            }
+        }
         val tally = Tally()
         val buffer = if (kind == TransferKind.Delete) ByteArray(0) else ByteArray(BUFFER_SIZE)
         val title = when (kind) {
@@ -150,11 +169,12 @@ object FileTransfer {
 
         sources.forEach { src ->
             checkCancel(token)
+            val knownSize = sourceSizes[src.absolutePath]
             val completed = when (kind) {
-                TransferKind.Copy -> place(src, dest ?: return@forEach, policy, move = false, tally = tally, buffer = buffer, token = token) { current -> report(current) }
-                TransferKind.Move -> place(src, dest ?: return@forEach, policy, move = true, tally = tally, buffer = buffer, token = token) { current -> report(current) }
+                TransferKind.Copy -> place(src, dest ?: return@forEach, policy, move = false, knownSize = knownSize, tally = tally, buffer = buffer, token = token) { current -> report(current) }
+                TransferKind.Move -> place(src, dest ?: return@forEach, policy, move = true, knownSize = knownSize, tally = tally, buffer = buffer, token = token) { current -> report(current) }
                 TransferKind.Delete -> {
-                    deleteTree(src, countBytes = true, tally = tally, token = token) { current -> report(current) }
+                    deleteTree(src, countBytes = false, tally = tally, token = token) { current -> report(current) }
                     true
                 }
             }
@@ -172,6 +192,7 @@ object FileTransfer {
         dest: File,
         policy: ConflictPolicy,
         move: Boolean,
+        knownSize: Long?,
         tally: Tally,
         buffer: ByteArray,
         token: AtomicBoolean,
@@ -193,7 +214,7 @@ object FileTransfer {
                     val staged = File(dest, ".cronos-replace-${System.nanoTime()}-${src.name}")
                     try {
                         if (move && src.renameTo(staged)) {
-                            tally.bytes += sizeOf(staged)
+                            if (knownSize != null) tally.bytes += knownSize
                         } else {
                             copyWithRollback(src, staged, tally, buffer, token, step)
                         }
@@ -231,7 +252,7 @@ object FileTransfer {
                 ConflictPolicy.KeepBoth -> {
                     val target = uniqueTarget(dest, src.name)
                     if (move && src.renameTo(target)) {
-                        tally.bytes += sizeOf(target)
+                        if (knownSize != null) tally.bytes += knownSize
                         return true
                     }
                     copyWithRollback(src, target, tally, buffer, token, step)
@@ -241,7 +262,7 @@ object FileTransfer {
             }
         }
         if (move && src.renameTo(existing)) {
-            tally.bytes += sizeOf(existing)
+            if (knownSize != null) tally.bytes += knownSize
             return true
         }
         copyWithRollback(src, existing, tally, buffer, token, step)
@@ -388,6 +409,8 @@ object FileTransfer {
                         throw IllegalStateException("Could not finalize ${dst.name}.")
                     }
                 }
+                val srcMtime = src.lastModified()
+                if (srcMtime > 0L) runCatching { dst.setLastModified(srcMtime) }
                 if (!existedBefore) created.add(dst)
             } catch (e: Throwable) {
                 part.delete()
@@ -407,6 +430,25 @@ object FileTransfer {
         }
         if (!f.delete() && f.exists()) throw IllegalStateException("Could not delete ${f.name}.")
         step(f.name)
+    }
+
+    private fun isSameFileStore(src: File, destDir: File): Boolean = runCatching {
+        Files.getFileStore(src.toPath()) == Files.getFileStore(destDir.toPath())
+    }.getOrDefault(false)
+
+    private fun sizeOfCancellable(f: File, token: AtomicBoolean): Long {
+        checkCancel(token)
+        if (Files.isSymbolicLink(f.toPath())) return 0L
+        if (f.isFile) return f.length().coerceAtLeast(0L)
+        var sum = 0L
+        var visited = 0
+        for (item in f.walkTopDown().onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }) {
+            if ((++visited and 0xFF) == 0) checkCancel(token)
+            if (item.isFile && !Files.isSymbolicLink(item.toPath())) {
+                sum += item.length().coerceAtLeast(0L)
+            }
+        }
+        return sum
     }
 
     fun sizeOf(f: File): Long {

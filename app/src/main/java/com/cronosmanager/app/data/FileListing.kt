@@ -140,7 +140,7 @@ object FileListing {
                         name = name,
                         path = DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString(),
                         directory = directory,
-                        size = if (c.isNull(3)) 0L else c.getLong(3),
+                        size = if (directory || c.isNull(3)) 0L else c.getLong(3).coerceAtLeast(0L),
                         modified = if (c.isNull(4)) 0L else c.getLong(4),
                         archive = !directory && isArchive(name),
                         documentId = id,

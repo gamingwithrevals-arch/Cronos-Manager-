@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data
 
+import java.util.concurrent.atomic.AtomicBoolean
+import android.os.Build
 import android.util.Base64
 import com.cronosmanager.app.util.FileOpener
 import java.io.ByteArrayOutputStream
@@ -23,7 +25,9 @@ data class PrivilegedAccessStatus(
 object PrivilegedFileAccess {
     private const val ROOT_CACHE_MILLIS = 30_000L
     private const val COMMAND_TIMEOUT_MILLIS = 30_000L
+    private const val TRANSFER_TIMEOUT_MILLIS = 30L * 60L * 1000L
     private const val ROOT_PROBE_TIMEOUT_MILLIS = 8_000L
+    private const val DEFAULT_MAX_READ_BYTES = 16 * 1024 * 1024
     private val cacheLock = Any()
     private var cachedRoot: Boolean? = null
     private var rootCheckedAt = 0L
@@ -398,31 +402,64 @@ object PrivilegedFileAccess {
     )
 
     fun rename(source: String, target: String): Result<Unit> = runScriptResult(
-        "if [ -e \"${'$'}2\" ] || [ -L \"${'$'}2\" ]; then echo 'A file with that name already exists.' >&2; exit 4; fi; mv \"${'$'}1\" \"${'$'}2\"",
+        """
+            src=${'$'}1
+            dst=${'$'}2
+            if [ -e "${'$'}dst" ] || [ -L "${'$'}dst" ]; then
+                if [ "${'$'}src" -ef "${'$'}dst" ] && [ "${'$'}src" != "${'$'}dst" ]; then
+                    dir=${'$'}{src%/*}
+                    base=${'$'}{src##*/}
+                    tmp="${'$'}dir/.cronos-case-${'$'}${'$'}-${'$'}base"
+                    mv "${'$'}src" "${'$'}tmp" || exit 3
+                    if ! mv "${'$'}tmp" "${'$'}dst"; then
+                        mv "${'$'}tmp" "${'$'}src"
+                        exit 4
+                    fi
+                    exit 0
+                fi
+                echo 'A file with that name already exists.' >&2
+                exit 4
+            fi
+            mv "${'$'}src" "${'$'}dst"
+        """.trimIndent(),
         listOf(source, target),
     )
 
-    fun delete(path: String): Result<Unit> = runScriptResult(
+    fun delete(path: String, cancelToken: AtomicBoolean? = null): Result<Unit> = runScriptResult(
         "if [ -z \"${'$'}1\" ] || [ \"${'$'}1\" = \"/\" ]; then echo 'Refusing to delete root path.' >&2; exit 2; fi; rm -rf \"${'$'}1\"",
         listOf(path),
+        timeoutMillis = TRANSFER_TIMEOUT_MILLIS,
+        cancelToken = cancelToken,
     )
 
-    fun read(path: String): Result<ByteArray> = runScript(
-        "base64 \"${'$'}1\"",
-        listOf(path),
+    fun read(path: String, maxBytes: Int = DEFAULT_MAX_READ_BYTES): Result<ByteArray> = runScript(
+        "head -c \"${'$'}2\" \"${'$'}1\" | base64",
+        listOf(path, maxBytes.coerceAtLeast(1).toString()),
     ).map { result ->
         if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("Could not read the file."))
         Base64.decode(result.stdout.trim(), Base64.DEFAULT)
     }
 
-    fun readRange(path: String, offset: Long, length: Int): Result<ByteArray> =
-        runScript(
-            "dd if=\"${'$'}1\" bs=262144 skip=${'$'}(( ${'$'}2 / 262144 )) count=${'$'}(( (${'$'}3 + 262143) / 262144 )) 2>/dev/null | head -c \"${'$'}3\" | base64",
-            listOf(path, offset.toString(), length.toString()),
+    fun readRange(path: String, offset: Long, length: Int): Result<ByteArray> {
+        if (length <= 0 || offset < 0L) return Result.success(ByteArray(0))
+        val blockSize = 262_144L
+        val skipBlocks = offset / blockSize
+        val drop = (offset % blockSize).toInt()
+        val needBytes = drop.toLong() + length.toLong()
+        val countBlocks = (needBytes + blockSize - 1L) / blockSize
+        return runScript(
+            "dd if=\"${'$'}1\" bs=262144 skip=\"${'$'}2\" count=\"${'$'}3\" 2>/dev/null | head -c \"${'$'}4\" | base64",
+            listOf(path, skipBlocks.toString(), countBlocks.toString(), needBytes.toString()),
         ).map { result ->
             if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("Could not read this file."))
-            Base64.decode(result.stdout.trim(), Base64.DEFAULT)
+            val decoded = Base64.decode(result.stdout.trim(), Base64.DEFAULT)
+            if (decoded.size <= drop) {
+                ByteArray(0)
+            } else {
+                decoded.copyOfRange(drop, minOf(decoded.size, drop + length))
+            }
         }
+    }
 
     fun write(path: String, content: ByteArray): Result<Unit> =
         runScriptResult("cat > \"${'$'}1\"", listOf(path), content)
@@ -432,6 +469,7 @@ object PrivilegedFileAccess {
         source: String,
         destinationDirectory: String?,
         policy: ConflictPolicy,
+        cancelToken: AtomicBoolean? = null,
     ): Result<Boolean> {
         val script = """
             src=${'$'}1
@@ -515,6 +553,8 @@ object PrivilegedFileAccess {
                     ConflictPolicy.KeepBoth -> "keep"
                 },
             ),
+            timeoutMillis = TRANSFER_TIMEOUT_MILLIS,
+            cancelToken = cancelToken,
         ).map { result ->
             if (result.exitCode != 0) throw IllegalStateException(result.errorMessage("The file operation failed."))
             !result.stdout.contains("CRONOS_SKIPPED")
@@ -597,8 +637,14 @@ object PrivilegedFileAccess {
             result.stdout.trim()
         }
 
-    private fun runScriptResult(script: String, args: List<String>, input: ByteArray? = null): Result<Unit> =
-        runScript(script, args, input).map { result ->
+    private fun runScriptResult(
+        script: String,
+        args: List<String>,
+        input: ByteArray? = null,
+        timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
+        cancelToken: AtomicBoolean? = null,
+    ): Result<Unit> =
+        runScript(script, args, input, timeoutMillis, cancelToken).map { result ->
             if (result.exitCode != 0) {
                 throw IllegalStateException(result.errorMessage("The elevated file operation failed."))
             }
@@ -614,15 +660,16 @@ object PrivilegedFileAccess {
         args: List<String>,
         input: ByteArray? = null,
         timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
+        cancelToken: AtomicBoolean? = null,
     ): Result<CommandResult> = runCatching {
         if (isRootActive()) {
             val shellCommand = "sh -c ${quote(script)} sh ${args.joinToString(" ", transform = ::quote)}"
-            execute(arrayOf("su", "-c", shellCommand), input, timeoutMillis)
+            execute(arrayOf("su", "-c", shellCommand), input, timeoutMillis, cancelToken)
         } else {
             if (!runCatching { ShizukuHelper.hasPermission() }.getOrDefault(false)) {
                 throw SecurityException("Root or Shizuku access is not available.")
             }
-            executeShizuku(arrayOf("sh", "-c", script, "sh", *args.toTypedArray()), input, timeoutMillis)
+            executeShizuku(arrayOf("sh", "-c", script, "sh", *args.toTypedArray()), input, timeoutMillis, cancelToken)
         }
     }
 
@@ -637,8 +684,9 @@ object PrivilegedFileAccess {
         command: Array<String>,
         input: ByteArray?,
         timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
+        cancelToken: AtomicBoolean? = null,
     ): CommandResult =
-        executeProcess(input, timeoutMillis) {
+        executeProcess(input, timeoutMillis, cancelToken) {
             shizukuProcessMethod.invoke(null, command, null, null) as? java.lang.Process
                 ?: throw IllegalStateException("Shizuku did not start a shell process.")
         }
@@ -647,11 +695,13 @@ object PrivilegedFileAccess {
         command: Array<String>,
         input: ByteArray? = null,
         timeoutMillis: Long = COMMAND_TIMEOUT_MILLIS,
-    ): CommandResult = executeProcess(input, timeoutMillis) { Runtime.getRuntime().exec(command) }
+        cancelToken: AtomicBoolean? = null,
+    ): CommandResult = executeProcess(input, timeoutMillis, cancelToken) { Runtime.getRuntime().exec(command) }
 
     private fun executeProcess(
         input: ByteArray?,
         timeoutMillis: Long,
+        cancelToken: AtomicBoolean?,
         start: () -> java.lang.Process,
     ): CommandResult {
         val process = start()
@@ -678,9 +728,27 @@ object PrivilegedFileAccess {
             runCatching { process.destroy() }
             throw error
         }
-        waiter.join(timeoutMillis)
+        val deadlineNs = System.nanoTime() + timeoutMillis * 1_000_000L
+        while (waiter.isAlive) {
+            if (cancelToken != null && FileTransfer.isCancelled(cancelToken)) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) process.destroyForcibly()
+                    else process.destroy()
+                }
+                waiter.join(500)
+                reader.join(500)
+                errorReader.join(500)
+                throw InterruptedException("Cancelled")
+            }
+            val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) break
+            waiter.join(minOf(150L, remainingMs))
+        }
         if (waiter.isAlive || exitCode.get() == Int.MIN_VALUE) {
-            runCatching { process.destroy() }
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) process.destroyForcibly()
+                else process.destroy()
+            }
             waiter.join(1_000)
             reader.join(1_000)
             errorReader.join(1_000)

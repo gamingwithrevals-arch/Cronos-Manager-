@@ -38,9 +38,28 @@ object FileOperations {
         }
         if (file.name == name) return@runCatching file
         val target = File(file.parentFile, name)
-        if (target.exists()) throw IllegalStateException("A file with that name already exists.")
+        val caseOnlySameFile = file.name.equals(name, ignoreCase = true) &&
+            target.exists() &&
+            runCatching { Files.isSameFile(file.toPath(), target.toPath()) }.getOrDefault(false)
+        if (target.exists() && !caseOnlySameFile) {
+            throw IllegalStateException("A file with that name already exists.")
+        }
         if (PrivilegedFileAccess.supports(file.absolutePath) || PrivilegedFileAccess.supports(target.absolutePath)) {
             PrivilegedFileAccess.rename(file.absolutePath, target.absolutePath).getOrThrow()
+        } else if (caseOnlySameFile) {
+            var temp = File(file.parentFile, ".cronos-case-${System.nanoTime()}-${file.name}")
+            var attempt = 0
+            while (temp.exists() && attempt < 32) {
+                temp = File(file.parentFile, ".cronos-case-${System.nanoTime()}-$attempt-${file.name}")
+                attempt++
+            }
+            if (!file.renameTo(temp)) {
+                throw IllegalStateException("The item could not be renamed.")
+            }
+            if (!temp.renameTo(target)) {
+                temp.renameTo(file)
+                throw IllegalStateException("The item could not be renamed.")
+            }
         } else if (!file.renameTo(target)) {
             throw IllegalStateException("The item could not be renamed.")
         }

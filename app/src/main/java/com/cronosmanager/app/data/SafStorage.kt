@@ -46,7 +46,7 @@ object SafStorage {
 
                     val mime = if (mimeIndex >= 0) cursor.getString(mimeIndex).orEmpty() else ""
                     val directory = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex) else 0L
+                    val size = if (directory) 0L else if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex).coerceAtLeast(0L) else 0L
                     val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) cursor.getLong(modifiedIndex) else 0L
 
                     result.add(
@@ -123,10 +123,15 @@ object SafStorage {
             mime,
             name,
         ) ?: throw IllegalStateException("The item could not be copied.")
-        resolver.openInputStream(sourceDocument)?.use { input ->
-            resolver.openOutputStream(target)?.use { output -> input.copyTo(output, bufferSize = 256 * 1024) }
-                ?: throw IllegalStateException("The destination could not be opened.")
-        } ?: throw IllegalStateException("The source could not be opened.")
+        try {
+            resolver.openInputStream(sourceDocument)?.use { input ->
+                resolver.openOutputStream(target)?.use { output -> input.copyTo(output, bufferSize = 512 * 1024) }
+                    ?: throw IllegalStateException("The destination could not be opened.")
+            } ?: throw IllegalStateException("The source could not be opened.")
+        } catch (err: Throwable) {
+            runCatching { DocumentsContract.deleteDocument(resolver, target) }
+            throw err
+        }
         target
     }
 

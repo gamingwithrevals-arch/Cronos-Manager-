@@ -7,7 +7,6 @@ import android.os.Build
 import android.provider.DocumentsContract
 import com.cronosmanager.app.util.FileOpener
 import com.cronosmanager.app.util.isArchive
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -18,6 +17,7 @@ import java.nio.file.Files
 
 object SafTree {
     private const val BUFFER_SIZE = 1024 * 1024
+    private const val WRITE_BUFFER_SIZE = 2 * 1024 * 1024
     private const val READ_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION
     private const val WRITE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
@@ -138,7 +138,11 @@ object SafTree {
                     DocumentsContract.buildDocumentUriUsingTree(treeUri, id).toString()
                 }.getOrNull() ?: continue
                 if (!seenPaths.add(docPath)) continue
-                val size = if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
+                // Many DocumentsProviders (e.g. Winlator/Bannerlator) report raw ext4/f2fs directory
+                // inode metadata size (3.4 KB / 8.0 KB) in COLUMN_SIZE. Always normalize folders to 0L.
+                val size = if (directory) {
+                    0L
+                } else if (sizeIdx >= 0 && !c.isNull(sizeIdx)) {
                     runCatching { c.getLong(sizeIdx) }.getOrDefault(0L).coerceAtLeast(0L)
                 } else {
                     0L
@@ -697,12 +701,10 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ) {
-        openInput(context, srcDocUri).getOrThrow().use { rawIn ->
-            BufferedInputStream(rawIn, BUFFER_SIZE).use { input ->
-                openOutput(context, targetUri).getOrThrow().use { rawOut ->
-                    BufferedOutputStream(rawOut, BUFFER_SIZE).use { output ->
-                        pump(input, output, buffer, onBytes)
-                    }
+        openInput(context, srcDocUri).getOrThrow().use { input ->
+            openOutput(context, targetUri).getOrThrow().use { rawOut ->
+                BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
+                    pump(input, output, buffer, onBytes)
                 }
             }
         }
@@ -968,11 +970,9 @@ object SafTree {
             onFile(name)
             val part = File(target.parentFile, "${target.name}.${System.nanoTime()}.cronos-part")
             try {
-                openInput(context, docUri).getOrThrow().use { rawIn ->
-                    BufferedInputStream(rawIn, BUFFER_SIZE).use { input ->
-                        BufferedOutputStream(FileOutputStream(part), BUFFER_SIZE).use { output ->
-                            pump(input, output, buffer, onBytes)
-                        }
+                openInput(context, docUri).getOrThrow().use { input ->
+                    BufferedOutputStream(FileOutputStream(part), WRITE_BUFFER_SIZE).use { output ->
+                        pump(input, output, buffer, onBytes)
                     }
                 }
                 if (target.exists()) {
@@ -1002,9 +1002,9 @@ object SafTree {
     }
 
     private fun writeLocalToDoc(context: Context, source: File, targetUri: Uri, buffer: ByteArray, onBytes: (Long) -> Unit) {
-        BufferedInputStream(FileInputStream(source), BUFFER_SIZE).use { input ->
+        FileInputStream(source).use { input ->
             openOutput(context, targetUri).getOrThrow().use { rawOut ->
-                BufferedOutputStream(rawOut, BUFFER_SIZE).use { output ->
+                BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
                     pump(input, output, buffer, onBytes)
                 }
             }
@@ -1023,14 +1023,15 @@ object SafTree {
         existingMap[name] ?: existingMap.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
     private fun uniqueSafName(existingNames: Set<String>, name: String): String {
-        if (name !in existingNames) return name
+        val lowerExisting = existingNames.mapTo(HashSet(existingNames.size)) { it.lowercase() }
+        if (name.lowercase() !in lowerExisting) return name
         val dot = name.lastIndexOf('.')
         val base = if (dot > 0) name.substring(0, dot) else name
         val ext = if (dot > 0) name.substring(dot) else ""
         var index = 1
         while (true) {
             val candidate = "$base ($index)$ext"
-            if (candidate !in existingNames) return candidate
+            if (candidate.lowercase() !in lowerExisting) return candidate
             index++
         }
     }
