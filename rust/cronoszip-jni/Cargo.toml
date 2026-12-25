@@ -16,6 +16,7 @@ flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", 
 hatchzip-core = { path = "../hatchzip-core", features = ["rar"] }
 jni = "0.21.1"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization", "encoder", "xz"] }
+rayon = "1.12.0"
 rars = { version = "0.13", default-features = false, features = ["write", "parallel", "encryption"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
