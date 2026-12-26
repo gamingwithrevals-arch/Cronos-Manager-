@@ -1,5 +1,11 @@
 package com.cronosmanager.app
 
+import com.cronosmanager.app.ui.theme.Warning
+import com.cronosmanager.app.ui.components.SecondaryButton
+import com.cronosmanager.app.ui.components.PrimaryButton
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Arrangement
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -136,11 +142,20 @@ class QuickExtractActivity : ComponentActivity() {
                 var dismissed by remember { mutableStateOf(false) }
                 var passwordDialog by remember { mutableStateOf(false) }
                 var wrongPassword by remember { mutableStateOf(false) }
+                var confirmCloseRunning by remember { mutableStateOf(false) }
 
                 fun dismissPopup() {
                     if (!dismissed) {
                         dismissed = true
                         closeActivity()
+                    }
+                }
+
+                fun requestDismissPopup() {
+                    if (vm.extraction.value.running) {
+                        confirmCloseRunning = true
+                    } else {
+                        dismissPopup()
                     }
                 }
 
@@ -269,13 +284,13 @@ class QuickExtractActivity : ComponentActivity() {
                             }
                         } else if (activePath != null && !dismissed) {
                             CronosBottomSheet(
-                                onDismissRequest = { dismissPopup() },
+                                onDismissRequest = { requestDismissPopup() },
                                 glow = CronosCyan,
                             ) {
                                 ArchiveViewerScreen(
                                     viewModel = vm,
                                     path = activePath,
-                                    onBack = { dismissPopup() },
+                                    onBack = { requestDismissPopup() },
                                     onChooseFolder = { openInFullApp(activePath) },
                                     onDone = {
                                         val outDir = vm.extraction.value.output.takeIf { it.isNotBlank() }
@@ -296,6 +311,43 @@ class QuickExtractActivity : ComponentActivity() {
                                     asPopup = true,
                                     onFullscreen = { openInFullApp(activePath) },
                                 )
+                            }
+                        }
+
+                        if (confirmCloseRunning && !dismissed) {
+                            CronosBottomSheet(
+                                onDismissRequest = { confirmCloseRunning = false },
+                                glow = Warning,
+                            ) {
+                                Text(
+                                    text = "Extraction in progress",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Closing this popup will pause extraction (progress is safely saved so you can resume anytime). Keep it open to finish?",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary,
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SecondaryButton(
+                                        text = "Pause & close",
+                                        modifier = Modifier.weight(0.95f),
+                                        onClick = {
+                                            confirmCloseRunning = false
+                                            vm.cancelExtraction()
+                                            dismissPopup()
+                                        },
+                                    )
+                                    PrimaryButton(
+                                        text = "Keep open",
+                                        modifier = Modifier.weight(1.05f),
+                                        onClick = { confirmCloseRunning = false },
+                                    )
+                                }
                             }
                         }
 
