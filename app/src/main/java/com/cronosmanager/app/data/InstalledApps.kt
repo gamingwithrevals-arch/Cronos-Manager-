@@ -155,7 +155,9 @@ object InstalledApps {
             if (app.isSplit) {
                 writeBundle(app.sourcePaths, output, buffer, report)
             } else {
-                copyFile(File(app.sourcePaths.first()), output, buffer, report)
+                val primaryPath = app.sourcePaths.firstOrNull()
+                    ?: throw IllegalStateException("No APK path found for ${app.label}.")
+                copyFile(File(primaryPath), output, buffer, report)
             }
             AppExtraction(folder = output.absolutePath, files = app.sourcePaths.size, bytes = done)
         }.onFailure { output.delete() }
