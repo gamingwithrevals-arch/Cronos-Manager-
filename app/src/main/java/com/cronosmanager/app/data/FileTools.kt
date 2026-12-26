@@ -369,11 +369,20 @@ fun buildRenamePreview(
     findText: String = "",
     replaceText: String = "",
     keepExtension: Boolean = true,
+    siblingNames: Set<String>? = null,
+    isFileMap: Map<String, Boolean>? = null,
 ): List<BatchRenamePreview> {
-    val siblingNames = files.firstOrNull()?.parentFile?.list()?.toSet().orEmpty()
-    val planned = mutableSetOf<String>()
+    val rawSiblings = siblingNames ?: files.firstOrNull()?.parentFile?.list()?.toSet().orEmpty()
+    // Exclude items being renamed in this same batch so shifted sequences (e.g. 02,03 -> 01,02)
+    // do not trigger false conflicts; external siblings are checked case-insensitively for Android FUSE/exFAT.
+    val batchSourceLower = files.mapTo(HashSet(files.size)) { it.name.lowercase(Locale.US) }
+    val externalSiblingsLower = rawSiblings
+        .map { it.lowercase(Locale.US) }
+        .filterTo(HashSet()) { it !in batchSourceLower }
+    val plannedLower = HashSet<String>(files.size)
     return files.mapIndexed { idx, file ->
-        val ext = if (keepExtension && file.isFile && file.name.contains('.')) {
+        val treatAsFile = isFileMap?.get(file.absolutePath) ?: file.isFile
+        val ext = if (keepExtension && treatAsFile && file.name.contains('.')) {
             "." + file.name.substringAfterLast('.')
         } else {
             ""
@@ -390,8 +399,8 @@ fun buildRenamePreview(
             "$prefix$replaced$suffix$ext"
         }
         val clean = numbered.replace('/', '_').replace('\\', '_').trim().ifBlank { file.name }
-        val conflict = clean != file.name && (clean in siblingNames || clean in planned)
-        planned.add(clean)
+        val cleanLower = clean.lowercase(Locale.US)
+        val conflict = cleanLower in externalSiblingsLower || !plannedLower.add(cleanLower)
         BatchRenamePreview(source = file, targetName = clean, collision = conflict)
     }
 }
