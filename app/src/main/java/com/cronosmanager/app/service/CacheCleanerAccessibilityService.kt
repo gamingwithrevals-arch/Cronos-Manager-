@@ -274,6 +274,7 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
             "स्टोरेज और कैश",
         )
 
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val FORBIDDEN_WORDS = listOf(
             "data", "storage", "uninstall", "force", "manage", "all", "डेटा", "हटाएं",
         )
@@ -289,14 +290,14 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
 
         private fun isSafeClearCacheLabel(raw: String): Boolean {
             if (raw.isBlank()) return false
-            val lower = raw.lowercase().replace("\\s+".toRegex(), " ").trim()
+            val lower = raw.lowercase().replace(WHITESPACE_REGEX, " ").trim()
             if (containsForbiddenWord(lower)) return false
             return lower in CLEAR_CACHE_LABELS || (lower.contains("clear") && lower.contains("cache"))
         }
 
         private fun isStorageRowLabel(raw: String): Boolean {
             if (raw.isBlank()) return false
-            val lower = raw.lowercase().replace("\\s+".toRegex(), " ").trim()
+            val lower = raw.lowercase().replace(WHITESPACE_REGEX, " ").trim()
             if (lower.contains("clear") || lower.contains("delete") || lower.contains("manage") || lower.contains("permission")) {
                 return false
             }
@@ -376,7 +377,7 @@ class CacheCleanerAccessibilityService : AccessibilityService() {
                             delay(280L)
                             ticks++
                         }
-                        done.isCompleted && runCatching { done.getCompleted() }.getOrDefault(false)
+                        if (done.isCompleted) runCatching { done.await() }.getOrDefault(false) else false
                     } ?: false
 
                     if (ok) {
