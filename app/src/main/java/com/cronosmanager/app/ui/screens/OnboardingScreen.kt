@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.AnimatedVisibility
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import android.Manifest
 import android.content.Intent
@@ -42,17 +48,14 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.QueryStats
-import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -109,7 +112,6 @@ import com.cronosmanager.app.data.ThemeMode
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -118,10 +120,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.PhonelinkLock
-import androidx.compose.material.icons.rounded.WbSunny
 
 @Composable
 fun OnboardingScreen(
@@ -210,8 +210,10 @@ fun OnboardingScreen(
         Spacer(Modifier.height(10.dp))
 
         // Interactive 120Hz Pager
+        val lockPagerForColorWheel = pagerState.currentPage == 3 && AppPrefs.themeMode == ThemeMode.Custom
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = !lockPagerForColorWheel,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -385,11 +387,11 @@ private fun WelcomeStep() {
     ) {
         Spacer(Modifier.height(24.dp))
 
-        // Animated glowing app emblem
+        // Animated glowing Cronos app logo
         Box(contentAlignment = Alignment.Center) {
             Box(
                 modifier = Modifier
-                    .size(132.dp)
+                    .size(144.dp)
                     .graphicsLayer {
                         scaleX = glowScale
                         scaleY = glowScale
@@ -397,32 +399,14 @@ private fun WelcomeStep() {
                     .clip(CircleShape)
                     .background(
                         Brush.radialGradient(
-                            colors = listOf(CronosCyan.copy(alpha = 0.28f), Color.Transparent),
+                            colors = listOf(CronosCyan.copy(alpha = 0.30f), Color.Transparent),
                         ),
                     ),
             )
-            Box(
-                modifier = Modifier
-                    .size(92.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(CronosBlue.copy(alpha = 0.34f), CronosCyan.copy(alpha = 0.22f)),
-                        ),
-                    )
-                    .border(1.3.dp, CronosCyan.copy(alpha = 0.55f), RoundedCornerShape(28.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.FolderOpen,
-                    contentDescription = null,
-                    tint = CronosCyan,
-                    modifier = Modifier.size(46.dp),
-                )
-            }
+            AnimatedCronosLogo(size = 92.dp, cornerRadius = 26.dp)
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(26.dp))
 
         Text(
             text = "Welcome to",
@@ -441,24 +425,24 @@ private fun WelcomeStep() {
         )
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "A super smooth, smart, and safe way to manage files, unpack huge ZIP, 7Z, RAR, PKG, ISO & macOS DMG archives, and share over Wi-Fi — all in one app.",
-            style = MaterialTheme.typography.bodyMedium,
+            text = "The ultimate file, archive & sharing tool for Android.",
+            style = MaterialTheme.typography.bodyLarge,
             color = TextSecondary,
             textAlign = TextAlign.Center,
-            lineHeight = 22.sp,
-            modifier = Modifier.padding(horizontal = 18.dp),
+            lineHeight = 23.sp,
+            modifier = Modifier.padding(horizontal = 24.dp),
         )
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(26.dp))
 
-        // Clean, uncluttered highlight pills
+        // Clean single-line highlight pills
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            WelcomeMiniPill(Icons.Rounded.Bolt, "Super Fast", CronosCyan)
+            WelcomeMiniPill(Icons.Rounded.Bolt, "Blazing Fast", CronosCyan)
             WelcomeMiniPill(Icons.Rounded.AutoAwesome, "Saves Space", Color(0xFFA78BFA))
-            WelcomeMiniPill(Icons.Rounded.Shield, "Safe & Clean", Success)
+            WelcomeMiniPill(Icons.Rounded.Shield, "Private", Success)
         }
 
         Spacer(Modifier.height(28.dp))
@@ -482,15 +466,18 @@ private fun WelcomeMiniPill(icon: ImageVector, label: String, accent: Color) {
             style = MaterialTheme.typography.labelMedium,
             color = TextPrimary,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
 private enum class PerkCategory(val label: String) {
-    MagicSpace("Magic Space"),
+    Archives("Archives"),
     FilesShare("Files & Share"),
-    CleanApps("Clean & Apps"),
-    ViewStyle("View & Style"),
+    ToolsApps("Tools & Apps"),
+    SmartUi("Smart & Smooth"),
 }
 
 private data class OnboardingPerk(
@@ -504,54 +491,30 @@ private data class OnboardingPerk(
 
 private val onboardingPerks: List<OnboardingPerk>
     get() = listOf(
-        // 1. Magic Space — Cronos's biggest superpowers!
+        // 1. Archives — Rust shrink-in-place powerhouse
         OnboardingPerk(
-            category = PerkCategory.MagicSpace,
+            category = PerkCategory.Archives,
             icon = Icons.Rounded.Archive,
             accent = CronosCyan,
-            title = "Shrink-as-You-Unzip",
-            summary = "Unpack huge ZIP, 7Z, RAR, TAR, XZ, ZST, ISO, PS4 PKG & macOS DMG/PKG files even when storage is almost full.",
-            howItWorks = "Normal apps need double the space. Cronos shrinks archives piece by piece while unpacking — with multi-core speed for macOS DMG images (HFS+ & APFS) so massive games fit easily!",
+            title = "Shrink-in-Place Extract & Pack",
+            summary = "Unpack & pack huge ZIP, 7Z, RAR5, PS4 PKG, ISO & macOS DMG without double space.",
+            howItWorks = "Reclaims archive space progressively as data writes, checks exact peak room with a 1 GB safety shield before starting, and runs multi-core Rust engines at full speed.",
         ),
         OnboardingPerk(
-            category = PerkCategory.MagicSpace,
-            icon = Icons.Rounded.DriveFileMove,
-            accent = Color(0xFFA78BFA),
-            title = "Low-Space Folder Move",
-            summary = "Move giant folders between Phone, SD Card, USB, and App folders safely.",
-            howItWorks = "Instead of copying the whole folder first, Cronos moves one file at a time and deletes the old one right away — saving tons of space!",
+            category = PerkCategory.Archives,
+            icon = Icons.Rounded.AutoAwesome,
+            accent = Color(0xFF34D399),
+            title = "Create Any Format + Encryption",
+            summary = "Native ZIP, 7Z, RAR5, TAR & ZST with AES-256, split volumes & background packing.",
+            howItWorks = "Samples real compressibility before packing, suggests Store on already-compressed game assets, and keeps packing in the background even when your screen is locked.",
         ),
         OnboardingPerk(
-            category = PerkCategory.MagicSpace,
-            icon = Icons.Rounded.Shield,
-            accent = Success,
-            title = "Space Plan & 1 GB Safety Shield",
-            summary = "Checks if everything fits BEFORE a big move or unpack starts.",
-            howItWorks = "Shows a clear green/red Space Plan bar and always keeps 1 GB free so your phone never freezes or runs out of storage.",
-        ),
-        OnboardingPerk(
-            category = PerkCategory.MagicSpace,
+            category = PerkCategory.Archives,
             icon = Icons.Rounded.PauseCircle,
             accent = Warning,
-            title = "Pause, Resume & Batch Unpack",
-            summary = "Unpack multiple archives in a row, or pause & resume huge solid 7Z files mid-block.",
-            howItWorks = "Got a massive game archive? Pause anytime and pick up right where you left off — even halfway through a solid 7Z block — without losing progress.",
-        ),
-        OnboardingPerk(
-            category = PerkCategory.MagicSpace,
-            icon = Icons.Rounded.AutoAwesome,
-            accent = Color(0xFF38BDF8),
-            title = "Rescue Broken ZIPs",
-            summary = "Salvage intact files from half-downloaded or corrupted ZIP archives.",
-            howItWorks = "If a download cuts off or fails to open, tap Salvage to recover every readable file inside without touching your original ZIP.",
-        ),
-        OnboardingPerk(
-            category = PerkCategory.MagicSpace,
-            icon = Icons.Rounded.Archive,
-            accent = Color(0xFF34D399),
-            title = "Shrink-in-Place Compression",
-            summary = "Pack with Extreme Zstd/LZMA2 ratios, live speed progress, or shrink-in-place folder ZIPs.",
-            howItWorks = "Toggle Keep source files off in the Create Archive sheet to pack with Cronos shrink-in-place (journaled & resumable with your 1 GB safety shield), or keep it on for standard archives.",
+            title = "Pause, Resume, Batch & Salvage",
+            summary = "Pause solid 7Z & RAR5 mid-block, batch-unzip queues, or rescue broken ZIPs.",
+            howItWorks = "Crash-safe journaling lets you pause huge game extractions anytime, repair interrupted RARs, or salvage readable files from incomplete downloads.",
         ),
 
         // 2. Files & Share
@@ -559,96 +522,85 @@ private val onboardingPerks: List<OnboardingPerk>
             category = PerkCategory.FilesShare,
             icon = Icons.Rounded.SwapHoriz,
             accent = CronosCyan,
-            title = "Super Smooth Dual-Pane Browser",
-            summary = "Open two folders side by side and move files between them in one tap.",
-            howItWorks = "Swipe left on any file to copy, move, rename, or delete fast — and pull down anytime to refresh the list.",
-        ),
-        OnboardingPerk(
-            category = PerkCategory.FilesShare,
-            icon = Icons.Rounded.Layers,
-            accent = Color(0xFF60A5FA),
-            title = "Floating Quick-Unzip Popup",
-            summary = "Tap a ZIP, 7Z, RAR, PKG, or DMG in your browser or download manager and unzip right on top.",
-            howItWorks = "No need to leave your download app! It opens as a clean floating popup — tap Fullscreen anytime to jump into Cronos.",
+            title = "Dual-Pane & Instant Moves",
+            summary = "Side-by-side folders, tap-icon quick select, combined sizes & millisecond moves.",
+            howItWorks = "Tap any file icon to select, tap the selected count pill for combined folder sizes, pin 1-tap bookmarks, and move folders safely with Space Plan.",
         ),
         OnboardingPerk(
             category = PerkCategory.FilesShare,
             icon = Icons.Rounded.Wifi,
             accent = Color(0xFF2DD4BF),
-            title = "Cronos Share (File Sharing)",
-            summary = "Send photos, videos, apps, files, and folders directly between devices.",
-            howItWorks = "Nearby Cronos phones appear automatically on the same Wi-Fi or Hotspot, or pair in a second with a QR scan — zero cables and zero mobile data.",
+            title = "Cronos Share",
+            summary = "Send photos, videos, installed APKs, folders & text locally — zero cables or mobile data.",
+            howItWorks = "Auto-discovers nearby Cronos phones over Wi-Fi or Hotspot, pairs in 1 second via QR, bundles split APKs automatically, and protects active transfers with smart guards.",
         ),
         OnboardingPerk(
             category = PerkCategory.FilesShare,
             icon = Icons.Rounded.PhonelinkLock,
             accent = Warning,
-            title = "Open Protected Folders",
-            summary = "Browse Android/data and app folders using Shizuku or Root.",
-            howItWorks = "Great for managing game saves, mods, and emulator folders right from your phone.",
+            title = "Shizuku, Root & Floating Unzip",
+            summary = "Access Android/data & obb folders, plus unzip from any browser in a floating popup.",
+            howItWorks = "Manage game saves, mods, and emulator folders effortlessly, or open archives straight over Chrome, Telegram, and download managers.",
         ),
 
-        // 3. Clean & Apps
+        // 3. Tools & Apps
         OnboardingPerk(
-            category = PerkCategory.CleanApps,
+            category = PerkCategory.ToolsApps,
             icon = Icons.Rounded.CleaningServices,
             accent = Success,
             title = "Storage Map & Cache Cleaner",
-            summary = "See what's eating your space in a colorful map and clear junk caches.",
-            howItWorks = "Spot huge or duplicate files in seconds and clean leftover app caches safely with one tap.",
+            summary = "Visual storage treemap, exact duplicate finder & safe one-tap app cache cleanup.",
+            howItWorks = "Spot giant files and duplicate copies instantly across your phone and reclaim gigabytes safely.",
         ),
         OnboardingPerk(
-            category = PerkCategory.CleanApps,
+            category = PerkCategory.ToolsApps,
             icon = Icons.Rounded.Android,
             accent = Color(0xFF4ADE80),
-            title = "App Backup & XAPK Installer",
-            summary = "Back up your installed apps in one tap or install XAPK/APKS bundles.",
-            howItWorks = "You can even inspect and edit APK files right inside Cronos without needing a computer.",
+            title = "APK Inspector & XAPK Installer",
+            summary = "Back up installed apps, inspect/sign APKs, or install XAPK/APKS bundles in one tap.",
+            howItWorks = "View permissions, native ABIs, and signatures, edit metadata, or install multi-split game bundles directly.",
         ),
         OnboardingPerk(
-            category = PerkCategory.CleanApps,
+            category = PerkCategory.ToolsApps,
             icon = Icons.Rounded.CompareArrows,
-            accent = CronosCyan,
-            title = "Compare Two Files Side by Side",
-            summary = "Spot every difference between two text files, configs, or APKs.",
-            howItWorks = "Super helpful when checking what changed in a note, script, or game config file.",
+            accent = Color(0xFFA78BFA),
+            title = "Pro Text, Hex & Side-by-Side Diff",
+            summary = "Edit game configs & binary files with syntax highlighting, or compare two files/APKs.",
+            howItWorks = "Includes find/replace, undo/redo, config backup snapshots, and atomic 2-pass batch renaming.",
         ),
 
-        // 4. View & Style
+        // 4. Smart & Smooth
         OnboardingPerk(
-            category = PerkCategory.ViewStyle,
+            category = PerkCategory.SmartUi,
+            icon = Icons.Rounded.Shield,
+            accent = Success,
+            title = "Background Tasks & Smart Guards",
+            summary = "WakeLock services keep jobs alive while locked, with smart exit & transfer protection.",
+            howItWorks = "Track extractions, packing, copies & Cronos Share live in the Activity tab without losing work to accidental swipes.",
+        ),
+        OnboardingPerk(
+            category = PerkCategory.SmartUi,
             icon = Icons.Rounded.PlayCircle,
             accent = Color(0xFF60A5FA),
-            title = "Built-in Video, Music, PDF & Text",
-            summary = "Watch videos, play music, read PDFs, and edit text or config files.",
-            howItWorks = "Everything opens smoothly right inside Cronos — no extra apps needed.",
+            title = "Built-in Media, PDF & Office",
+            summary = "Videos, music, PDFs, EPUBs, Word, Excel, SVG & fonts open natively inside Cronos.",
+            howItWorks = "Even PDFs and EPUBs render real live thumbnails right inside your file browser.",
         ),
         OnboardingPerk(
-            category = PerkCategory.ViewStyle,
+            category = PerkCategory.SmartUi,
             icon = Icons.Rounded.Palette,
             accent = Color(0xFFFF4D8D),
-            title = "Light Mode, Pure Black & Color Wheel",
-            summary = "Pick Dark Glass, Pure Black, White Mode, or any color on the wheel.",
-            howItWorks = "Make Cronos match your vibe — even Light Mode adapts cleanly to your custom color!",
-        ),
-        OnboardingPerk(
-            category = PerkCategory.ViewStyle,
-            icon = Icons.Rounded.WbSunny,
-            accent = Warning,
-            title = "Smart Keep-Screen-Awake",
-            summary = "Your screen stays awake automatically during big copies, moves & unzips.",
-            howItWorks = "No more failed transfers because your phone went to sleep halfway through!",
+            title = "Smoked Glass & Full Color Wheel",
+            summary = "120Hz smoked-glass UI with Dark Glass, Pure Black, Light Mode, Material You & HSV wheel.",
+            howItWorks = "Customize your exact look on the final step — every surface, hairline, and icon adapts live.",
         ),
     )
 
 @Composable
 private fun HowItWorksStep() {
-    var selectedCategory by remember { mutableStateOf(PerkCategory.MagicSpace) }
+    var selectedCategory by remember { mutableStateOf(PerkCategory.Archives) }
     var expandedTitle by remember { mutableStateOf<String?>(null) }
     val haptic = LocalHapticFeedback.current
-    val visiblePerks = remember(selectedCategory) {
-        onboardingPerks.filter { it.category == selectedCategory }
-    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -911,17 +863,6 @@ private fun PermissionsStep(
     }
 }
 
-private val onboardingSwatches = listOf(
-    0xFF2F7CFF.toInt(),
-    0xFF00C2FF.toInt(),
-    0xFF7C4DFF.toInt(),
-    0xFFFF4D8D.toInt(),
-    0xFFFF6B6B.toInt(),
-    0xFFFF9F43.toInt(),
-    0xFF4ADE80.toInt(),
-    0xFF14B8A6.toInt(),
-)
-
 @Composable
 private fun ReadyStep(
     storageGranted: Boolean,
@@ -938,71 +879,120 @@ private fun ReadyStep(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectCustomColor: (Int) -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val grantedCount = listOf(storageGranted, notifGranted, usageGranted, shizukuGranted).count { it }
+    val surfaceLabel = when {
+        lightMode -> "Light Mode"
+        amoled -> "Pure Black"
+        else -> "Dark Glass"
+    }
+    val accentBrush = remember(CronosBlue, CronosCyan) {
+        Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(14.dp))
-        Box(
-            modifier = Modifier
-                .size(74.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Success.copy(alpha = 0.16f))
-                .border(1.2.dp, Success.copy(alpha = 0.48f), RoundedCornerShape(24.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.RocketLaunch,
-                contentDescription = null,
-                tint = Success,
-                modifier = Modifier.size(36.dp),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = "You're all set!",
-            style = MaterialTheme.typography.headlineMedium,
+            text = "Style your Cronos",
+            style = MaterialTheme.typography.headlineSmall,
             color = TextPrimary,
             fontWeight = FontWeight.Bold,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = if (storageGranted) {
-                "$grantedCount permissions active. Pick your favorite look below!"
+                "$grantedCount permissions ready · Changes preview live below."
             } else {
-                "Storage access isn't granted yet — you can grant it anytime inside Files."
+                "Storage access can be enabled anytime inside Files."
             },
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 12.dp),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
+
+        // Live Interactive Theme Preview Card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onboardingGlass(20.dp)
+                .border(1.dp, CronosCyan.copy(alpha = 0.34f), RoundedCornerShape(20.dp))
+                .padding(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AnimatedCronosLogo(size = 42.dp, cornerRadius = 12.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Cronos Manager",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "${themeMode.label} · $surfaceLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CronosCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Success.copy(alpha = 0.16f))
+                        .border(0.8.dp, Success.copy(alpha = 0.36f), RoundedCornerShape(50))
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Live",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Success,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(glassTrackColor(0.10f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.72f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(accentBrush),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
 
         // Canvas Style: Dark Glass / Pure Black / Light Mode
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .onboardingGlass(18.dp)
-                .border(0.8.dp, GlassWhite.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(18.dp))
                 .padding(14.dp),
         ) {
             Text(
-                text = "Choose your background",
+                text = "Background",
                 style = MaterialTheme.typography.titleSmall,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Switch anytime in Settings → Appearance.",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-            )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1011,40 +1001,50 @@ private fun ReadyStep(
                     label = "Dark Glass",
                     selected = !amoled && !lightMode,
                     modifier = Modifier.weight(1f),
-                    onClick = onSelectDarkGlass,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectDarkGlass()
+                    },
                 )
                 OnboardingChoiceChip(
                     label = "Pure Black",
                     selected = amoled && !lightMode,
                     modifier = Modifier.weight(1f),
-                    onClick = onSelectAmoled,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectAmoled()
+                    },
                 )
                 OnboardingChoiceChip(
                     label = "Light Mode",
                     selected = lightMode,
                     modifier = Modifier.weight(1f),
-                    onClick = onSelectLight,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectLight()
+                    },
                 )
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Color Style: Cronos / Material You / Pure Material / Custom Color + Swatches
+        // Color Style: Cronos / Material You / Pure Material / Custom Color + Full Interactive HSV Wheel
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .onboardingGlass(18.dp)
-                .border(0.8.dp, GlassWhite.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(18.dp))
+                .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f))
                 .padding(14.dp),
         ) {
             Text(
-                text = "Choose your color theme",
+                text = "Color theme",
                 style = MaterialTheme.typography.titleSmall,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1053,13 +1053,19 @@ private fun ReadyStep(
                     label = "Cronos",
                     selected = themeMode == ThemeMode.Cronos,
                     modifier = Modifier.weight(1f),
-                    onClick = { onSelectThemeMode(ThemeMode.Cronos) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectThemeMode(ThemeMode.Cronos)
+                    },
                 )
                 OnboardingChoiceChip(
                     label = "Material You",
                     selected = themeMode == ThemeMode.Material,
                     modifier = Modifier.weight(1f),
-                    onClick = { onSelectThemeMode(ThemeMode.Material) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectThemeMode(ThemeMode.Material)
+                    },
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -1071,46 +1077,66 @@ private fun ReadyStep(
                     label = "Pure Material",
                     selected = themeMode == ThemeMode.PureMaterial,
                     modifier = Modifier.weight(1f),
-                    onClick = { onSelectThemeMode(ThemeMode.PureMaterial) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectThemeMode(ThemeMode.PureMaterial)
+                    },
                 )
                 OnboardingChoiceChip(
                     label = "Custom Color",
                     selected = themeMode == ThemeMode.Custom,
                     modifier = Modifier.weight(1f),
-                    onClick = { onSelectThemeMode(ThemeMode.Custom) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectThemeMode(ThemeMode.Custom)
+                    },
                 )
             }
 
-            if (themeMode == ThemeMode.Custom) {
-                Spacer(Modifier.height(12.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    items(onboardingSwatches, key = { it }) { argb ->
-                        val picked = argb == customColor
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    width = if (picked) 2.5.dp else 1.dp,
-                                    color = if (picked) TextPrimary else GlassWhite.copy(alpha = 0.25f),
-                                    shape = CircleShape,
-                                )
-                                .bounceClick(pressedScale = 0.9f) { onSelectCustomColor(argb) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (picked) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            AnimatedVisibility(
+                visible = themeMode == ThemeMode.Custom,
+                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(12.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                        items(customThemeSwatches, key = { it }) { argb ->
+                            val picked = argb == customColor
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(
+                                        width = if (picked) 2.5.dp else 1.dp,
+                                        color = if (picked) TextPrimary else glassHairlineColor(0.22f),
+                                        shape = CircleShape,
+                                    )
+                                    .bounceClick(pressedScale = 0.9f) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectCustomColor(argb)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (picked) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = if (Color(argb).luminance() > 0.45f) Color(0xFF0A0D14) else Color.White,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
                             }
                         }
                     }
+                    Spacer(Modifier.height(14.dp))
+                    HsvColorWheelPicker(
+                        colorArgb = customColor,
+                        onColorChanged = onSelectCustomColor,
+                        wheelSize = 176.dp,
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Tip: Open Settings → Appearance for the full color wheel!",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextSecondary,
-                )
             }
         }
         Spacer(Modifier.height(12.dp))

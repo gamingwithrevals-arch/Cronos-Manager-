@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.BatchRenamePreview
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassMarkerColor
 import com.cronosmanager.app.ui.components.glassHairlineColor

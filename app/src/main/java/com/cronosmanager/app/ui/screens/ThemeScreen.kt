@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.ui.unit.Dp
 import com.cronosmanager.app.ui.components.onAccentColor
 import androidx.compose.ui.graphics.luminance
 import android.graphics.Color as AndroidColor
@@ -72,7 +73,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-private val customSwatches = listOf(
+internal val customThemeSwatches = listOf(
     0xFF2F7CFF.toInt(),
     0xFF00C2FF.toInt(),
     0xFF7C4DFF.toInt(),
@@ -218,7 +219,7 @@ fun ThemeScreen(
                     if (mode == ThemeMode.Custom) {
                         Spacer(Modifier.height(12.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(customSwatches, key = { it }) { argb ->
+                            items(customThemeSwatches, key = { it }) { argb ->
                                 val picked = argb == currentColor && currentMode == ThemeMode.Custom
                                 Box(
                                     modifier = Modifier
@@ -288,9 +289,10 @@ fun ThemeScreen(
 }
 
 @Composable
-private fun HsvColorWheelPicker(
+internal fun HsvColorWheelPicker(
     colorArgb: Int,
     onColorChanged: (Int) -> Unit,
+    wheelSize: Dp = 210.dp,
 ) {
     val hsv = remember(colorArgb) {
         FloatArray(3).also { AndroidColor.colorToHSV(colorArgb, it) }
@@ -347,7 +349,7 @@ private fun HsvColorWheelPicker(
 
         Box(
             modifier = Modifier
-                .size(210.dp)
+                .size(wheelSize)
                 .clip(CircleShape)
                 .pointerInput(value) {
                     fun updateAt(pos: Offset) {

@@ -1025,7 +1025,10 @@ private fun detectExternalDrives(context: Context): List<ExternalDrive> {
 }
 
 @Composable
-private fun AnimatedCronosLogo(size: androidx.compose.ui.unit.Dp = 38.dp) {
+internal fun AnimatedCronosLogo(
+    size: androidx.compose.ui.unit.Dp = 38.dp,
+    cornerRadius: androidx.compose.ui.unit.Dp = 11.dp,
+) {
     val isLight = IsLightTheme
     val primaryAccent = CronosBlue
     val secondaryAccent = CronosCyan
@@ -1072,7 +1075,7 @@ private fun AnimatedCronosLogo(size: androidx.compose.ui.unit.Dp = 38.dp) {
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(tileBg)
             .border(
                 width = 1.2.dp,
@@ -1082,7 +1085,7 @@ private fun AnimatedCronosLogo(size: androidx.compose.ui.unit.Dp = 38.dp) {
                         primaryAccent.copy(alpha = glowAlpha * 0.85f),
                     ),
                 ),
-                shape = RoundedCornerShape(11.dp),
+                shape = RoundedCornerShape(cornerRadius),
             ),
         contentAlignment = Alignment.Center,
     ) {
