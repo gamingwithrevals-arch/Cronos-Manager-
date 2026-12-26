@@ -229,7 +229,6 @@ impl Reads {
     }
 
     /// Whether [`Self::from_disk`] holds now.
-    #[cfg(feature = "rar")]
     pub(super) fn to_disk(&self) -> bool {
         self.from_disk.load(Ordering::Relaxed) > 0
     }
@@ -1989,6 +1988,16 @@ fn cache_kept() -> bool {
 }
 
 impl Reader {
+    /// Whether [`Reads::from_disk`] is active on this reader's storage right now.
+    pub(super) fn forcing_disk(&self) -> bool {
+        self.reads.to_disk()
+    }
+
+    /// Current logical byte offset of this reader in the joined archive.
+    pub(super) fn position(&self) -> u64 {
+        self.pos
+    }
+
     /// `disk` reads past the system's cache: see [`Reads::from_disk`].
     /// Returns how much was read and whether the system's cache may have
     /// answered the read.

@@ -410,7 +410,10 @@ impl Format for Zip {
         // Safety: the metadata was parsed from this same archive, and workers
         // only read entries below the current truncation point.
         let zip = unsafe {
-            ZipArchive::unsafe_new_with_metadata(self.storage.reader(None), self.meta.clone())
+            ZipArchive::unsafe_new_with_metadata(
+                ZipReadBuf::new(self.storage.reader(None)),
+                self.meta.clone(),
+            )
         };
         let mut passwords = self.passwords.clone();
         if let (Some(passwords), Some(&known)) = (&mut passwords, self.known.get()) {
@@ -492,8 +495,110 @@ fn zip_password_bytes(password: &str) -> Vec<Vec<u8>> {
     out
 }
 
+/// 256 KiB read-ahead buffer for ZIP extraction workers. Cuts per-8 KiB FUSE
+/// `pread64` and `RwLock` round trips by ~32x while immediately dropping its
+/// buffer and reading straight from disk whenever [`storage::Reads::from_disk`]
+/// is active (damage confirmation reads).
+const ZIP_READ_BUF: usize = 256 * 1024;
+
+struct ZipReadBuf {
+    inner: Reader,
+    buf: Vec<u8>,
+    pos: usize,
+    filled: usize,
+}
+
+impl ZipReadBuf {
+    fn new(inner: Reader) -> Self {
+        Self {
+            inner,
+            buf: vec![0u8; ZIP_READ_BUF],
+            pos: 0,
+            filled: 0,
+        }
+    }
+
+    fn logical_pos(&self) -> u64 {
+        self.inner.position() - (self.filled - self.pos) as u64
+    }
+}
+
+impl Read for ZipReadBuf {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.inner.forcing_disk() {
+            if self.pos < self.filled {
+                let logical = self.logical_pos();
+                self.pos = 0;
+                self.filled = 0;
+                self.inner.seek(SeekFrom::Start(logical))?;
+            }
+            return self.inner.read(out);
+        }
+        if self.pos < self.filled {
+            let avail = &self.buf[self.pos..self.filled];
+            let n = avail.len().min(out.len());
+            out[..n].copy_from_slice(&avail[..n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.pos = 0;
+        self.filled = 0;
+        if out.len() >= self.buf.len() {
+            return self.inner.read(out);
+        }
+        let n = self.inner.read(&mut self.buf)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        let take = n.min(out.len());
+        out[..take].copy_from_slice(&self.buf[..take]);
+        self.pos = take;
+        self.filled = n;
+        Ok(take)
+    }
+}
+
+impl Seek for ZipReadBuf {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let forcing_disk = self.inner.forcing_disk();
+        if !forcing_disk && self.filled > 0 {
+            let buf_end = self.inner.position();
+            let buf_start = buf_end - self.filled as u64;
+            let in_window = match to {
+                SeekFrom::Start(p) => Some(p),
+                SeekFrom::Current(d) => (buf_start + self.pos as u64).checked_add_signed(d),
+                SeekFrom::End(_) => None,
+            };
+            if let Some(target) = in_window
+                && target >= buf_start
+                && target <= buf_end
+            {
+                self.pos = (target - buf_start) as usize;
+                return Ok(target);
+            }
+        }
+        let adjusted = match to {
+            SeekFrom::Current(d) => {
+                let target = self
+                    .logical_pos()
+                    .checked_add_signed(d)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad seek"))?;
+                SeekFrom::Start(target)
+            }
+            other => other,
+        };
+        let new_pos = self.inner.seek(adjusted)?;
+        self.pos = 0;
+        self.filled = 0;
+        Ok(new_pos)
+    }
+}
+
 struct ZipWorker {
-    zip: ZipArchive<Reader>,
+    zip: ZipArchive<ZipReadBuf>,
     /// What the password may be in bytes, the one known to be right first.
     passwords: Option<Vec<Vec<u8>>>,
 }

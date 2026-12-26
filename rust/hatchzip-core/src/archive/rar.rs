@@ -2163,7 +2163,7 @@ impl RarWorker<'_> {
             )?);
         }
         let session = self.session.as_mut().expect("opened above");
-        let (tx, rx) = sync_channel::<Msg>(4);
+        let (tx, rx) = sync_channel::<Msg>(16);
         let decoded = thread::scope(|s| {
             let decoder = s.spawn(move || session.decode(index, fmt, tx));
             let mut data = Chunks {
