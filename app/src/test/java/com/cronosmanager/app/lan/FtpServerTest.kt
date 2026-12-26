@@ -238,4 +238,20 @@ class FtpServerTest {
             outDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun pingStaysAliveWhileConnectedAndDetectsPeerStop() = withTempRoot { root ->
+        val server = FtpServer(root = root, port = 0, password = null, readOnly = true, deviceName = "Peer")
+        server.start()
+        val remote = FtpRemote("127.0.0.1", server.boundPort, "", localDeviceName = "Client")
+        try {
+            remote.connect()
+            assertTrue(remote.ping())
+            server.close()
+            assertFalse(remote.ping())
+        } finally {
+            remote.close()
+            runCatching { server.close() }
+        }
+    }
 }
