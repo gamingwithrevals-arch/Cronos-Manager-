@@ -264,11 +264,11 @@ impl Emitter {
         }
     }
 
-    fn emit(&self, event: Value) {
+    fn emit_raw(&self, json_text: &str) {
         let Ok(mut env) = self.vm.attach_current_thread_permanently() else {
             return;
         };
-        let Ok(text) = env.new_string(event.to_string()) else {
+        let Ok(text) = env.new_string(json_text) else {
             return;
         };
         let payload: JObject = text.into();
@@ -281,20 +281,25 @@ impl Emitter {
         let _ = env.delete_local_ref(payload);
     }
 
-    fn emit_throttled(&self, make_event: impl FnOnce() -> Value) {
+    fn emit(&self, event: Value) {
+        self.emit_raw(&event.to_string());
+    }
+
+    fn try_claim_throttle(&self) -> bool {
         let now = self.started.elapsed().as_millis() as u64 + THROTTLE_MS;
         let previous = self.last_progress.load(Ordering::Relaxed);
         if now.saturating_sub(previous) < THROTTLE_MS {
-            return;
+            return false;
         }
-        if self
-            .last_progress
+        self.last_progress
             .compare_exchange(previous, now, Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
-        {
-            return;
+            .is_ok()
+    }
+
+    fn emit_throttled(&self, make_event: impl FnOnce() -> Value) {
+        if self.try_claim_throttle() {
+            self.emit(make_event());
         }
-        self.emit(make_event());
     }
 
     fn phase(&self, phase: &str, message: &str) {
@@ -306,25 +311,31 @@ impl Emitter {
     }
 
     fn progress(&self, done: u64, total: u64) {
-        self.emit_throttled(|| json!({ "type": "progress", "done": done, "total": total }));
+        if self.try_claim_throttle() {
+            let text = format!(r#"{{"type":"progress","done":{done},"total":{total}}}"#);
+            self.emit_raw(&text);
+        }
     }
 
     fn progress_now(&self, done: u64, total: u64) {
-        self.emit(json!({ "type": "progress", "done": done, "total": total }));
+        let text = format!(r#"{{"type":"progress","done":{done},"total":{total}}}"#);
+        self.emit_raw(&text);
     }
 
     fn verify_progress(&self, done: u64, total: u64) {
-        self.emit_throttled(|| {
-            json!({
-                "type": "progress", "phase": "verifying", "done": done, "total": total
-            })
-        });
+        if self.try_claim_throttle() {
+            let text = format!(
+                r#"{{"type":"progress","phase":"verifying","done":{done},"total":{total}}}"#
+            );
+            self.emit_raw(&text);
+        }
     }
 
     fn commit(&self, committed: u64, archive_size: u64) {
-        self.emit(json!({
-            "type": "commit", "committed": committed, "archiveSize": archive_size
-        }));
+        let text = format!(
+            r#"{{"type":"commit","committed":{committed},"archiveSize":{archive_size}}}"#
+        );
+        self.emit_raw(&text);
     }
 }
 
@@ -556,7 +567,7 @@ fn list_inner(cfg: ArchiveConfig) -> Result<Value> {
     let password = cfg.password.as_deref().filter(|value| !value.is_empty());
     let names = parse_name_encoding(cfg.name_encoding.as_deref())?;
     let (job, resuming) = open_readonly(&cfg.archive, password, names)?;
-    let mut entries = Vec::new();
+    let mut entries = Vec::with_capacity(job.item_count().min(MAX_LIST_ENTRIES));
     let mut truncated = false;
     'outer: for item in job.units.iter().rev().flat_map(|unit| &unit.items) {
         if entries.len() >= MAX_LIST_ENTRIES {
