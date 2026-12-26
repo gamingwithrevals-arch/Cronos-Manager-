@@ -213,7 +213,7 @@ fun ArchiveViewerScreen(
     val finished = started && extraction.success && !extraction.running
     val failure = if (started && !extraction.running && !extraction.success) extraction.errorMessage else null
     val blockedInPlace = activeCheck?.inPlaceRefusal != null && !options.keepArchive
-    val canEnableKeep = blockedInPlace && activeCheck != null && !activeCheck.resuming && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
+    val canEnableKeep = blockedInPlace && activeCheck?.resuming != true && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
     val canSuggestShrink = options.keepArchive && activeCheck != null && !activeCheck.plan.fits && activeCheck.inPlaceRefusal == null && !activeCheck.resuming && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
     val canStart = activeCheck != null && activeCheck.plan.fits && !blockedInPlace && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
     var currentDir by remember(path) { mutableStateOf("") }
