@@ -38,8 +38,8 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            val usbVol = VolumeMonitor.listRemovableVolumes(this).firstOrNull { it.isUsb }
-                ?: VolumeMonitor.listRemovableVolumes(this).firstOrNull()
+            val volumes = VolumeMonitor.listRemovableVolumes(this)
+            val usbVol = volumes.firstOrNull { it.isUsb } ?: volumes.firstOrNull()
             BrowseRequests.pending = BrowseRequest(folder = usbVol?.path)
         }
     }

@@ -1,5 +1,7 @@
 package com.cronosmanager.app
 
+import com.cronosmanager.app.data.StorageAnalyzerCache
+import com.cronosmanager.app.data.FileScan
 import com.cronosmanager.app.util.CrashLog
 import com.cronosmanager.app.data.AppPrefs
 import android.app.Application
@@ -26,6 +28,10 @@ class CronosManagerApplication : Application() {
             val evictAll = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
             trimFileThumbCache(evictAll)
             InstalledApps.trimIconCache(evictAll)
+            if (evictAll) {
+                FileScan.clearCaches()
+                StorageAnalyzerCache.invalidate()
+            }
         }
     }
 
@@ -33,6 +39,8 @@ class CronosManagerApplication : Application() {
         super.onLowMemory()
         trimFileThumbCache(evictAll = true)
         InstalledApps.trimIconCache(evictAll = true)
+        FileScan.clearCaches()
+        StorageAnalyzerCache.invalidate()
     }
 
     private fun sweepOrphanedTempFiles() {
@@ -57,7 +65,7 @@ class CronosManagerApplication : Application() {
                             entry.deleteRecursively()
                         }
                         // Prune stale cached SAF/incoming/privileged-open copies older than 24h
-                        entry.isDirectory && (name == "saf" || name == "incoming" || name == "privileged-open" || name == "archive_preview") -> {
+                        entry.isDirectory && (name == "saf" || name == "incoming" || name == "privileged-open" || name == "archive_preview" || name == "lan_share_stage") -> {
                             pruneOldFiles(entry, staleCutoff)
                         }
                     }
