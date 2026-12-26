@@ -17,9 +17,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -76,48 +74,6 @@ fun Modifier.bounceClick(
             onClick = {
                 if (haptic) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
-            },
-        )
-}
-
-/**
- * GPU-only tactile spring press for rows supporting both tap and long-press (120Hz LazyColumn safe).
- */
-@OptIn(ExperimentalFoundationApi::class)
-fun Modifier.bounceCombinedClick(
-    enabled: Boolean = true,
-    pressedScale: Float = 0.982f,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-): Modifier = composed {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val haptics = LocalHapticFeedback.current
-    val active = pressed && enabled && MotionPrefs.enabled
-    val pressProgress by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = 0.72f,
-            stiffness = 540f,
-        ),
-        label = "rowBouncePress",
-    )
-
-    this
-        .graphicsLayer {
-            val s = 1f - (1f - pressedScale) * pressProgress
-            scaleX = s
-            scaleY = s
-            alpha = 1f - 0.14f * pressProgress
-        }
-        .combinedClickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            onClick = onClick,
-            onLongClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onLongClick()
             },
         )
 }

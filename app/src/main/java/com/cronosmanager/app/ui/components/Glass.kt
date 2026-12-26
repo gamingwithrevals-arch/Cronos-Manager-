@@ -980,51 +980,6 @@ fun BackCircle(onClick: () -> Unit) {
 }
 
 @Composable
-fun StatTile(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    valueColor: Color = TextPrimary,
-    icon: ImageVector? = null,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(16.dp))
-            .padding(horizontal = 13.dp, vertical = 11.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = valueColor.copy(alpha = 0.9f),
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                text = label.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            color = valueColor,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
     Row(
         modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp),
