@@ -75,11 +75,6 @@ fun formatBytes(bytes: Long): String {
     }
 }
 
-fun formatSpeed(bytesPerSecond: Double): String {
-    if (bytesPerSecond <= 0.0 || !bytesPerSecond.isFinite()) return "--"
-    return "${formatBytes(bytesPerSecond.toLong())}/s"
-}
-
 fun formatDuration(seconds: Long): String {
     if (seconds <= 0 || seconds == Long.MAX_VALUE) return "--"
     val hours = seconds / 3600
@@ -103,14 +98,8 @@ fun formatTime(millis: Long?): String {
 
 fun fileName(path: String): String = path.substringAfterLast('/').ifEmpty { path }
 
-fun formatPercent(fraction: Float): String =
-    String.format(Locale.US, "%d%%", (fraction.coerceIn(0f, 1f) * 100).toInt())
-
 fun formatCount(value: Int): String =
     String.format(Locale.US, "%,d", value)
-
-fun formatRatio(done: Long, total: Long): String =
-    "${formatBytes(done)} / ${formatBytes(total)}"
 
 fun prettyFormat(format: String): String = when (format.lowercase()) {
     "zip" -> "ZIP"
