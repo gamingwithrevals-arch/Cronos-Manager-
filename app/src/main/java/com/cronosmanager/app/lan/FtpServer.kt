@@ -252,6 +252,7 @@ class FtpServer(
     private val nextSessionId = AtomicInteger(1)
     private val uploadCoordinator = UploadCoordinator()
     private val activityTracker = ServerActivityTracker(onActivity)
+    private val activeSessions = ConcurrentHashMap.newKeySet<FtpSession>()
     private var listener: ServerSocket? = null
     private var workers: ExecutorService? = null
 
@@ -292,26 +293,37 @@ class FtpServer(
                 continue
             }
             val sessionId = nextSessionId.getAndIncrement()
+            val session = FtpSession(
+                sessionId = sessionId,
+                control = client,
+                root = root,
+                requiredPassword = password?.takeIf { it.isNotEmpty() },
+                readOnly = readOnly,
+                serverDeviceName = deviceName,
+                uploads = uploadCoordinator,
+                activity = activityTracker,
+                serverRunning = running,
+            )
+            activeSessions.add(session)
+            if (!running.get()) {
+                activeSessions.remove(session)
+                activeConnections.decrementAndGet()
+                session.shutdown()
+                break
+            }
             try {
                 pool.execute {
                     try {
-                        FtpSession(
-                            sessionId = sessionId,
-                            control = client,
-                            root = root,
-                            requiredPassword = password?.takeIf { it.isNotEmpty() },
-                            readOnly = readOnly,
-                            serverDeviceName = deviceName,
-                            uploads = uploadCoordinator,
-                            activity = activityTracker,
-                        ).run()
+                        session.run()
                     } finally {
+                        activeSessions.remove(session)
                         activeConnections.decrementAndGet()
                     }
                 }
             } catch (_: Exception) {
+                activeSessions.remove(session)
                 activeConnections.decrementAndGet()
-                runCatching { client.close() }
+                session.shutdown()
             }
         }
     }
@@ -319,6 +331,9 @@ class FtpServer(
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         runCatching { listener?.close() }
+        val snapshot = activeSessions.toList()
+        activeSessions.clear()
+        snapshot.forEach { it.shutdown() }
         workers?.shutdownNow()
         activityTracker.clearAll()
         listener = null
@@ -345,6 +360,7 @@ private class FtpSession(
     private val serverDeviceName: String,
     private val uploads: UploadCoordinator,
     private val activity: ServerActivityTracker,
+    private val serverRunning: AtomicBoolean,
 ) {
     private val reader = BufferedReader(InputStreamReader(control.getInputStream(), Charsets.UTF_8))
     private val writer = BufferedWriter(OutputStreamWriter(control.getOutputStream(), Charsets.UTF_8))
@@ -354,7 +370,10 @@ private class FtpSession(
     private var loggedIn = false
     private var failedAuthAttempts = 0
     private var cwd = "/"
+    @Volatile
     private var passive: ServerSocketChannel? = null
+    @Volatile
+    private var activeDataChannel: SocketChannel? = null
     private var renameFrom: File? = null
     private var restartOffset = 0L
 
@@ -363,14 +382,22 @@ private class FtpSession(
     private var speedSampleBytes: Long = 0L
     private var smoothedSpeed: Double = 0.0
 
+    fun shutdown() {
+        runCatching { activeDataChannel?.close() }
+        activeDataChannel = null
+        closePassive()
+        runCatching { control.close() }
+    }
+
     fun run() {
         try {
             control.tcpNoDelay = true
             control.keepAlive = true
             control.soTimeout = CONTROL_IDLE_TIMEOUT_MS
             reply(220, "Cronos Manager LAN share ready")
-            while (true) {
+            while (serverRunning.get()) {
                 val line = reader.readLine() ?: break
+                if (!serverRunning.get()) break
                 val space = line.indexOf(' ')
                 val command = (if (space < 0) line else line.substring(0, space)).uppercase(Locale.ROOT)
                 val argument = if (space < 0) "" else line.substring(space + 1).trim()
@@ -380,8 +407,7 @@ private class FtpSession(
         } finally {
             activeBatch = null
             activity.onPeerDisconnected(sessionId)
-            closePassive()
-            runCatching { control.close() }
+            shutdown()
         }
     }
 
@@ -808,7 +834,7 @@ private class FtpSession(
             }
             var zeroReads = 0
             while (pos < total) {
-                if (Thread.currentThread().isInterrupted) {
+                if (!serverRunning.get() || Thread.currentThread().isInterrupted) {
                     throw IOException("Transfer interrupted")
                 }
                 val chunk = minOf(SENDFILE_CHUNK, total - pos)
@@ -972,14 +998,20 @@ private class FtpSession(
         try {
             server.use { listener ->
                 acceptWithTimeout(listener, DATA_ACCEPT_TIMEOUT_MS).use { channel ->
-                    channel.configureBlocking(true)
-                    val socket = channel.socket()
-                    socket.soTimeout = DATA_READ_TIMEOUT_MS
-                    socket.tcpNoDelay = true
-                    socket.keepAlive = true
-                    runCatching { socket.sendBufferSize = SOCKET_BUFFER }
-                    runCatching { socket.receiveBufferSize = SOCKET_BUFFER }
-                    transfer(channel)
+                    activeDataChannel = channel
+                    try {
+                        if (!serverRunning.get()) throw IOException("Server stopped")
+                        channel.configureBlocking(true)
+                        val socket = channel.socket()
+                        socket.soTimeout = DATA_READ_TIMEOUT_MS
+                        socket.tcpNoDelay = true
+                        socket.keepAlive = true
+                        runCatching { socket.sendBufferSize = SOCKET_BUFFER }
+                        runCatching { socket.receiveBufferSize = SOCKET_BUFFER }
+                        transfer(channel)
+                    } finally {
+                        activeDataChannel = null
+                    }
                 }
             }
             reply(226, done)
@@ -994,7 +1026,7 @@ private class FtpSession(
         val buffer = ByteArray(TRANSFER_BUFFER)
         var total = 0L
         while (true) {
-            if (Thread.currentThread().isInterrupted) throw IOException("Transfer interrupted")
+            if (!serverRunning.get() || Thread.currentThread().isInterrupted) throw IOException("Transfer interrupted")
             val read = input.read(buffer)
             if (read < 0) break
             output.write(buffer, 0, read)
