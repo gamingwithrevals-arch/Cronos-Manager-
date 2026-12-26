@@ -78,6 +78,8 @@ class FtpRemote(
     private val password: String = "",
     private val localDeviceName: String? = null,
 ) : Closeable {
+    private val commandLock = Any()
+    private val closed = AtomicBoolean(false)
     private var client: FTPClient = newClient()
     private var activeBatch: ActiveBatchAnnouncement? = null
 
@@ -93,7 +95,8 @@ class FtpRemote(
         setBufferSize(TRANSFER_BUFFER)
     }
 
-    fun connect() {
+    fun connect() = synchronized(commandLock) {
+        closed.set(false)
         var lastError = IOException("Could not connect.")
         for (attempt in 1..3) {
             client = newClient()
@@ -119,7 +122,7 @@ class FtpRemote(
                 client.setFileType(FTP.BINARY_FILE_TYPE)
                 exchangeDeviceName()
                 activeBatch?.let { sendBatchCommand(it) }
-                return
+                return@synchronized
             } catch (e: AuthRejectedException) {
                 throw e
             } catch (e: IOException) {
@@ -219,17 +222,49 @@ class FtpRemote(
         runCatching { client.sendCommand("SITE", "CRONOS DONE") }
     }
 
+    /**
+     * Lightweight keepalive probe (5 s timeout). Auto-heals a single transient Wi-Fi drop;
+     * returns false once closed or if the peer has stopped Receive mode.
+     */
+    fun ping(): Boolean {
+        if (closed.get()) return false
+        return synchronized(commandLock) {
+            if (closed.get()) return@synchronized false
+            val alive = runCatching {
+                if (!client.isConnected) return@runCatching false
+                client.soTimeout = 5_000
+                try {
+                    client.sendNoOp()
+                } finally {
+                    runCatching { client.soTimeout = 60_000 }
+                }
+            }.getOrDefault(false)
+            if (alive) return@synchronized true
+            if (closed.get()) return@synchronized false
+            runCatching {
+                reconnect()
+                !closed.get() && client.isConnected
+            }.getOrDefault(false)
+        }
+    }
+
     fun sendText(text: String): Boolean {
         val rawBytes = text.toByteArray(Charsets.UTF_8)
         if (rawBytes.isEmpty() || rawBytes.size > 32 * 1024) return false
         val encoded = Base64.getEncoder().encodeToString(rawBytes)
-        return runCatching {
-            val code = client.sendCommand("SITE", "CRONOS TEXT $encoded")
-            FTPReply.isPositiveCompletion(code)
-        }.getOrDefault(false)
+        return synchronized(commandLock) {
+            runCatching {
+                withRetry {
+                    val code = client.sendCommand("SITE", "CRONOS TEXT $encoded")
+                    FTPReply.isPositiveCompletion(code)
+                }
+            }.getOrDefault(false)
+        }
     }
 
-    fun currentDirectory(): String = withRetry { client.printWorkingDirectory() ?: "/" }
+    fun currentDirectory(): String = synchronized(commandLock) {
+        withRetry { client.printWorkingDirectory() ?: "/" }
+    }
 
     fun remoteSize(remotePath: String): Long = runCatching {
         val code = client.sendCommand("SIZE", remotePath)
@@ -238,7 +273,8 @@ class FtpRemote(
         reply.substringAfter(' ', "").trim().toLongOrNull() ?: -1L
     }.getOrDefault(-1L)
 
-    fun list(dir: String): List<RemoteEntry> = withRetry {
+    fun list(dir: String): List<RemoteEntry> = synchronized(commandLock) {
+        withRetry {
         val files = client.listFiles(dir) ?: throw IOException("Could not read $dir")
         files
             .filter {
@@ -252,6 +288,7 @@ class FtpRemote(
             }
             .map { RemoteEntry(it.name, remoteJoin(dir, it.name), it.isDirectory, it.size) }
             .sortedWith(compareBy<RemoteEntry>({ !it.directory }, { it.name.lowercase() }))
+        }
     }
 
     /**
@@ -567,8 +604,10 @@ class FtpRemote(
     }
 
     override fun close() {
-        runCatching { client.logout() }
-        runCatching { client.disconnect() }
+        closed.set(true)
+        val c = client
+        runCatching { c.logout() }
+        runCatching { c.disconnect() }
     }
 
     companion object {
