@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.service.BackgroundCompression
@@ -1030,6 +1031,8 @@ fun FileManagerScreen(
     }
     var showBatch by remember { mutableStateOf(false) }
     var showBatchRename by remember { mutableStateOf(false) }
+    var selectionSingleInfo by remember { mutableStateOf<FileItem?>(null) }
+    var multiInfoItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var batchArchives by remember { mutableStateOf<List<String>>(emptyList()) }
     var batchPasswords by remember { mutableStateOf(emptyPasswords()) }
     var passwordQueue by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -2235,6 +2238,13 @@ fun FileManagerScreen(
                         if (entry != null && !entry.directory) entry.size else 0L
                     }
                 }
+                val knownSelectionMap = remember(dataA.entries, dataB.entries, searchResults) {
+                    val map = HashMap<String, FileItem>(dataA.entries.size + dataB.entries.size + searchResults.size)
+                    for (e in dataA.entries) map[e.path] = e
+                    for (e in dataB.entries) map[e.path] = e
+                    for (e in searchResults) map[e.path] = e
+                    map
+                }
                 SelectionDock(
                     count = sel.selected.size,
                     totalBytes = selectedBytes,
@@ -2254,38 +2264,85 @@ fun FileManagerScreen(
                             message = "Selected ${pluralItems(sel.selected.size)}."
                         }
                     },
+                    onDetails = {
+                        val paths = sel.selected.toList()
+                        if (paths.isEmpty()) {
+                            message = "Tap items to select them first."
+                        } else {
+                            scope.launch {
+                                val resolved = withContext(Dispatchers.IO) {
+                                    paths.map { path ->
+                                        knownSelectionMap[path] ?: run {
+                                            if (SafStorage.isSaf(path)) {
+                                                val info = SafTree.inspectDocument(context, Uri.parse(path))
+                                                FileItem(
+                                                    name = info?.name?.ifBlank { path.substringAfterLast('/') } ?: path.substringAfterLast('/'),
+                                                    path = path,
+                                                    directory = info?.isDirectory == true,
+                                                    size = if (info?.isDirectory == true) 0L else (info?.size ?: 0L),
+                                                    modified = info?.modified ?: 0L,
+                                                    archive = false,
+                                                )
+                                            } else {
+                                                val f = File(path)
+                                                val isDir = f.isDirectory
+                                                FileItem(
+                                                    name = f.name.ifBlank { path },
+                                                    path = path,
+                                                    directory = isDir,
+                                                    size = if (isDir) 0L else f.length().coerceAtLeast(0L),
+                                                    modified = f.lastModified(),
+                                                    archive = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (resolved.size == 1) {
+                                    selectionSingleInfo = resolved[0]
+                                } else if (resolved.size > 1) {
+                                    multiInfoItems = resolved
+                                }
+                            }
+                        }
+                    },
                     onCopy = { if (split) transferSelected(false, destPane) else takeSelection(false) },
                     onMove = { if (split) transferSelected(true, destPane) else takeSelection(true) },
                     canCompare = sel.selected.size == 2 && run {
                         val items = sel.selected.map { path ->
-                            activeData.entries.firstOrNull { it.path == path }?.name ?: File(path).name
+                            knownSelectionMap[path]?.name ?: File(path).name
                         }
                         val allFiles = sel.selected.all { path ->
-                            val entry = activeData.entries.firstOrNull { it.path == path }
-                            entry?.directory != true && (SafStorage.isSaf(path) || File(path).isFile)
+                            val entry = knownSelectionMap[path]
+                            if (entry != null) !entry.directory else SafStorage.isSaf(path)
                         }
                         val bothApks = items.all { isApkFile(it) } && sel.selected.none { SafStorage.isSaf(it) || needsPrivilegedStage(it) }
                         val bothTextSafe = items.none { isKnownBinary(it) }
                         allFiles && (bothApks || bothTextSafe)
                     },
                     onCompare = {
-                        val pair = sel.selected.take(2).map { path ->
-                            activeData.entries.firstOrNull { it.path == path } ?: FileItem(
-                                name = File(path).name,
-                                path = path,
-                                directory = false,
-                                size = File(path).length(),
-                                modified = File(path).lastModified(),
-                                archive = false,
-                            )
-                        }
-                        if (pair.size == 2) {
-                            sel.selecting = false
-                            sel.selected.clear()
-                            if (isApkFile(pair[0].name) && isApkFile(pair[1].name)) {
-                                activeApkCompare = pair[0].path to pair[1].path
-                            } else {
-                                activeDiffPair = pair[0] to pair[1]
+                        val targetPaths = sel.selected.take(2)
+                        scope.launch {
+                            val pair = withContext(Dispatchers.IO) {
+                                targetPaths.map { path ->
+                                    knownSelectionMap[path] ?: FileItem(
+                                        name = File(path).name,
+                                        path = path,
+                                        directory = false,
+                                        size = File(path).length(),
+                                        modified = File(path).lastModified(),
+                                        archive = false,
+                                    )
+                                }
+                            }
+                            if (pair.size == 2) {
+                                sel.selecting = false
+                                sel.selected.clear()
+                                if (isApkFile(pair[0].name) && isApkFile(pair[1].name)) {
+                                    activeApkCompare = pair[0].path to pair[1].path
+                                } else {
+                                    activeDiffPair = pair[0] to pair[1]
+                                }
                             }
                         }
                     },
@@ -3275,6 +3332,23 @@ fun FileManagerScreen(
             }
         }
     }
+
+    selectionSingleInfo?.let { item ->
+        InfoDialog(
+            item = item,
+            onCopied = { message = it },
+            onChanged = { refresh++ },
+            onDismiss = { selectionSingleInfo = null },
+        )
+    }
+
+    if (multiInfoItems.isNotEmpty()) {
+        MultiDetailsSheet(
+            items = multiInfoItems,
+            onCopied = { message = it },
+            onDismiss = { multiInfoItems = emptyList() },
+        )
+    }
 }
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -3965,8 +4039,12 @@ private fun SearchPanel(
         if (typed.startsWith("/")) {
             Text("Jump to folder", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
             Spacer(Modifier.height(6.dp))
-            val elevated = PrivilegedFileAccess.canUseElevatedAccess()
-            val exact = File(typed).takeIf { (it.isDirectory && insideRoot(it.absolutePath)) || elevated }
+            val exact by produceState<File?>(initialValue = null, typed) {
+                value = withContext(Dispatchers.IO) {
+                    val elevated = PrivilegedFileAccess.canUseElevatedAccess()
+                    File(typed).takeIf { (it.isDirectory && insideRoot(it.absolutePath)) || elevated }
+                }
+            }
             if (exact != null) {
                 val label = exact.name.ifBlank { "/" }
                 SearchRow(Icons.Rounded.FolderOpen, "Go to $label", exact.absolutePath) { onPickPath(exact.absolutePath) }
@@ -4779,6 +4857,7 @@ private fun SelectionDock(
     sideLabel: String,
     canCompare: Boolean,
     onSelectAll: () -> Unit,
+    onDetails: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
     onCompare: () -> Unit,
@@ -4810,12 +4889,14 @@ private fun SelectionDock(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(CronosCyan.copy(alpha = 0.16f))
                     .border(0.8.dp, CronosCyan.copy(alpha = 0.36f), RoundedCornerShape(50))
+                    .bounceClick(enabled = hasSelection, pressedScale = 0.94f) { trigger(onDetails) }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "$count selected",
@@ -4823,6 +4904,15 @@ private fun SelectionDock(
                     color = CronosCyan,
                     fontWeight = FontWeight.Bold,
                 )
+                if (hasSelection) {
+                    Spacer(Modifier.width(5.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Selection properties",
+                        tint = CronosCyan,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
             }
             if (totalBytes > 0L) {
                 Spacer(Modifier.width(8.dp))
@@ -4913,13 +5003,24 @@ private fun SelectionDock(
             )
         }
 
-        // Expandable secondary actions row (Rename / Pack / Extract / Compare)
+        // Expandable secondary actions row (Details / Rename / Pack / Extract / Diff)
         if (showMore) {
             Spacer(Modifier.height(7.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                SelectionActionTile(
+                    icon = Icons.Rounded.Info,
+                    label = "Details",
+                    tint = CronosCyan,
+                    enabled = hasSelection,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMore = false
+                        trigger(onDetails)
+                    },
+                )
                 SelectionActionTile(
                     icon = Icons.Rounded.Edit,
                     label = "Rename",
@@ -5539,9 +5640,13 @@ private fun InfoDialog(
         val liveMeasure by liveMeasureFlow.collectAsState()
         val m = liveMeasure
         val scanning = scanningState.value
-        val resolvedLocalForHash = remember(item.path, d?.path) {
+        val resolvedLocalForHash by produceState<String?>(initialValue = null, item.path, item.directory, d?.path) {
             val candidate = d?.path ?: item.path
-            if (!item.directory && !SafStorage.isSaf(candidate) && File(candidate).canRead()) candidate else null
+            value = if (!item.directory && !SafStorage.isSaf(candidate)) {
+                withContext(Dispatchers.IO) { if (File(candidate).canRead()) candidate else null }
+            } else {
+                null
+            }
         }
         val canHash = resolvedLocalForHash != null
         val checksums by produceState<FileChecksums?>(initialValue = null, resolvedLocalForHash) {
@@ -5894,6 +5999,302 @@ private fun InfoDialog(
         }
         Spacer(Modifier.height(14.dp))
         SecondaryButton("Close", Modifier.fillMaxWidth(), onClick = onDismiss)
+    }
+}
+
+private data class MultiMeasureSnapshot(
+    val totalBytes: Long = 0L,
+    val totalFiles: Int = 0,
+    val totalFolders: Int = 0,
+    val itemSizes: Map<String, Long> = emptyMap(),
+    val scanning: Boolean = true,
+)
+
+@Composable
+private fun MultiDetailsSheet(
+    items: List<FileItem>,
+    onCopied: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val initialSizes = remember(items) {
+        val map = LinkedHashMap<String, Long>(items.size)
+        for (entry in items) {
+            if (!entry.directory && entry.size > 0L) {
+                map[entry.path] = entry.size
+            } else if (entry.directory) {
+                FolderSizeCache.cached(entry.path, entry.modified)?.let { map[entry.path] = it }
+            }
+        }
+        map
+    }
+    val initialBytes = remember(initialSizes) { initialSizes.values.sum() }
+    val selectedFoldersCount = remember(items) { items.count { it.directory } }
+    val selectedFilesCount = items.size - selectedFoldersCount
+    val snapshotFlow = remember(items) {
+        MutableStateFlow(
+            MultiMeasureSnapshot(
+                totalBytes = initialBytes,
+                totalFiles = selectedFilesCount,
+                totalFolders = selectedFoldersCount,
+                itemSizes = initialSizes,
+                scanning = true,
+            ),
+        )
+    }
+
+    LaunchedEffect(items) {
+        val job = currentCoroutineContext()[Job]
+        val cancelled: () -> Boolean = { job?.isActive == false }
+        var doneBytes = 0L
+        var doneFiles = 0
+        var doneFolders = 0
+        val sizes = LinkedHashMap<String, Long>(items.size)
+        for ((k, v) in initialSizes) sizes[k] = v
+        try {
+            withContext(Dispatchers.IO) {
+                for (entry in items) {
+                    if (cancelled()) break
+                    val isSaf = SafStorage.isSaf(entry.path)
+                    if (!entry.directory) {
+                        val sz = when {
+                            entry.size > 0L -> entry.size
+                            isSaf -> SafTree.inspectDocument(context, Uri.parse(entry.path))?.size ?: 0L
+                            PrivilegedFileAccess.supports(entry.path) ->
+                                PrivilegedFileAccess.quickDetails(entry.path)?.size ?: 0L
+                            else -> File(entry.path).length().coerceAtLeast(0L)
+                        }
+                        doneBytes += sz
+                        doneFiles += 1
+                        sizes[entry.path] = sz
+                        snapshotFlow.value = MultiMeasureSnapshot(
+                            totalBytes = doneBytes,
+                            totalFiles = doneFiles,
+                            totalFolders = doneFolders,
+                            itemSizes = sizes.toMap(),
+                            scanning = true,
+                        )
+                    } else {
+                        doneFolders += 1
+                        val baseBytes = doneBytes
+                        val baseFiles = doneFiles
+                        val baseFolders = doneFolders
+                        val onPartial: (FolderMeasure) -> Unit = { partial ->
+                            sizes[entry.path] = partial.bytes
+                            snapshotFlow.value = MultiMeasureSnapshot(
+                                totalBytes = baseBytes + partial.bytes,
+                                totalFiles = baseFiles + partial.files,
+                                totalFolders = baseFolders + partial.folders,
+                                itemSizes = sizes.toMap(),
+                                scanning = true,
+                            )
+                        }
+                        val measured = when {
+                            isSaf -> SafTree.measureFolder(
+                                context = context,
+                                docUri = Uri.parse(entry.path),
+                                isCancelled = cancelled,
+                                onProgress = onPartial,
+                            )
+                            PrivilegedFileAccess.supports(entry.path) ->
+                                PrivilegedFileAccess.measureFolder(entry.path) ?: FolderMeasure(0L, 0, 0)
+                            File(entry.path).let { it.isDirectory && it.canRead() } -> FileTools.measureFolderStreaming(
+                                dir = File(entry.path),
+                                isCancelled = cancelled,
+                                onProgress = onPartial,
+                            )
+                            PrivilegedFileAccess.canUseElevatedAccess() ->
+                                PrivilegedFileAccess.measureFolder(entry.path) ?: FolderMeasure(0L, 0, 0)
+                            else -> FolderMeasure(0L, 0, 0)
+                        }
+                        if (!cancelled()) {
+                            doneBytes += measured.bytes
+                            doneFiles += measured.files
+                            doneFolders += measured.folders
+                            sizes[entry.path] = measured.bytes
+                            FolderSizeCache.put(entry.path, entry.modified, measured.bytes)
+                            snapshotFlow.value = MultiMeasureSnapshot(
+                                totalBytes = doneBytes,
+                                totalFiles = doneFiles,
+                                totalFolders = doneFolders,
+                                itemSizes = sizes.toMap(),
+                                scanning = true,
+                            )
+                        }
+                    }
+                }
+            }
+        } finally {
+            snapshotFlow.value = snapshotFlow.value.copy(scanning = false)
+        }
+    }
+
+    val snap by snapshotFlow.collectAsState()
+    val sizeText = when {
+        snap.scanning && snap.totalBytes > 0L -> "${formatBytes(snap.totalBytes)}…"
+        snap.scanning -> "Calculating…"
+        else -> formatBytes(snap.totalBytes)
+    }
+    val contentsText = buildString {
+        val fLabel = if (snap.totalFiles == 1) "1 file" else "${snap.totalFiles} files"
+        val dLabel = if (snap.totalFolders == 1) "1 dir" else "${snap.totalFolders} dirs"
+        when {
+            snap.totalFiles > 0 && snap.totalFolders > 0 -> append("$fLabel · $dLabel")
+            snap.totalFolders > 0 -> append(dLabel)
+            else -> append(fLabel)
+        }
+    }
+    val selectionSummary = buildString {
+        if (selectedFoldersCount > 0) {
+            append(if (selectedFoldersCount == 1) "1 folder" else "$selectedFoldersCount folders")
+        }
+        if (selectedFilesCount > 0) {
+            if (isNotEmpty()) append(" · ")
+            append(if (selectedFilesCount == 1) "1 file" else "$selectedFilesCount files")
+        }
+    }
+
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(CronosCyan.copy(alpha = 0.14f))
+                    .border(0.8.dp, CronosCyan.copy(alpha = 0.30f), RoundedCornerShape(13.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Info, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${items.size} items selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = selectionSummary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                )
+            }
+            if (snap.scanning) {
+                CircularProgressIndicator(
+                    color = CronosCyan,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PropStatTile(
+                label = "Total size",
+                value = sizeText,
+                accent = CronosCyan,
+                modifier = Modifier.weight(1f),
+            )
+            PropStatTile(
+                label = "Contents",
+                value = contentsText,
+                accent = CronosBlue,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "SELECTED ITEMS",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 72.dp, max = 230.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(items, key = { it.path }) { entry ->
+                val measuredSize = snap.itemSizes[entry.path]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(GlassWhite.copy(alpha = 0.05f))
+                        .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FileThumb(item = entry, size = 32.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (entry.directory) "Folder" else entry.name.substringAfterLast('.', "File").uppercase().take(8),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = when {
+                            measuredSize != null -> formatBytes(measuredSize)
+                            snap.scanning -> "…"
+                            else -> "0 B"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (measuredSize != null) CronosCyan else TextSecondary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SecondaryButton(
+                text = "Copy",
+                icon = Icons.Rounded.ContentCopy,
+                modifier = Modifier.weight(0.42f),
+                onClick = {
+                    val summary = buildString {
+                        append("${items.size} items · ${formatBytes(snap.totalBytes)} ($contentsText)")
+                        for (entry in items) {
+                            val sz = snap.itemSizes[entry.path]?.let(::formatBytes) ?: "—"
+                            append("\n• ${entry.name} — $sz")
+                        }
+                    }
+                    clipboard.setText(AnnotatedString(summary))
+                    onCopied("Copied selection summary.")
+                },
+            )
+            PrimaryButton(
+                text = "Close",
+                modifier = Modifier.weight(0.58f),
+                onClick = onDismiss,
+            )
+        }
     }
 }
 
