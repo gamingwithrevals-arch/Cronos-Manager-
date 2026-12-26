@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.delay
+import androidx.activity.compose.BackHandler
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import android.Manifest
@@ -162,6 +164,22 @@ import kotlinx.coroutines.withContext
 private enum class ShareTab { Send, Receive }
 private enum class PickerModal { Images, Videos, Apps, Files, Text }
 
+private data class ShareConfirmCopy(
+    val title: String,
+    val body: String,
+    val stay: String,
+    val proceed: String,
+    val glow: Color,
+)
+
+private sealed interface ShareConfirmAction {
+    data class SwitchToReceive(val activeTransfer: Boolean) : ShareConfirmAction
+    data class SwitchToSend(val activeTransfer: Boolean, val peerCount: Int) : ShareConfirmAction
+    data class StopReceiving(val activeTransfer: Boolean, val peerCount: Int) : ShareConfirmAction
+    data object DisconnectActiveTransfer : ShareConfirmAction
+    data class LeaveScreen(val activeTransfer: Boolean) : ShareConfirmAction
+}
+
 private const val LAN_PREFS = "cronoszip.lan"
 private const val KEY_LAST_HOST = "last_host"
 private const val KEY_LAST_PORT = "last_port"
@@ -203,6 +221,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
     var activePicker by remember { mutableStateOf<PickerModal?>(null) }
     var pinPromptPeer by remember { mutableStateOf<DiscoveredPeer?>(null) }
     var pinPromptValue by remember { mutableStateOf("") }
+    var confirmAction by remember { mutableStateOf<ShareConfirmAction?>(null) }
 
     var busy by remember { mutableStateOf(false) }
     var stagingApps by remember { mutableStateOf(false) }
@@ -243,6 +262,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
 
     var remote by remember { mutableStateOf<FtpRemote?>(null) }
     var peerDeviceName by remember { mutableStateOf<String?>(null) }
+    var peerReadOnly by remember { mutableStateOf(false) }
     var remotePath by remember { mutableStateOf("/") }
     var remoteEntries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
     var saveDestination by remember { mutableStateOf(LanTransfer.inbox()) }
@@ -284,6 +304,29 @@ fun LanTransferScreen(onBack: () -> Unit) {
         }
     }
 
+    // Keep idle paired control channel warm & detect cleanly if peer stops Receive mode
+    LaunchedEffect(remote) {
+        val open = remote ?: return@LaunchedEffect
+        while (true) {
+            delay(25_000L)
+            if (remote !== open) break
+            if (bgTransfer.active || busy) continue
+            val ok = withContext(Dispatchers.IO) { open.ping() }
+            if (!ok && remote === open) {
+                val droppedLabel = peerDeviceName ?: host
+                remote = null
+                peerDeviceName = null
+                peerReadOnly = false
+                remoteEntries = emptyList()
+                showRemoteBrowse = false
+                closeRemoteAsync(open)
+                note = "$droppedLabel disconnected."
+                noteIsError = true
+                break
+            }
+        }
+    }
+
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     fun postNote(message: String, error: Boolean = false) {
@@ -320,6 +363,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
         targetHost: String = host,
         targetPort: String = portText,
         targetPassword: String = connectPassword,
+        knownReadOnly: Boolean = false,
     ) = runTask {
         val cleanHost = targetHost.trim().removePrefix("ftp://").substringAfterLast("@").substringBefore(":")
         val port = targetPort.trim().toIntOrNull() ?: throw IOException("Port must be a number.")
@@ -334,6 +378,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
         remote?.let { closeRemoteAsync(it) }
         remote = connected
         peerDeviceName = connected.peerDeviceName
+        peerReadOnly = knownReadOnly || nearbyPeers.firstOrNull { it.host == cleanHost }?.readOnly == true
         val start = withContext(Dispatchers.IO) { connected.currentDirectory() }
         loadRemoteFolder(start)
         postNote("Connected to ${connected.peerDeviceName ?: cleanHost}")
@@ -343,9 +388,75 @@ fun LanTransferScreen(onBack: () -> Unit) {
         remote?.let { closeRemoteAsync(it) }
         remote = null
         peerDeviceName = null
+        peerReadOnly = false
         remoteEntries = emptyList()
         showRemoteBrowse = false
         note = null
+    }
+
+    fun requestSwitchTab(target: ShareTab) {
+        if (tab == target) return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (target == ShareTab.Receive) {
+            when {
+                bgTransfer.active || stagingApps -> confirmAction = ShareConfirmAction.SwitchToReceive(activeTransfer = true)
+                remote != null -> confirmAction = ShareConfirmAction.SwitchToReceive(activeTransfer = false)
+                else -> tab = ShareTab.Receive
+            }
+        } else {
+            when {
+                hasServerTransfer -> confirmAction = ShareConfirmAction.SwitchToSend(
+                    activeTransfer = true,
+                    peerCount = serverActivity.connectedPeers,
+                )
+                status.running -> confirmAction = ShareConfirmAction.SwitchToSend(
+                    activeTransfer = false,
+                    peerCount = serverActivity.connectedPeers,
+                )
+                else -> tab = ShareTab.Send
+            }
+        }
+    }
+
+    fun requestStopReceiving() {
+        if (hasServerTransfer || serverActivity.connectedPeers > 0) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            confirmAction = ShareConfirmAction.StopReceiving(
+                activeTransfer = hasServerTransfer,
+                peerCount = serverActivity.connectedPeers,
+            )
+        } else {
+            LanServerService.stop(context)
+        }
+    }
+
+    fun requestDisconnect() {
+        if (bgTransfer.active || stagingApps) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            confirmAction = ShareConfirmAction.DisconnectActiveTransfer
+        } else {
+            disconnect()
+        }
+    }
+
+    fun requestBack() {
+        when {
+            showScanner -> showScanner = false
+            confirmAction != null -> confirmAction = null
+            bgTransfer.active || stagingApps -> {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                confirmAction = ShareConfirmAction.LeaveScreen(activeTransfer = true)
+            }
+            remote != null -> {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                confirmAction = ShareConfirmAction.LeaveScreen(activeTransfer = false)
+            }
+            else -> onBack()
+        }
+    }
+
+    BackHandler(enabled = showScanner || confirmAction != null || remote != null || bgTransfer.active || stagingApps) {
+        requestBack()
     }
 
     fun addStaged(items: List<StagedShareItem>) {
@@ -483,7 +594,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
             ScreenHeader(
                 title = "Cronos Share",
                 subtitle = "Local device-to-device sharing",
-                onBack = onBack,
+                onBack = { requestBack() },
             )
 
             if (!storageOk) {
@@ -522,12 +633,16 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
                 )
                 Row(Modifier.fillMaxWidth()) {
-                    ModePill("Send", tab == ShareTab.Send, Modifier.weight(1f)) { tab = ShareTab.Send }
+                    ModePill(
+                        label = if (remote != null || bgTransfer.active) "Send · Live" else "Send",
+                        selected = tab == ShareTab.Send,
+                        modifier = Modifier.weight(1f),
+                    ) { requestSwitchTab(ShareTab.Send) }
                     ModePill(
                         label = if (status.running) "Receive · Live" else "Receive",
                         selected = tab == ShareTab.Receive,
                         modifier = Modifier.weight(1f),
-                    ) { tab = ShareTab.Receive }
+                    ) { requestSwitchTab(ShareTab.Receive) }
                 }
             }
 
@@ -719,10 +834,14 @@ fun LanTransferScreen(onBack: () -> Unit) {
                             if (remote != null) {
                                 Spacer(Modifier.height(12.dp))
                                 PrimaryButton(
-                                    text = if (stagingApps) "Preparing apps…" else "Send to ${peerDeviceName ?: host}",
+                                    text = when {
+                                        peerReadOnly -> "Peer is Download only"
+                                        stagingApps -> "Preparing apps…"
+                                        else -> "Send to ${peerDeviceName ?: host}"
+                                    },
                                     icon = Icons.Rounded.Send,
                                     modifier = Modifier.fillMaxWidth(),
-                                    enabled = !isTransferBusy,
+                                    enabled = !isTransferBusy && !peerReadOnly,
                                     onClick = { sendStagedQueue() },
                                 )
                             }
@@ -743,11 +862,13 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         }
                         Spacer(Modifier.width(6.dp))
                         TinyCircleAction(Icons.Rounded.QrCodeScanner, "Scan QR", tint = CronosCyan) {
-                            openQrScanner()
+                            if (isTransferBusy) postNote("Wait for the active transfer to finish first.", error = true)
+                            else openQrScanner()
                         }
                         Spacer(Modifier.width(6.dp))
                         TinyCircleAction(Icons.Rounded.Lan, "Connect by IP") {
-                            showManualConnect = true
+                            if (isTransferBusy) postNote("Wait for the active transfer to finish first.", error = true)
+                            else showManualConnect = true
                         }
                     }
 
@@ -780,14 +901,20 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(Modifier.size(7.dp).clip(CircleShape).background(Success))
                                         Spacer(Modifier.width(5.dp))
-                                        Text("Connected · $host", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                        Text(
+                                            text = if (peerReadOnly) "Connected · $host · Download only" else "Connected · $host",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (peerReadOnly) Warning else TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
-                                GlassChip(text = "Disconnect") { disconnect() }
+                                GlassChip(text = "Disconnect") { requestDisconnect() }
                             }
                             Spacer(Modifier.height(12.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                if (stagedItems.isNotEmpty()) {
+                                if (stagedItems.isNotEmpty() && !peerReadOnly) {
                                     PrimaryButton(
                                         text = "Send (${stagedItems.size})",
                                         icon = Icons.Rounded.Send,
@@ -795,19 +922,32 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                         enabled = !isTransferBusy,
                                         onClick = { sendStagedQueue() },
                                     )
+                                    SecondaryButton(
+                                        text = "Get files",
+                                        icon = Icons.Rounded.Download,
+                                        modifier = Modifier.weight(1f),
+                                        enabled = !busy,
+                                        onClick = {
+                                            showRemoteBrowse = true
+                                            if (remoteEntries.isEmpty()) {
+                                                runTask { loadRemoteFolder(remotePath) }
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    PrimaryButton(
+                                        text = "Get files",
+                                        icon = Icons.Rounded.Download,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = !busy,
+                                        onClick = {
+                                            showRemoteBrowse = true
+                                            if (remoteEntries.isEmpty()) {
+                                                runTask { loadRemoteFolder(remotePath) }
+                                            }
+                                        },
+                                    )
                                 }
-                                SecondaryButton(
-                                    text = "Get files",
-                                    icon = Icons.Rounded.Download,
-                                    modifier = Modifier.weight(1f),
-                                    enabled = !busy,
-                                    onClick = {
-                                        showRemoteBrowse = true
-                                        if (remoteEntries.isEmpty()) {
-                                            runTask { loadRemoteFolder(remotePath) }
-                                        }
-                                    },
-                                )
                             }
                         }
                     }
@@ -826,12 +966,12 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .bounceClick(enabled = !busy, pressedScale = 0.98f) {
+                                            .bounceClick(enabled = !isTransferBusy, pressedScale = 0.98f) {
                                                 if (peer.pinRequired) {
                                                     pinPromptValue = ""
                                                     pinPromptPeer = peer
                                                 } else {
-                                                    connectNow(peer.host, peer.port.toString(), "")
+                                                    connectNow(peer.host, peer.port.toString(), "", knownReadOnly = peer.readOnly)
                                                 }
                                             },
                                         verticalAlignment = Alignment.CenterVertically,
@@ -901,6 +1041,31 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                     enabled = !busy,
                                     onClick = { showManualConnect = true },
                                 )
+                            }
+                            if (host.isNotBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(GlassWhite.copy(alpha = 0.05f))
+                                        .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(12.dp))
+                                        .bounceClick(enabled = !busy, pressedScale = 0.98f) { connectNow() }
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, null, tint = CronosCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Reconnect last device ($host)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(Icons.Rounded.ChevronRight, null, tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -1054,7 +1219,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                                 }
                             }
                             Spacer(Modifier.height(14.dp))
-                            SecondaryButton("Stop Receiving", Modifier.fillMaxWidth()) { LanServerService.stop(context) }
+                            SecondaryButton("Stop Receiving", Modifier.fillMaxWidth()) { requestStopReceiving() }
                         } else {
                             Spacer(Modifier.height(14.dp))
                             Column(
@@ -1246,9 +1411,162 @@ fun LanTransferScreen(onBack: () -> Unit) {
                         enabled = pinPromptValue.isNotBlank() && !busy,
                         onClick = {
                             val pin = pinPromptValue.trim()
+                            val ro = targetPeer.readOnly
                             pinPromptPeer = null
-                            connectNow(targetPeer.host, targetPeer.port.toString(), pin)
+                            connectNow(targetPeer.host, targetPeer.port.toString(), pin, knownReadOnly = ro)
                         },
+                    )
+                }
+            }
+        }
+
+
+        confirmAction?.let { pending ->
+            val peerLabel = peerDeviceName ?: host.ifBlank { "this device" }
+            val activeRx = serverActivity.activeTransfer
+            val (sheetTitle, sheetBody, stayLabel, proceedLabel, sheetGlow) = when (pending) {
+                is ShareConfirmAction.SwitchToReceive -> if (pending.activeTransfer) {
+                    ShareConfirmCopy(
+                        title = "Transfer in progress",
+                        body = "You're actively transferring files with $peerLabel. Switching to Receive will cancel the transfer and halt the connection. Are you sure?",
+                        stay = "Keep going",
+                        proceed = "Cancel & switch",
+                        glow = Danger,
+                    )
+                } else {
+                    ShareConfirmCopy(
+                        title = "Switch to Receive?",
+                        body = "You're connected to $peerLabel. Switching to Receive will halt this connection. Are you sure?",
+                        stay = "Stay connected",
+                        proceed = "Switch",
+                        glow = Warning,
+                    )
+                }
+                is ShareConfirmAction.SwitchToSend -> if (pending.activeTransfer) {
+                    val who = activeRx?.peerName ?: "A connected device"
+                    val what = activeRx?.title ?: "files"
+                    ShareConfirmCopy(
+                        title = "Transfer in progress",
+                        body = "$who is currently transferring $what. Switching to Send will halt Receive mode and cancel it. Are you sure?",
+                        stay = "Keep receiving",
+                        proceed = "Stop & switch",
+                        glow = Danger,
+                    )
+                } else if (pending.peerCount > 0) {
+                    val names = serverActivity.peerNames.joinToString(", ").ifBlank {
+                        if (pending.peerCount == 1) "1 device" else "${pending.peerCount} devices"
+                    }
+                    ShareConfirmCopy(
+                        title = "Switch to Send?",
+                        body = "You're connected with $names. Switching to Send will halt Receive mode and disconnect them. Are you sure?",
+                        stay = "Stay live",
+                        proceed = "Stop & switch",
+                        glow = Warning,
+                    )
+                } else {
+                    ShareConfirmCopy(
+                        title = "Switch to Send?",
+                        body = "Receive mode is live right now. Switching to Send will stop receiving. Are you sure?",
+                        stay = "Stay live",
+                        proceed = "Stop & switch",
+                        glow = Warning,
+                    )
+                }
+                is ShareConfirmAction.StopReceiving -> if (pending.activeTransfer) {
+                    val who = activeRx?.peerName ?: "A connected device"
+                    ShareConfirmCopy(
+                        title = "Stop active transfer?",
+                        body = "$who is transferring files right now. Stopping Receive mode will halt the transfer immediately. Are you sure?",
+                        stay = "Keep receiving",
+                        proceed = "Stop anyway",
+                        glow = Danger,
+                    )
+                } else {
+                    val names = serverActivity.peerNames.joinToString(", ").ifBlank {
+                        if (pending.peerCount == 1) "1 device" else "${pending.peerCount} devices"
+                    }
+                    ShareConfirmCopy(
+                        title = "Stop receiving?",
+                        body = "Connected with $names. Stopping now will disconnect them. Are you sure?",
+                        stay = "Stay live",
+                        proceed = "Stop",
+                        glow = Warning,
+                    )
+                }
+                ShareConfirmAction.DisconnectActiveTransfer -> ShareConfirmCopy(
+                    title = "Cancel active transfer?",
+                    body = "You're transferring files with $peerLabel. Disconnecting now will cancel the transfer. Are you sure?",
+                    stay = "Keep going",
+                    proceed = "Cancel & disconnect",
+                    glow = Danger,
+                )
+                is ShareConfirmAction.LeaveScreen -> if (pending.activeTransfer) {
+                    ShareConfirmCopy(
+                        title = "Leave Cronos Share?",
+                        body = "Your transfer will continue in the background, but leaving will close the live pairing with $peerLabel. Are you sure?",
+                        stay = "Stay here",
+                        proceed = "Leave",
+                        glow = Warning,
+                    )
+                } else {
+                    ShareConfirmCopy(
+                        title = "Leave Cronos Share?",
+                        body = "You're connected to $peerLabel. Leaving will halt this connection. Are you sure?",
+                        stay = "Stay connected",
+                        proceed = "Disconnect & leave",
+                        glow = Warning,
+                    )
+                }
+            }
+
+            CronosBottomSheet(onDismissRequest = { confirmAction = null }, glow = sheetGlow) {
+                Text(
+                    text = sheetTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = sheetBody,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton(
+                        text = proceedLabel,
+                        modifier = Modifier.weight(0.95f),
+                        onClick = {
+                            confirmAction = null
+                            when (pending) {
+                                is ShareConfirmAction.SwitchToReceive -> {
+                                    if (pending.activeTransfer) LanTransferManager.cancel()
+                                    disconnect()
+                                    tab = ShareTab.Receive
+                                }
+                                is ShareConfirmAction.SwitchToSend -> {
+                                    LanServerService.stop(context)
+                                    tab = ShareTab.Send
+                                }
+                                is ShareConfirmAction.StopReceiving -> {
+                                    LanServerService.stop(context)
+                                }
+                                ShareConfirmAction.DisconnectActiveTransfer -> {
+                                    LanTransferManager.cancel()
+                                    disconnect()
+                                }
+                                is ShareConfirmAction.LeaveScreen -> {
+                                    disconnect()
+                                    onBack()
+                                }
+                            }
+                        },
+                    )
+                    PrimaryButton(
+                        text = stayLabel,
+                        modifier = Modifier.weight(1.05f),
+                        onClick = { confirmAction = null },
                     )
                 }
             }
@@ -1272,6 +1590,7 @@ fun LanTransferScreen(onBack: () -> Unit) {
                     showScanner = false
                     val parsed = parseLanQrTarget(payload, LanShare.DEFAULT_PORT)
                     if (parsed != null) {
+                        if (status.running) LanServerService.stop(context)
                         tab = ShareTab.Send
                         connectNow(parsed.host, parsed.port.toString(), parsed.password.orEmpty())
                     } else {

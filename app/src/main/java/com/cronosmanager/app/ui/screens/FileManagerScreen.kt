@@ -2379,9 +2379,20 @@ fun FileManagerScreen(
                             sel.selected.any { needsPrivilegedStage(it) } || needsPrivilegedStage(activePane.path) ->
                                 message = "Copy protected files to internal storage first to compress."
                             else -> {
-                                zipInputs = sel.selected.filter { !SafStorage.isSaf(it) }
+                                val localInputs = sel.selected.filter { !SafStorage.isSaf(it) }
+                                zipInputs = localInputs
                                 zipDestDir = activePane.path
-                                zipName = "Archive.zip"
+                                val suggestedBase = when {
+                                    localInputs.size == 1 -> {
+                                        val entry = knownSelectionMap[localInputs[0]]
+                                        val rawName = entry?.name ?: File(localInputs[0]).name
+                                        if (entry?.directory == true) rawName else rawName.substringBeforeLast('.').ifBlank { rawName }
+                                    }
+                                    activePane.path != root && !SafStorage.isSaf(activePane.path) ->
+                                        File(activePane.path).name
+                                    else -> "Archive"
+                                }.trim().ifBlank { "Archive" }
+                                zipName = "$suggestedBase.zip"
                                 showCompress = true
                             }
                         }

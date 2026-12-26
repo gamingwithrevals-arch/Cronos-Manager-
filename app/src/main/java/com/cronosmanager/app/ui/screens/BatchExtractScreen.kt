@@ -302,6 +302,8 @@ fun BatchExtractScreen(
         !plan.fits -> "Not enough free space — disable Keep archives or remove an item."
         else -> null
     }
+    val canFlipKeepOn = !running && !checking && !finished && plan != null && plan.readyCount == 0 && plan.needsKeepCount > 0 && !keepArchive
+    val canFlipShrink = !running && !checking && !finished && plan != null && !plan.fits && keepArchive
     val canStart = !running && !checking && plan != null && plan.fits && plan.readyCount > 0
 
     val rootMod = if (asPopup) {
@@ -526,6 +528,9 @@ fun BatchExtractScreen(
             else -> PrimaryButton(
                 text = when {
                     checking -> "Checking space ($checkedCount/${activePaths.size})…"
+                    canFlipKeepOn -> "Enable Keep archive (${plan?.needsKeepCount ?: 0})"
+                    canFlipShrink -> "Use Shrink-in-Place"
+                    plan != null && !plan.fits -> "Not enough space"
                     plan != null && plan.readyCount > 0 ->
                         if (keepArchive) "Extract & keep ${plan.readyCount} archives"
                         else "Extract ${plan.readyCount} archives"
@@ -533,21 +538,27 @@ fun BatchExtractScreen(
                 },
                 icon = Icons.Rounded.Upload,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = canStart,
+                enabled = canStart || canFlipKeepOn || canFlipShrink,
                 onClick = {
-                    if (!batch.running && batch.items.isNotEmpty()) {
-                        BatchExtractor.clear()
+                    when {
+                        canFlipKeepOn -> keepArchive = true
+                        canFlipShrink -> keepArchive = false
+                        else -> {
+                            if (!batch.running && batch.items.isNotEmpty()) {
+                                BatchExtractor.clear()
+                            }
+                            BatchExtractRequest.paths = activePaths
+                            BatchExtractRequest.passwords = passwords
+                            started = true
+                            BatchExtractor.start(
+                                paths = activePaths,
+                                keepArchive = keepArchive,
+                                keepFree = keepFree,
+                                verifyFirst = verifyFirst,
+                                passwords = passwords,
+                            )
+                        }
                     }
-                    BatchExtractRequest.paths = activePaths
-                    BatchExtractRequest.passwords = passwords
-                    started = true
-                    BatchExtractor.start(
-                        paths = activePaths,
-                        keepArchive = keepArchive,
-                        keepFree = keepFree,
-                        verifyFirst = verifyFirst,
-                        passwords = passwords,
-                    )
                 },
             )
         }

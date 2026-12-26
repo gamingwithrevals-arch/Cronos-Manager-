@@ -213,7 +213,9 @@ fun ArchiveViewerScreen(
     val finished = started && extraction.success && !extraction.running
     val failure = if (started && !extraction.running && !extraction.success) extraction.errorMessage else null
     val blockedInPlace = activeCheck?.inPlaceRefusal != null && !options.keepArchive
-    val canStart = activeCheck != null && activeCheck.plan.fits && !blockedInPlace && !viewModel.isChecking && !running
+    val canEnableKeep = blockedInPlace && activeCheck != null && !activeCheck.resuming && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
+    val canSuggestShrink = options.keepArchive && activeCheck != null && !activeCheck.plan.fits && activeCheck.inPlaceRefusal == null && !activeCheck.resuming && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
+    val canStart = activeCheck != null && activeCheck.plan.fits && !blockedInPlace && !viewModel.isChecking && !viewModel.isRefreshingPlan && !running
     var currentDir by remember(path) { mutableStateOf("") }
     var showFullscreenContents by remember(path) { mutableStateOf(false) }
     val folderNodes = remember(entries, currentDir) {
@@ -715,18 +717,28 @@ fun ArchiveViewerScreen(
             )
             else -> PrimaryButton(
                 text = when {
+                    viewModel.isChecking || viewModel.isRefreshingPlan -> "Checking space…"
+                    canEnableKeep -> "Enable Keep archive"
+                    canSuggestShrink -> "Use Shrink-in-Place"
+                    activeCheck != null && !activeCheck.plan.fits -> "Not enough space"
                     blockedInPlace -> "Enable Keep archive first"
                     options.keepArchive -> "Extract & keep archive"
                     else -> "Extract archive"
                 },
                 icon = Icons.Rounded.Upload,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = canStart,
+                enabled = canStart || canEnableKeep || canSuggestShrink,
                 onClick = {
-                    started = true
-                    extracted = emptySet()
-                    latestExtracted = null
-                    viewModel.startExtraction()
+                    when {
+                        canEnableKeep -> viewModel.updateOptions(options.copy(keepArchive = true))
+                        canSuggestShrink -> viewModel.updateOptions(options.copy(keepArchive = false))
+                        else -> {
+                            started = true
+                            extracted = emptySet()
+                            latestExtracted = null
+                            viewModel.startExtraction()
+                        }
+                    }
                 },
             )
         }

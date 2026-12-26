@@ -183,11 +183,20 @@ fun BatchRenameDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val files by produceState<List<File>>(initialValue = emptyList(), paths) {
+    val renameSeed by produceState(
+        initialValue = Triple<List<File>, Set<String>, Map<String, Boolean>>(emptyList(), emptySet(), emptyMap()),
+        paths,
+    ) {
         value = withContext(Dispatchers.IO) {
-            paths.map { File(it) }.filter { it.exists() || PrivilegedFileAccess.supports(it.absolutePath) }
+            val valid = paths.map { File(it) }.filter { it.exists() || PrivilegedFileAccess.supports(it.absolutePath) }
+            val siblings = valid.firstOrNull()?.parentFile?.list()?.toSet().orEmpty()
+            val fileFlags = valid.associate { it.absolutePath to it.isFile }
+            Triple(valid, siblings, fileFlags)
         }
     }
+    val files = renameSeed.first
+    val siblingNames = renameSeed.second
+    val isFileMap = renameSeed.third
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
     var findText by remember { mutableStateOf("") }
@@ -196,7 +205,7 @@ fun BatchRenameDialog(
     var keepExtension by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
 
-    val preview = remember(files, prefix, suffix, useNumbering, findText, replaceText, keepExtension) {
+    val preview = remember(files, siblingNames, isFileMap, prefix, suffix, useNumbering, findText, replaceText, keepExtension) {
         buildRenamePreview(
             files = files,
             prefix = prefix,
@@ -205,9 +214,12 @@ fun BatchRenameDialog(
             findText = findText,
             replaceText = replaceText,
             keepExtension = keepExtension,
+            siblingNames = siblingNames,
+            isFileMap = isFileMap,
         )
     }
     val collisions = preview.count { it.collision }
+    val changedCount = preview.count { it.targetName != it.source.name }
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, glow = CronosCyan) {
             Text("Batch rename", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
@@ -312,23 +324,47 @@ fun BatchRenameDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SecondaryButton("Cancel", Modifier.weight(1f)) { if (!busy) onDismiss() }
                 PrimaryButton(
-                    text = if (busy) "Renaming…" else "Apply",
+                    text = when {
+                        busy -> "Renaming…"
+                        changedCount == 0 && preview.isNotEmpty() -> "No changes"
+                        else -> "Apply ($changedCount)"
+                    },
                     modifier = Modifier.weight(1f),
-                    enabled = !busy && preview.isNotEmpty() && collisions == 0,
+                    enabled = !busy && changedCount > 0 && collisions == 0,
                 ) {
                     busy = true
                     scope.launch {
                         val renamed = withContext(Dispatchers.IO) {
+                            val todo = preview.filter { it.targetName != it.source.name }
+                            val sourceLower = todo.mapTo(HashSet(todo.size)) { it.source.name.lowercase() }
+                            val needsTwoPass = todo.any { it.targetName.lowercase() in sourceLower }
                             var ok = 0
-                            preview.forEach { item ->
-                                if (item.targetName != item.source.name) {
+                            if (!needsTwoPass) {
+                                for (item in todo) {
                                     if (FileOperations.rename(item.source, item.targetName).isSuccess) ok++
+                                }
+                            } else {
+                                // Atomic 2-pass hop so shifted sequences (02,03 -> 01,02) or swaps never collide
+                                val stamp = System.nanoTime()
+                                val staged = ArrayList<Pair<File, BatchRenamePreview>>(todo.size)
+                                todo.forEachIndexed { idx, item ->
+                                    val tempName = ".cronos-batch-$stamp-$idx-${item.source.name}"
+                                    val moved = FileOperations.rename(item.source, tempName).getOrNull()
+                                    if (moved != null) staged.add(moved to item)
+                                }
+                                for ((tempFile, item) in staged) {
+                                    if (FileOperations.rename(tempFile, item.targetName).isSuccess) {
+                                        ok++
+                                    } else {
+                                        // Restore original name if final hop failed
+                                        FileOperations.rename(tempFile, item.source.name)
+                                    }
                                 }
                             }
                             ok
                         }
                         busy = false
-                        onDone("Renamed $renamed of ${preview.size} items.")
+                        onDone("Renamed $renamed of $changedCount items.")
                     }
                 }
             }

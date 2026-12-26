@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.lan.LanTransferManager
+import com.cronosmanager.app.lan.LanShare
+import androidx.compose.runtime.collectAsState
 import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -223,10 +226,26 @@ fun DashboardScreen(
         }
     }
 
+    val lanStatus by LanShare.status.collectAsState()
+    val lanActivity by LanShare.activity.collectAsState()
+    val lanTransfer by LanTransferManager.state.collectAsState()
+    val shareSubtitle = when {
+        lanTransfer.active || lanActivity.activeTransfer != null -> "Transferring…"
+        lanStatus.running && lanActivity.connectedPeers > 0 ->
+            "Live · ${lanActivity.connectedPeers} connected"
+        lanStatus.running -> "Receiving · Live"
+        else -> "File sharing"
+    }
+    val extractSubtitle = if (pausedArchives.isNotEmpty()) {
+        "${pausedArchives.size} paused"
+    } else {
+        "All archives"
+    }
+
     val quickAccessCards = listOf(
-        BentoSpec("Quick Extract", "All archives", Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
+        BentoSpec("Quick Extract", extractSubtitle, Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
         BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, Color(0xFF38BDF8)) { onOpenBrowse("Downloads", null) },
-        BentoSpec("Cronos Share", "File sharing", Icons.Rounded.Wifi, Color(0xFF2DD4BF), onOpenLan),
+        BentoSpec("Cronos Share", shareSubtitle, Icons.Rounded.Wifi, Color(0xFF2DD4BF), onOpenLan),
         BentoSpec("Backup Apps", "Export APK", Icons.Rounded.Apps, Success, onOpenBackupApps),
     )
 

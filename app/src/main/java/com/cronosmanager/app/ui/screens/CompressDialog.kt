@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
+import com.cronosmanager.app.ui.components.GlassChip
 import java.nio.file.Files
 import androidx.compose.runtime.produceState
 import com.cronosmanager.app.ui.theme.Warning
@@ -491,7 +494,7 @@ fun CompressDialog(
     val requiredTotal = peakNeeded + keepFree
     val fits = freeBytes >= requiredTotal
     val shortByBytes = (requiredTotal - freeBytes).coerceAtLeast(0L)
-    val dividerColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
+    val dividerColor = glassHairlineColor(0.08f)
     val pendingRarResumeBytes by produceState<Long?>(initialValue = null, destDir, name, format, isTrueShrinkInPlace) {
         value = if (format == ArchiveFormat.Rar && isTrueShrinkInPlace && name.isNotBlank()) {
             val trimmed = name.trim()
@@ -673,7 +676,7 @@ fun CompressDialog(
                                 .height(4.dp)
                                 .clip(CircleShape),
                             color = spaceColor,
-                            trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f),
+                            trackColor = glassTrackColor(0.10f),
                         )
                         Spacer(Modifier.height(6.dp))
                         Row(
@@ -711,22 +714,42 @@ fun CompressDialog(
                                 )
                             }
                         }
+                        val canSuggestShrinkPack = !fits && keepSources && supportsShrinkInPlace && split.bytes == 0L
+                        val canSuggestZipPack = !fits && !keepSources && !isTrueShrinkInPlace && totalEntries > 1 && split.bytes == 0L
                         val tipText = when {
-                            !fits && keepSources && supportsShrinkInPlace && split.bytes == 0L ->
-                                "Turn off Keep source files below for shrink-in-place (~${formatBytes(shrinkWorkingPeak)} peak)."
-                            !fits && !keepSources && !isTrueShrinkInPlace && totalEntries > 1 && split.bytes == 0L ->
-                                "${format.label} packs as one stream. Switch to ZIP or RAR for shrink-in-place."
+                            canSuggestShrinkPack ->
+                                "Shrink-in-place fits in ~${formatBytes(shrinkWorkingPeak)} peak."
+                            canSuggestZipPack ->
+                                "${format.label} packs as one stream. Switch to ZIP for shrink-in-place."
                             else -> null
                         }
                         if (tipText != null) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = tipText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (keepSources) CronosCyan else TextSecondary,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp,
-                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = tipText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (canSuggestShrinkPack) CronosCyan else TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (canSuggestShrinkPack && !busy) {
+                                    GlassChip(text = "Shrink-in-Place", selected = true) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        keepSources = false
+                                    }
+                                } else if (canSuggestZipPack && !busy) {
+                                    GlassChip(text = "Use ZIP", selected = true) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        switchFormat(ArchiveFormat.Zip)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1109,7 +1132,7 @@ fun CompressDialog(
                     progress = { frac },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                     color = CronosCyan,
-                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f),
+                    trackColor = glassTrackColor(0.10f),
                 )
                 Spacer(Modifier.height(5.dp))
                 val cur = progress?.current?.takeIf { it.isNotBlank() }
@@ -1133,11 +1156,22 @@ fun CompressDialog(
             )
         } else if (isIncompressibleData && !busy) {
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = "Files are already heavily compressed (~${100 - (maxRatio * 100).toInt()}% shrinkable). Use Store or Fast to finish quickly and avoid overheating.",
-                style = MaterialTheme.typography.labelSmall,
-                color = Warning,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Already compressed (~${100 - (maxRatio * 100).toInt()}% shrinkable). Store finishes fastest with minimal heat.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Warning,
+                    modifier = Modifier.weight(1f),
+                )
+                GlassChip(text = "Use Store", selected = true) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    level = CompressionLevel.Store
+                }
+            }
         }
 
         Spacer(Modifier.height(12.dp))

@@ -1,9 +1,14 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
+import com.cronosmanager.app.lan.LanServerService
+import androidx.compose.material.icons.rounded.Wifi
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.util.formatDuration
 import com.cronosmanager.app.lan.LanTransferManager
-import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,7 +52,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,6 +93,7 @@ fun TasksScreen(
     viewModel: CronosViewModel,
     onOpenExtractScreen: () -> Unit,
     onOpenBatchScreen: () -> Unit = {},
+    onOpenLan: () -> Unit = {},
 ) {
     val extraction by viewModel.extraction.collectAsState()
     val batch by BatchExtractor.state.collectAsState()
@@ -96,6 +101,7 @@ fun TasksScreen(
     val compression by LiveTaskStore.compression.collectAsState()
     val cacheProgress by CacheCleaner.progress.collectAsState()
     val lanTransfer by LanTransferManager.state.collectAsState()
+    val lanServerStatus by LanShare.status.collectAsState()
     val lanServerAct by LanShare.activity.collectAsState()
     val history = viewModel.history
     val scope = rememberCoroutineScope()
@@ -108,9 +114,10 @@ fun TasksScreen(
 
     LaunchedEffect(extraction.running, history.size) {
         if (!extraction.running) {
+            val roots = withContext(Dispatchers.IO) { HalfExtracted.externalRoots(context) }
             interrupted = HalfExtracted.scan(
                 knownPaths = history.map { it.path },
-                extraRoots = HalfExtracted.externalRoots(context),
+                extraRoots = roots,
             )
         }
     }
@@ -122,7 +129,8 @@ fun TasksScreen(
     val hasCompression = compression != null
     val hasCacheClean = cacheProgress?.running == true
     val hasLanTransfer = (lanTransfer.active && lanTransfer.progress != null) || lanServerAct.activeTransfer != null
-    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean || hasLanTransfer
+    val hasLanLive = lanServerStatus.running
+    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean || hasLanTransfer || hasLanLive
 
     Box(
         modifier = Modifier
@@ -310,7 +318,7 @@ fun TasksScreen(
                     progress = { prog.fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -360,7 +368,7 @@ fun TasksScreen(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -414,7 +422,7 @@ fun TasksScreen(
                     progress = { fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosBlue,
-                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.height(10.dp))
                 batch.items.forEach { item ->
@@ -493,13 +501,13 @@ fun TasksScreen(
                         progress = { fraction },
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                        trackColor = glassTrackColor(0.08f),
                     )
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                        trackColor = glassTrackColor(0.08f),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -550,13 +558,13 @@ fun TasksScreen(
                         progress = { fraction },
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                        trackColor = glassTrackColor(0.08f),
                     )
                 } else {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         color = CronosCyan,
-                        trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                        trackColor = glassTrackColor(0.08f),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -584,7 +592,7 @@ fun TasksScreen(
             GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${lp.title} (LAN) · $speedStr",
+                        text = "${lp.title} (Cronos Share) · $speedStr",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold,
@@ -597,7 +605,7 @@ fun TasksScreen(
                     progress = { lp.fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.height(8.dp))
                 val detail = lp.statusNote ?: if (lp.totalBytes > 0L) {
@@ -613,7 +621,10 @@ fun TasksScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(12.dp))
-                SecondaryButton("Cancel", Modifier.fillMaxWidth(), onClick = { LanTransferManager.cancel() })
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SecondaryButton("Cancel", Modifier.weight(1f), onClick = { LanTransferManager.cancel() })
+                    PrimaryButton("Open", Modifier.weight(1f), onClick = onOpenLan)
+                }
             }
         }
 
@@ -637,7 +648,7 @@ fun TasksScreen(
                     progress = { sx.fraction },
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     color = CronosCyan,
-                    trackColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.height(8.dp))
                 val detail = if (sx.totalBytes > 0L) {
@@ -652,6 +663,52 @@ fun TasksScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton("Open Cronos Share", Modifier.fillMaxWidth(), onClick = onOpenLan)
+            }
+        }
+
+        if (lanServerStatus.running && lanServerAct.activeTransfer == null) {
+            GlassCard(modifier = Modifier.fillMaxWidth(), glow = CronosCyan, contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosCyan.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Wifi, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "Cronos Share · Receiving",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (lanServerAct.connectedPeers > 0) {
+                                "${lanServerAct.connectedPeers} connected · ${lanServerAct.peerNames.joinToString(", ")}"
+                            } else {
+                                "Visible to nearby devices on your Wi-Fi or Hotspot"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    StatusPill("Live", Success)
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (lanServerAct.connectedPeers == 0) {
+                        SecondaryButton("Stop", Modifier.weight(0.8f)) { LanServerService.stop(context) }
+                    }
+                    PrimaryButton("Open", Modifier.weight(1.2f), onClick = onOpenLan)
+                }
             }
         }
 
@@ -668,7 +725,7 @@ fun TasksScreen(
             GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                 history.forEachIndexed { index, entry ->
                     if (index > 0) {
-                        Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.07f)))
+                        Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(0.6.dp).background(glassHairlineColor(0.07f)))
                     }
                     TaskHistoryRow(entry = entry, onClick = { viewModel.checkArchive(entry.path) })
                 }
