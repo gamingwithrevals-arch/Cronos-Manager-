@@ -75,4 +75,42 @@ class FileTransferAndOpsTest {
         assertEquals("hello", File(root, "README.txt").readText())
         assertEquals("keep", other.readText())
     }
+
+    @Test
+    fun batchRenamePreviewHandlesShiftedSequencesAndCaseCollisions() = withTempDir { root ->
+        val f2 = File(root, "shot_02.png").apply { writeText("2") }
+        val f3 = File(root, "shot_03.png").apply { writeText("3") }
+        val extSibling = File(root, "FINAL_01.PNG").apply { writeText("ext") }
+
+        // Shifting shot_02, shot_03 -> shot_01, shot_02 must have ZERO false collisions
+        val shifted = buildRenamePreview(
+            files = listOf(f2, f3),
+            prefix = "",
+            suffix = "",
+            startIndex = 1,
+            findText = "_02",
+            replaceText = "",
+            keepExtension = true,
+            siblingNames = setOf(f2.name, f3.name, extSibling.name),
+            isFileMap = mapOf(f2.absolutePath to true, f3.absolutePath to true),
+        )
+        assertEquals("shot_01.png", shifted[0].targetName)
+        assertFalse(shifted[0].collision)
+        assertFalse(shifted[1].collision)
+
+        // Colliding case-insensitively with an external sibling (FINAL_01.PNG) MUST flag collision
+        val collided = buildRenamePreview(
+            files = listOf(f2),
+            prefix = "final",
+            suffix = "",
+            startIndex = 1,
+            findText = "shot_02",
+            replaceText = "",
+            keepExtension = true,
+            siblingNames = setOf(f2.name, extSibling.name),
+            isFileMap = mapOf(f2.absolutePath to true),
+        )
+        assertEquals("final_01.png", collided[0].targetName)
+        assertTrue(collided[0].collision)
+    }
 }
