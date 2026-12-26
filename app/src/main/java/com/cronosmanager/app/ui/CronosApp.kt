@@ -174,6 +174,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
     val xapkState by XapkInstaller.state.collectAsState()
     val lanTransferState by LanTransferManager.state.collectAsState()
+    val lanServerStatus by LanShare.status.collectAsState()
     val lanServerActivity by LanShare.activity.collectAsState()
     val animateNav = true
 
@@ -209,6 +210,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         else -> null
     }
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || activeCompression != null || cacheProgress?.running == true || lanTransferState.active || lanServerActivity.activeTransfer != null
+    val hasLiveBackgroundWork = hasActiveTasks || lanServerStatus.running
     KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null || activeCompression != null)
 
     LaunchedEffect(homeExitArmed) {
@@ -220,12 +222,23 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
     BackHandler(enabled = currentRoute == Routes.Home) {
         if (homeExitArmed) {
-            appContext.findAppActivity()?.finish()
+            val activity = appContext.findAppActivity()
+            if (hasLiveBackgroundWork) {
+                activity?.moveTaskToBack(true)
+            } else {
+                activity?.finish()
+            }
+            homeExitArmed = false
         } else {
             homeExitArmed = true
+            val exitHint = if (hasLiveBackgroundWork) {
+                "Tasks running in background — press back again to minimize."
+            } else {
+                "Press back again to exit."
+            }
             scope.launch {
                 snackbar.currentSnackbarData?.dismiss()
-                snackbar.showSnackbar("Press back again to exit.", duration = SnackbarDuration.Short)
+                snackbar.showSnackbar(exitHint, duration = SnackbarDuration.Short)
             }
         }
     }
@@ -429,6 +442,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                             }
                         },
                         onOpenBatchScreen = { batchSheetOpen = true },
+                        onOpenLan = { nav.navigate(Routes.Lan) },
                     )
                 }
                 composable(Routes.Settings) {
@@ -585,14 +599,24 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
     val activeSheetArchive = archiveSheetPath
     if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
+        val dismissArchiveSheet = {
+            val stillExtracting = extraction.running
+            archiveSheetPath = null
+            if (stillExtracting) {
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar("Extraction continues in background — check Tasks.", duration = SnackbarDuration.Short)
+                }
+            }
+        }
         CronosBottomSheet(
-            onDismissRequest = { archiveSheetPath = null },
+            onDismissRequest = dismissArchiveSheet,
             glow = CronosCyan,
         ) {
             ArchiveViewerScreen(
                 viewModel = viewModel,
                 path = activeSheetArchive,
-                onBack = { archiveSheetPath = null },
+                onBack = dismissArchiveSheet,
                 onChooseFolder = { nav.navigate(Routes.browser(BrowserMode.Folder)) },
                 onDone = {
                     val outDir = viewModel.extraction.value.output.takeIf { it.isNotBlank() }
