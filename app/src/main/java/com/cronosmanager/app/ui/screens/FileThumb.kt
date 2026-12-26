@@ -92,6 +92,7 @@ private val codeExtensions = setOf(
 )
 private val exifExtensions = setOf("jpg", "jpeg", "heic", "webp")
 private val opaqueJpegExtensions = setOf("jpg", "jpeg")
+private val epubImageExtensions = setOf("jpg", "jpeg", "png", "webp")
 
 private fun thumbKindOf(item: FileItem): ThumbKind {
     if (item.directory || item.path.startsWith("content://")) return ThumbKind.Other
@@ -159,7 +160,7 @@ fun FileThumb(
     fillContainer: Boolean = false,
 ) {
     val kind = remember(item.path, item.directory) { thumbKindOf(item) }
-    val visual = visualFor(item, kind)
+    val visual = remember(item.path, item.directory, kind, CronosBlue, CronosCyan) { visualFor(item, kind) }
     val boxMod = if (fillContainer) modifier.fillMaxSize().clip(ThumbShape).background(visual.bg)
     else modifier.size(size).clip(ThumbShape).background(visual.bg)
 
@@ -198,11 +199,7 @@ fun FileThumb(
             Image(
                 bitmap = bitmap,
                 contentDescription = null,
-                contentScale = when {
-                    isIcon -> ContentScale.Fit
-                    kind == ThumbKind.Pdf -> ContentScale.Crop
-                    else -> ContentScale.Crop
-                },
+                contentScale = if (isIcon) ContentScale.Fit else ContentScale.Crop,
                 modifier = if (isIcon) Modifier.fillMaxSize().padding(3.dp) else Modifier.fillMaxSize(),
             )
         } else {
@@ -270,7 +267,7 @@ private fun epubCover(path: String, px: Int): Bitmap? {
             val imageEntries = zip.entries().asSequence()
                 .filter { e ->
                     !e.isDirectory && e.size in 1L..(3L * 1024L * 1024L) &&
-                        e.name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp")
+                        e.name.substringAfterLast('.', "").lowercase() in epubImageExtensions
                 }
                 .toList()
             val picked = imageEntries.firstOrNull { it.name.contains("cover", ignoreCase = true) }
@@ -332,8 +329,23 @@ private fun videoFrame(path: String, px: Int): Bitmap? {
             retriever.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, px * 2, px * 2)
                 ?: retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, px * 2, px * 2)
         } else {
-            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            val raw = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.frameAtTime
+            if (raw != null) {
+                val maxSide = (px * 2).coerceAtLeast(96)
+                if (raw.width > maxSide || raw.height > maxSide) {
+                    val scale = maxSide.toFloat() / maxOf(raw.width, raw.height).toFloat()
+                    val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                    val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(raw, w, h, true)
+                    if (scaled !== raw) raw.recycle()
+                    scaled
+                } else {
+                    raw
+                }
+            } else {
+                null
+            }
         }
     } finally {
         runCatching { retriever.release() }

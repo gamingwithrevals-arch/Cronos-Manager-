@@ -416,6 +416,26 @@ private val CODE_KEYWORDS = setOf(
     "select", "where", "insert", "update", "delete", "create", "table", "drop", "join",
 )
 
+private val XML_HIGHLIGHT_EXTS = setOf("xml", "html", "htm", "svg", "plist")
+private val JSON_KEY_REGEX = Regex("\"([^\"\\\\]|\\\\.)*\"\\s*:")
+private val JSON_STRING_REGEX = Regex(":\\s*\"([^\"\\\\]|\\\\.)*\"")
+private val JSON_LITERAL_REGEX = Regex("""\b(true|false|null)\b""")
+private val JSON_NUMBER_REGEX = Regex("""(?<=[:\[,\s])-?\d+(\.\d+)?([eE][+-]?\d+)?""")
+private val XML_COMMENT_REGEX = Regex("""<!--[\s\S]*?-->""")
+private val XML_TAG_REGEX = Regex("""</?[A-Za-z0-9_:\-]+""")
+private val XML_STRING_REGEX = Regex("\"[^\"]*\"")
+
+private val EDITOR_COMMENT_STYLE = SpanStyle(color = Color(0xFF6B7B93))
+private val EDITOR_SECTION_STYLE = SpanStyle(color = Color(0xFF35D6FF), fontWeight = FontWeight.Bold)
+private val EDITOR_KEY_STYLE = SpanStyle(color = Color(0xFF93C5FD))
+private val EDITOR_STRING_STYLE = SpanStyle(color = Color(0xFF86EFAC))
+private val EDITOR_NUMBER_STYLE = SpanStyle(color = Color(0xFFFBBF24))
+private val EDITOR_TAG_STYLE = SpanStyle(color = Color(0xFFC084FC), fontWeight = FontWeight.Medium)
+private val EDITOR_ADDED_STYLE = SpanStyle(color = Color(0xFF4ADE80), background = Color(0x204ADE80))
+private val EDITOR_REMOVED_STYLE = SpanStyle(color = Color(0xFFF87171), background = Color(0x20F87171))
+private val EDITOR_WARN_STYLE = SpanStyle(color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
+private val EDITOR_ERR_STYLE = SpanStyle(color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+
 private class ConfigSyntaxTransformation(
     private val fileName: String,
     private val findQuery: String,
@@ -431,41 +451,41 @@ private class ConfigSyntaxTransformation(
         val highlighted = buildAnnotatedString {
             append(raw)
 
-            val commentStyle = SpanStyle(color = Color(0xFF6B7B93))
-            val sectionStyle = SpanStyle(color = Color(0xFF35D6FF), fontWeight = FontWeight.Bold)
-            val keyStyle = SpanStyle(color = Color(0xFF93C5FD))
-            val stringStyle = SpanStyle(color = Color(0xFF86EFAC))
-            val numberStyle = SpanStyle(color = Color(0xFFFBBF24))
-            val tagStyle = SpanStyle(color = Color(0xFFC084FC), fontWeight = FontWeight.Medium)
-            val addedStyle = SpanStyle(color = Color(0xFF4ADE80), background = Color(0x204ADE80))
-            val removedStyle = SpanStyle(color = Color(0xFFF87171), background = Color(0x20F87171))
-            val warnStyle = SpanStyle(color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
-            val errStyle = SpanStyle(color = Color(0xFFF87171), fontWeight = FontWeight.Bold)
+            val commentStyle = EDITOR_COMMENT_STYLE
+            val sectionStyle = EDITOR_SECTION_STYLE
+            val keyStyle = EDITOR_KEY_STYLE
+            val stringStyle = EDITOR_STRING_STYLE
+            val numberStyle = EDITOR_NUMBER_STYLE
+            val tagStyle = EDITOR_TAG_STYLE
+            val addedStyle = EDITOR_ADDED_STYLE
+            val removedStyle = EDITOR_REMOVED_STYLE
+            val warnStyle = EDITOR_WARN_STYLE
+            val errStyle = EDITOR_ERR_STYLE
 
             when {
                 ext == "json" -> {
-                    Regex("\"([^\"\\\\]|\\\\.)*\"\\s*:").findAll(raw).forEach { m ->
+                    JSON_KEY_REGEX.findAll(raw).forEach { m ->
                         addStyle(keyStyle, m.range.first, m.range.last)
                     }
-                    Regex(":\\s*\"([^\"\\\\]|\\\\.)*\"").findAll(raw).forEach { m ->
+                    JSON_STRING_REGEX.findAll(raw).forEach { m ->
                         val q = raw.indexOf('"', m.range.first)
                         if (q >= 0) addStyle(stringStyle, q, m.range.last + 1)
                     }
-                    Regex("""\b(true|false|null)\b""").findAll(raw).forEach { m ->
+                    JSON_LITERAL_REGEX.findAll(raw).forEach { m ->
                         addStyle(tagStyle, m.range.first, m.range.last + 1)
                     }
-                    Regex("""(?<=[:\[,\s])-?\d+(\.\d+)?([eE][+-]?\d+)?""").findAll(raw).forEach { m ->
+                    JSON_NUMBER_REGEX.findAll(raw).forEach { m ->
                         addStyle(numberStyle, m.range.first, m.range.last + 1)
                     }
                 }
-                ext in setOf("xml", "html", "htm", "svg", "plist") -> {
-                    Regex("""<!--[\s\S]*?-->""").findAll(raw).forEach { m ->
+                ext in XML_HIGHLIGHT_EXTS -> {
+                    XML_COMMENT_REGEX.findAll(raw).forEach { m ->
                         addStyle(commentStyle, m.range.first, m.range.last + 1)
                     }
-                    Regex("""</?[A-Za-z0-9_:\-]+""").findAll(raw).forEach { m ->
+                    XML_TAG_REGEX.findAll(raw).forEach { m ->
                         addStyle(tagStyle, m.range.first, m.range.last + 1)
                     }
-                    Regex("\"[^\"]*\"").findAll(raw).forEach { m ->
+                    XML_STRING_REGEX.findAll(raw).forEach { m ->
                         addStyle(stringStyle, m.range.first, m.range.last + 1)
                     }
                 }
