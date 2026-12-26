@@ -3,36 +3,63 @@ package com.cronosmanager.app.data
 object FileSort {
 
     fun sort(items: List<FileItem>, mode: SortMode, descending: Boolean): List<FileItem> {
-        val folders = items
-            .filter { it.directory }
-            .sortedWith(orderFor(mode, folder = true, descending = descending))
-        val files = items
-            .filter { !it.directory }
-            .sortedWith(orderFor(mode, folder = false, descending = descending))
-        return folders + files
+        val count = items.size
+        if (count <= 1) return items.toList()
+        var dirCount = 0
+        for (item in items) {
+            if (item.directory) dirCount++
+        }
+        if (dirCount == 0) {
+            val files = ArrayList<FileItem>(items)
+            files.sortWith(orderFor(mode, folder = false, descending = descending))
+            return files
+        }
+        if (dirCount == count) {
+            val folders = ArrayList<FileItem>(items)
+            folders.sortWith(orderFor(mode, folder = true, descending = descending))
+            return folders
+        }
+        val folders = ArrayList<FileItem>(dirCount)
+        val files = ArrayList<FileItem>(count - dirCount)
+        for (item in items) {
+            if (item.directory) folders.add(item) else files.add(item)
+        }
+        if (folders.size > 1) folders.sortWith(orderFor(mode, folder = true, descending = descending))
+        if (files.size > 1) files.sortWith(orderFor(mode, folder = false, descending = descending))
+        val result = ArrayList<FileItem>(count)
+        result.addAll(folders)
+        result.addAll(files)
+        return result
     }
 
     private fun orderFor(mode: SortMode, folder: Boolean, descending: Boolean): Comparator<FileItem> =
         when (mode) {
-            SortMode.Name -> if (descending) byName.reversed() else byName
-            SortMode.Date -> (if (descending) byDate.reversed() else byDate).then(byName)
-            SortMode.Size -> (if (descending) bySize.reversed() else bySize).then(byName)
+            SortMode.Name -> if (descending) byNameDesc else byName
+            SortMode.Date -> if (descending) byDateDesc else byDateAsc
+            SortMode.Size -> if (descending) bySizeDesc else bySizeAsc
             SortMode.Type -> if (folder) {
-                if (descending) byName.reversed() else byName
+                if (descending) byNameDesc else byName
             } else {
-                (if (descending) byType.reversed() else byType).then(byName)
+                if (descending) byTypeDesc else byTypeAsc
             }
         }
 
     private val byName = Comparator<FileItem> { a, b -> naturalCompare(a.name, b.name) }
+    private val byNameDesc = byName.reversed()
 
     private val bySize = Comparator<FileItem> { a, b -> a.size.compareTo(b.size) }
+    private val bySizeAsc = bySize.then(byName)
+    private val bySizeDesc = bySize.reversed().then(byName)
 
     private val byDate = Comparator<FileItem> { a, b -> a.modified.compareTo(b.modified) }
+    private val byDateAsc = byDate.then(byName)
+    private val byDateDesc = byDate.reversed().then(byName)
 
     private val byType = Comparator<FileItem> { a, b ->
         naturalCompare(extensionOf(a.name), extensionOf(b.name))
     }
+    private val byTypeAsc = byType.then(byName)
+    private val byTypeDesc = byType.reversed().then(byName)
 
     private fun extensionOf(name: String): String {
         val dot = name.lastIndexOf('.')

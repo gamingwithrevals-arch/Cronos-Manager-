@@ -205,11 +205,6 @@ object FileTools {
         )
     }
 
-    fun details(path: String): FileDetails? {
-        val quick = quickDetails(path) ?: return null
-        return if (quick.isDirectory) quick.copy(size = folderSize(File(path))) else quick
-    }
-
     /**
      * Cancellable, live-streaming folder measurement. Immediately terminates when [isCancelled]
      * returns true (e.g. when the Properties sheet is closed) and throttles progress callbacks.

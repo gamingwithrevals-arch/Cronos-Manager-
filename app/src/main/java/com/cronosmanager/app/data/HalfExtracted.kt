@@ -24,6 +24,7 @@ object HalfExtracted {
     private const val LEGACY_JOURNAL_SUFFIX = ".hatchzip-journal"
     private const val DEFAULT_SUBFOLDER_DEPTH = 2
     private const val MAX_VISITED_DIRS = 250
+    private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun scan(
         knownPaths: List<String> = emptyList(),
@@ -131,8 +132,7 @@ object HalfExtracted {
                 throw IllegalStateException("The extraction engine is not available in this build.")
             }
             val config = buildJsonObject { put("archive", archivePath) }.toString()
-            val envelope = Json { ignoreUnknownKeys = true }
-                .decodeFromString<ApiEnvelope>(NativeBridge.nativeRestore(config))
+            val envelope = json.decodeFromString<ApiEnvelope>(NativeBridge.nativeRestore(config))
             if (!envelope.ok) {
                 throw IllegalStateException(envelope.message.ifBlank { "Could not restore archive." })
             }
@@ -146,7 +146,6 @@ object HalfExtracted {
                 throw IllegalStateException("The extraction engine is not available in this build.")
             }
             val config = buildJsonObject { put("archive", archivePath) }.toString()
-            val json = Json { ignoreUnknownKeys = true }
             val adoptEnv = json.decodeFromString<ApiEnvelope>(NativeBridge.nativeAdoptJournal(config))
             if (!adoptEnv.ok) {
                 throw IllegalStateException(adoptEnv.message.ifBlank { "Could not trust extraction state." })

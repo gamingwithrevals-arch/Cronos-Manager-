@@ -58,6 +58,25 @@ private data class GhAsset(
  */
 object AppUpdater {
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val htmlCommentRe = Regex("""<!--[\s\S]*?-->""")
+    private val htmlDivRe = Regex("""<div\b[^>]*>[\s\S]*?</div>""", RegexOption.IGNORE_CASE)
+    private val htmlAlignPRe = Regex("""<p\b[^>]*align\s*=[^>]*>[\s\S]*?</p>""", RegexOption.IGNORE_CASE)
+    private val htmlDetailsRe = Regex("""<details\b[^>]*>[\s\S]*?</details>""", RegexOption.IGNORE_CASE)
+    private val fencedCodeRe = Regex("""```[\s\S]*?```""")
+    private val htmlHeadingRe = Regex("""<h[1-6]\b[^>]*>[\s\S]*?</h[1-6]>""", RegexOption.IGNORE_CASE)
+    private val htmlSubRe = Regex("""<sub\b[^>]*>[\s\S]*?</sub>""", RegexOption.IGNORE_CASE)
+    private val htmlImgRe = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val htmlTagRe = Regex("""<[^>]+>""")
+    private val mdImageRe = Regex("""!\[[^\]]*]\([^)]*\)""")
+    private val hrLineRe = Regex("""^[-*_─━═]{3,}$""")
+    private val mdLinkRe = Regex("""\[([^\]]+)]\([^)]+\)""")
+    private val mdBoldStarRe = Regex("""\*\*(.+?)\*\*""")
+    private val mdBoldUnderRe = Regex("""__(.+?)__""")
+    private val mdItalicRe = Regex("""(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)""")
+    private val mdCodeRe = Regex("""`([^`]+)`""")
+    private val ghPrTailRe = Regex("""\s+by\s+@[\w-]+\s+in\s+https?://\S+$""", RegexOption.IGNORE_CASE)
+    private val mdBulletRe = Regex("""^[*\-+•]\s+""")
     private val cancelFlag = AtomicBoolean(false)
 
     private const val UPDATES_DIR = "updates"
@@ -95,18 +114,18 @@ object AppUpdater {
 
         var text = raw.replace("\r\n", "\n").replace('\r', '\n')
         // Remove HTML comments, centered header/footer blocks, details blocks, and fenced code blocks
-        text = text.replace(Regex("""<!--[\s\S]*?-->"""), "")
-        text = text.replace(Regex("""<div\b[^>]*>[\s\S]*?</div>""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""<p\b[^>]*align\s*=[^>]*>[\s\S]*?</p>""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""<details\b[^>]*>[\s\S]*?</details>""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""```[\s\S]*?```"""), "")
+        text = text.replace(htmlCommentRe, "")
+        text = text.replace(htmlDivRe, "")
+        text = text.replace(htmlAlignPRe, "")
+        text = text.replace(htmlDetailsRe, "")
+        text = text.replace(fencedCodeRe, "")
         // Remove HTML headings/subtitles/images and any remaining inline HTML tags
-        text = text.replace(Regex("""<h[1-6]\b[^>]*>[\s\S]*?</h[1-6]>""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""<sub\b[^>]*>[\s\S]*?</sub>""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE), "")
-        text = text.replace(Regex("""<[^>]+>"""), "")
+        text = text.replace(htmlHeadingRe, "")
+        text = text.replace(htmlSubRe, "")
+        text = text.replace(htmlImgRe, "")
+        text = text.replace(htmlTagRe, "")
         // Remove Markdown images ![alt](url)
-        text = text.replace(Regex("""!\[[^\]]*]\([^)]*\)"""), "")
+        text = text.replace(mdImageRe, "")
 
         val cleanedLines = ArrayList<String>()
         var skipSection = false
@@ -120,7 +139,7 @@ object AppUpdater {
                 continue
             }
             // Skip horizontal rules and Markdown table rows
-            if (Regex("""^[-*_─━═]{3,}$""").matches(trimmed)) continue
+            if (hrLineRe.matches(trimmed)) continue
             if (trimmed.startsWith("|") && trimmed.endsWith("|")) continue
 
             val isHeading = trimmed.startsWith("#")
@@ -153,13 +172,13 @@ object AppUpdater {
 
             // Strip inline Markdown formatting: links, bold, italic, inline code, GitHub PR/user noise
             var line = headingText
-            line = line.replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
-            line = line.replace(Regex("""\*\*(.+?)\*\*"""), "$1")
-            line = line.replace(Regex("""__(.+?)__"""), "$1")
-            line = line.replace(Regex("""(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"""), "$1")
-            line = line.replace(Regex("""`([^`]+)`"""), "$1")
+            line = line.replace(mdLinkRe, "$1")
+            line = line.replace(mdBoldStarRe, "$1")
+            line = line.replace(mdBoldUnderRe, "$1")
+            line = line.replace(mdItalicRe, "$1")
+            line = line.replace(mdCodeRe, "$1")
             // Clean auto-generated GitHub PR attribution tails (" by @user in https://...")
-            line = line.replace(Regex("""\s+by\s+@[\w-]+\s+in\s+https?://\S+$""", RegexOption.IGNORE_CASE), "")
+            line = line.replace(ghPrTailRe, "")
             line = line.trim()
             if (line.isEmpty()) continue
 
@@ -168,8 +187,8 @@ object AppUpdater {
                     cleanedLines.add("")
                 }
                 cleanedLines.add(line)
-            } else if (Regex("""^[*\-+•]\s+""").containsMatchIn(line)) {
-                val bulletBody = line.replaceFirst(Regex("""^[*\-+•]\s+"""), "").trim()
+            } else if (mdBulletRe.containsMatchIn(line)) {
+                val bulletBody = line.replaceFirst(mdBulletRe, "").trim()
                 if (bulletBody.isNotEmpty()) {
                     cleanedLines.add("• $bulletBody")
                 }

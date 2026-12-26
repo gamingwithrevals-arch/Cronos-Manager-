@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import java.nio.file.attribute.BasicFileAttributes
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -23,8 +24,16 @@ object FileScan {
     private const val SAF_CACHE_TTL_MS = 15_000L
     private const val SAF_CACHE_MAX_DIRS = 256
 
+    private const val MOUNT_LABEL_CACHE_MAX = 64
+
     private data class CachedSafDir(val timestamp: Long, val items: List<FileItem>)
     private val safDirCache = ConcurrentHashMap<String, CachedSafDir>()
+    private val mountLabelCache = ConcurrentHashMap<String, String>()
+
+    fun clearCaches() {
+        safDirCache.clear()
+        mountLabelCache.clear()
+    }
 
     private fun listSafCached(context: Context, treeUri: Uri, docId: String): List<FileItem>? {
         val key = "${treeUri.authority}|$docId"
@@ -107,15 +116,25 @@ object FileScan {
     fun mountLabel(context: Context, treeUri: Uri): String {
         val authority = treeUri.authority
         if (authority != null) {
+            mountLabelCache[authority]?.let { return it }
             val label = runCatching {
                 val pm = context.packageManager
                 val provider = pm.resolveContentProvider(authority, 0)
                 val appInfo = provider?.applicationInfo ?: return@runCatching null
                 pm.getApplicationLabel(appInfo).toString()
             }.getOrNull()
-            if (!label.isNullOrBlank()) return label
+            if (!label.isNullOrBlank()) {
+                if (mountLabelCache.size >= MOUNT_LABEL_CACHE_MAX) mountLabelCache.clear()
+                mountLabelCache[authority] = label
+                return label
+            }
         }
-        return SafStorage.displayName(context, treeUri) ?: "Mounted storage"
+        val key = treeUri.toString()
+        mountLabelCache[key]?.let { return it }
+        val resolved = SafStorage.displayName(context, treeUri) ?: "Mounted storage"
+        if (mountLabelCache.size >= MOUNT_LABEL_CACHE_MAX) mountLabelCache.clear()
+        mountLabelCache[key] = resolved
+        return resolved
     }
 
     fun searchSubtitle(context: Context, item: FileItem): String {
@@ -129,41 +148,6 @@ object FileScan {
         val parentDoc = docId.trimEnd('/').substringBeforeLast('/', "").substringAfterLast(':')
         return if (parentDoc.isNotBlank() && parentDoc != item.name) "$label · $parentDoc" else label
     }
-
-    fun find(root: File, match: (File) -> Boolean): Flow<List<FileItem>> = flow {
-        val found = ArrayList<FileItem>()
-        var lastEmit = System.currentTimeMillis()
-        var lastEmittedSize = 0
-        val queue = ArrayDeque<File>()
-        queue.addLast(root)
-        while (queue.isNotEmpty()) {
-            currentCoroutineContext().ensureActive()
-            val dir = queue.removeFirst()
-            val isAndroidDir = dir.name == "Android"
-            val children = dir.listFiles() ?: continue
-            for (child in children) {
-                val name = child.name
-                if (name.startsWith(".")) continue
-                if (child.isDirectory) {
-                    if (!(isAndroidDir && name in skippedInsideAndroid) && !isSymlinkSafe(child)) {
-                        queue.addLast(child)
-                    }
-                }
-                if (match(child)) {
-                    found.add(toItem(child))
-                    if (found.size >= MAX_RESULTS) break
-                }
-            }
-            val now = System.currentTimeMillis()
-            if (found.size > lastEmittedSize && now - lastEmit >= EMIT_EVERY_MS) {
-                emit(found.toList())
-                lastEmit = now
-                lastEmittedSize = found.size
-            }
-            if (found.size >= MAX_RESULTS) break
-        }
-        emit(found.toList())
-    }.flowOn(Dispatchers.IO)
 
     /**
      * Clean category scan for Quick Access (Images, Movies, Music, Documents, etc.).
@@ -210,7 +194,7 @@ object FileScan {
                         queue.addLast(child)
                     }
                 } else if (match(child)) {
-                    found.add(toItem(child))
+                    found.add(toItem(child, knownDirectory = false))
                     if (found.size >= MAX_RESULTS) break
                 }
             }
@@ -288,13 +272,14 @@ object FileScan {
                 for (child in children) {
                     val name = child.name
                     if (!AppPrefs.showHidden && name.startsWith(".")) continue
-                    if (child.isDirectory) {
+                    val isDir = child.isDirectory
+                    if (isDir) {
                         if (!(isAndroidDir && name in skippedInsideAndroid) && !isSymlinkSafe(child)) {
                             queue.addLast(child)
                         }
                     }
                     if (matchName(name) && seenPaths.add(child.absolutePath)) {
-                        found.add(toItem(child))
+                        found.add(toItem(child, knownDirectory = isDir))
                         if (found.size >= MAX_RESULTS) break
                     }
                 }
@@ -328,12 +313,20 @@ object FileScan {
         maybeEmit(force = true)
     }.flowOn(Dispatchers.IO)
 
-    private fun toItem(f: File): FileItem = FileItem(
-        name = f.name,
-        path = f.absolutePath,
-        directory = f.isDirectory,
-        size = if (f.isDirectory) 0L else f.length(),
-        modified = f.lastModified(),
-        archive = f.isFile && isArchive(f.name),
-    )
+    private fun toItem(f: File, knownDirectory: Boolean? = null): FileItem {
+        val attrs = runCatching {
+            Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
+        }.getOrNull()
+        val isDir = knownDirectory ?: attrs?.isDirectory ?: f.isDirectory
+        val size = if (isDir) 0L else (attrs?.size() ?: f.length()).coerceAtLeast(0L)
+        val modified = attrs?.lastModifiedTime()?.toMillis() ?: f.lastModified()
+        return FileItem(
+            name = f.name,
+            path = f.absolutePath,
+            directory = isDir,
+            size = size,
+            modified = modified,
+            archive = !isDir && isArchive(f.name),
+        )
+    }
 }
