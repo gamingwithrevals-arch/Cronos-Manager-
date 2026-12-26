@@ -8,6 +8,19 @@ import java.io.File
  * lists, task lists, GFM tables, inline code, bold, italic, strikethrough, links and images.
  */
 object MarkdownConverter {
+    private val hrRe = Regex("^([-*_])\\s*\\1\\s*\\1[\\s\\1]*$")
+    private val headingRe = Regex("^(#{1,6})\\s+(.*)$")
+    private val ulRe = Regex("^[-*+]\\s+")
+    private val olRe = Regex("^\\d+\\.\\s+")
+    private val tableSepCellRe = Regex("^:?-{2,}:?$")
+    private val inlineCodeRe = Regex("`([^`]+)`")
+    private val inlineImgRe = Regex("!\\[([^\\]]*)]\\(([^)\\s]+)\\)")
+    private val inlineLinkRe = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
+    private val boldStarRe = Regex("\\*\\*([^*]+)\\*\\*")
+    private val boldUnderRe = Regex("__([^_]+)__")
+    private val strikeRe = Regex("~~([^~]+)~~")
+    private val italicRe = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)")
+
 
     fun convert(markdown: String, name: String, baseDir: File? = null): DocResult {
         val lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split('\n')
@@ -41,12 +54,12 @@ object MarkdownConverter {
                 i++
                 continue
             }
-            if (trimmed.matches(Regex("^([-*_])\\s*\\1\\s*\\1[\\s\\1]*$"))) {
+            if (trimmed.matches(hrRe)) {
                 sb.append("<hr>\n")
                 i++
                 continue
             }
-            val hMatch = Regex("^(#{1,6})\\s+(.*)$").find(trimmed)
+            val hMatch = headingRe.find(trimmed)
             if (hMatch != null) {
                 val lvl = hMatch.groupValues[1].length
                 val title = hMatch.groupValues[2].trimEnd('#', ' ')
@@ -86,10 +99,10 @@ object MarkdownConverter {
                 sb.append("</tbody></table>\n")
                 continue
             }
-            if (Regex("^[-*+]\\s+").containsMatchIn(trimmed)) {
+            if (ulRe.containsMatchIn(trimmed)) {
                 sb.append("<ul>\n")
-                while (i < lines.size && Regex("^[-*+]\\s+").containsMatchIn(lines[i].trim())) {
-                    val itemText = lines[i].trim().replaceFirst(Regex("^[-*+]\\s+"), "")
+                while (i < lines.size && ulRe.containsMatchIn(lines[i].trim())) {
+                    val itemText = lines[i].trim().replaceFirst(ulRe, "")
                     val rendered = when {
                         itemText.startsWith("[x] ", ignoreCase = true) -> "&#9745; " + renderInline(itemText.drop(4), baseDir)
                         itemText.startsWith("[ ] ") -> "&#9744; " + renderInline(itemText.drop(4), baseDir)
@@ -101,10 +114,10 @@ object MarkdownConverter {
                 sb.append("</ul>\n")
                 continue
             }
-            if (Regex("^\\d+\\.\\s+").containsMatchIn(trimmed)) {
+            if (olRe.containsMatchIn(trimmed)) {
                 sb.append("<ol>\n")
-                while (i < lines.size && Regex("^\\d+\\.\\s+").containsMatchIn(lines[i].trim())) {
-                    val itemText = lines[i].trim().replaceFirst(Regex("^\\d+\\.\\s+"), "")
+                while (i < lines.size && olRe.containsMatchIn(lines[i].trim())) {
+                    val itemText = lines[i].trim().replaceFirst(olRe, "")
                     sb.append("<li>").append(renderInline(itemText, baseDir)).append("</li>\n")
                     i++
                 }
@@ -116,8 +129,8 @@ object MarkdownConverter {
                 val cur = lines[i].trim()
                 if (cur.isEmpty() || cur.startsWith("#") || cur.startsWith(">") ||
                     cur.startsWith("```") || cur.startsWith("~~~") ||
-                    Regex("^[-*+]\\s+").containsMatchIn(cur) ||
-                    Regex("^\\d+\\.\\s+").containsMatchIn(cur)
+                    ulRe.containsMatchIn(cur) ||
+                    olRe.containsMatchIn(cur)
                 ) {
                     break
                 }
@@ -139,7 +152,7 @@ object MarkdownConverter {
     private fun isTableSeparator(line: String): Boolean {
         val t = line.trim().trim('|')
         if (t.isEmpty() || !t.contains('-')) return false
-        return t.split('|').all { cell -> cell.trim().matches(Regex("^:?-{2,}:?$")) }
+        return t.split('|').all { cell -> cell.trim().matches(tableSepCellRe) }
     }
 
     private fun splitTableRow(line: String): List<String> =
@@ -147,21 +160,21 @@ object MarkdownConverter {
 
     private fun renderInline(raw: String, baseDir: File?): String {
         var s = escHtml(raw)
-        s = Regex("`([^`]+)`").replace(s) { "<code>${it.groupValues[1]}</code>" }
-        s = Regex("!\\[([^\\]]*)]\\(([^)\\s]+)\\)").replace(s) { m ->
+        s = inlineCodeRe.replace(s) { "<code>${it.groupValues[1]}</code>" }
+        s = inlineImgRe.replace(s) { m ->
             val alt = m.groupValues[1]
             val src = resolveTarget(m.groupValues[2], baseDir)
             if (src != null) "<img src=\"$src\" alt=\"$alt\">" else "[$alt]"
         }
-        s = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)").replace(s) { m ->
+        s = inlineLinkRe.replace(s) { m ->
             val label = m.groupValues[1]
             val href = resolveTarget(m.groupValues[2], baseDir)
             if (href != null) "<a href=\"$href\">$label</a>" else label
         }
-        s = Regex("\\*\\*([^*]+)\\*\\*").replace(s) { "<strong>${it.groupValues[1]}</strong>" }
-        s = Regex("__([^_]+)__").replace(s) { "<strong>${it.groupValues[1]}</strong>" }
-        s = Regex("~~([^~]+)~~").replace(s) { "<del>${it.groupValues[1]}</del>" }
-        s = Regex("(?<!\\*)\\*([^*]+)\\*(?!\\*)").replace(s) { "<em>${it.groupValues[1]}</em>" }
+        s = boldStarRe.replace(s) { "<strong>${it.groupValues[1]}</strong>" }
+        s = boldUnderRe.replace(s) { "<strong>${it.groupValues[1]}</strong>" }
+        s = strikeRe.replace(s) { "<del>${it.groupValues[1]}</del>" }
+        s = italicRe.replace(s) { "<em>${it.groupValues[1]}</em>" }
         return s
     }
 

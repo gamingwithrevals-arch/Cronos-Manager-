@@ -57,21 +57,6 @@ class DirAssets(private val dir: File) : DocAssets {
     }
 }
 
-/** Keeps pictures in memory (tests; nothing is written). */
-class MemoryAssets : DocAssets {
-    val files = LinkedHashMap<String, ByteArray>()
-
-    override fun put(name: String, bytes: ByteArray): String? {
-        val base = name.substringAfterLast('/')
-        if (!isWebImage(base)) return null
-        var n = base
-        var i = 1
-        while (files.containsKey(n)) n = "${i++}-$base"
-        files[n] = bytes
-        return "res/$n"
-    }
-}
-
 /**
  * A zip-based document (OpenDocument, Office Open XML, EPUB) opened for reading, with size caps so a
  * zip bomb or a 2 GB "document" fails cleanly instead of exhausting memory.
