@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui
 
+import com.cronosmanager.app.ui.components.MotionPrefs
+import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.lan.LanTransferManager
@@ -133,7 +135,6 @@ import com.cronosmanager.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.cronosmanager.app.data.CacheCleaner
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
@@ -176,7 +177,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val lanTransferState by LanTransferManager.state.collectAsState()
     val lanServerStatus by LanShare.status.collectAsState()
     val lanServerActivity by LanShare.activity.collectAsState()
-    val animateNav = true
+    val animateNav = MotionPrefs.enabled
 
     var wasRunning by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -365,36 +366,36 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } +
-                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.965f) +
-                            fadeIn(tween(190))
+                        slideInHorizontally(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate)) { dir * it / 5 } +
+                            scaleIn(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate), initialScale = 0.975f) +
+                            fadeIn(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedDecelerate))
                     } else cronosPushEnter()
                 },
                 exitTransition = {
                     if (!animateNav) ExitTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } +
-                            scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.98f) +
-                            fadeOut(tween(150))
+                        slideOutHorizontally(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate)) { -dir * it / 6 } +
+                            scaleOut(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate), targetScale = 0.985f) +
+                            fadeOut(tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate))
                     } else cronosPushExit()
                 },
                 popEnterTransition = {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 4 } +
-                            scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.965f) +
-                            fadeIn(tween(190))
+                        slideInHorizontally(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate)) { dir * it / 5 } +
+                            scaleIn(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate), initialScale = 0.975f) +
+                            fadeIn(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedDecelerate))
                     } else cronosPopEnter()
                 },
                 popExitTransition = {
                     if (!animateNav) ExitTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -dir * it / 5 } +
-                            scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.98f) +
-                            fadeOut(tween(150))
+                        slideOutHorizontally(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate)) { -dir * it / 6 } +
+                            scaleOut(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate), targetScale = 0.985f) +
+                            fadeOut(tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate))
                     } else cronosPopExit()
                 },
             ) {
@@ -494,7 +495,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
 
         // Screen-provided smoked-blur FAB rendered outside Haze source (single GPU blur pass)
         val activeFabSlot = fabHost.slot
-        if (sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome && activeFabSlot != null) {
+        if (activeFabSlot != null) {
             activeFabSlot.draw(this, contentHazeState)
         }
 
@@ -529,10 +530,17 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             CheckingOverlay()
         }
 
-        if (xapkState.active || xapkState.done || xapkState.error != null) {
+        val showXapkModal = xapkState.active || xapkState.done || xapkState.error != null
+        if (showXapkModal) {
             BackHandler(enabled = true) {
                 if (!xapkState.active) XapkInstaller.dismiss()
             }
+        }
+        AnimatedVisibility(
+            visible = showXapkModal,
+            enter = cronosOverlayEnter(),
+            exit = cronosOverlayExit(),
+        ) {
             val xapkScrimInteraction = remember { MutableInteractionSource() }
             val xapkCardInteraction = remember { MutableInteractionSource() }
             Box(
