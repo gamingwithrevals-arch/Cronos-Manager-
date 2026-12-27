@@ -595,13 +595,14 @@ private fun DiffModeToggle(
     ) {
         val half = maxWidth / 2
         val halfPx = with(LocalDensity.current) { half.toPx() }
+        val pillBrush = remember(CronosBlue, CronosCyan) { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
         Box(
             modifier = Modifier
                 .width(half)
-                .height(34.dp)
+                .height(36.dp)
                 .graphicsLayer { translationX = slide * halfPx }
                 .clip(RoundedCornerShape(50))
-                .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
+                .background(pillBrush),
         )
         Row(Modifier.fillMaxWidth()) {
             listOf(true to "Side-by-Side", false to "Unified").forEach { (mode, label) ->
@@ -614,12 +615,12 @@ private fun DiffModeToggle(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(50))
                         .bounceClick(pressedScale = 0.95f) { onSelect(mode) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

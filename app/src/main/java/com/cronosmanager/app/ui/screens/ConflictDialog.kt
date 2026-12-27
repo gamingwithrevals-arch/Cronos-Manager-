@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,36 +31,43 @@ fun ConflictDialog(
     CronosBottomSheet(onDismissRequest = onCancel, glow = Warning) {
         Text("Already exists", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
-        Text(
-            text = "These already exist in the destination: $shown",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-        )
-        Spacer(Modifier.height(14.dp))
-        PrimaryButton(
-            text = "Merge folders",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChoose(ConflictPolicy.Merge) },
-        )
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton(
-            text = "Replace existing",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChoose(ConflictPolicy.Replace) },
-        )
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton(
-            text = "Skip these",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChoose(ConflictPolicy.Skip) },
-        )
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton(
-            text = "Keep both (rename)",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChoose(ConflictPolicy.KeepBoth) },
-        )
-        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            Text(
+                text = "These already exist in the destination: $shown",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+            )
+            Spacer(Modifier.height(14.dp))
+            PrimaryButton(
+                text = "Merge folders",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onChoose(ConflictPolicy.Merge) },
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Replace existing",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onChoose(ConflictPolicy.Replace) },
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Skip these",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onChoose(ConflictPolicy.Skip) },
+            )
+            Spacer(Modifier.height(8.dp))
+            SecondaryButton(
+                text = "Keep both (rename)",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { onChoose(ConflictPolicy.KeepBoth) },
+            )
+        }
+        Spacer(Modifier.height(10.dp))
         SecondaryButton(
             text = "Cancel",
             modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -8,7 +10,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
-import com.cronosmanager.app.ui.theme.IsLightTheme
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -90,7 +91,7 @@ fun ArchiveStatBox(label: String, value: String, modifier: Modifier = Modifier, 
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(16.dp))
             .padding(horizontal = 11.dp, vertical = 9.dp),
     ) {
         Text(text = label.uppercase(), style = MaterialTheme.typography.labelSmall, color = TextSecondary, maxLines = 1)
@@ -334,7 +335,7 @@ private fun PlanHighlightTile(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(
@@ -386,17 +387,17 @@ fun ArchiveSegmentedBar(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.06f))
-            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.09f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(14.dp))
             .padding(3.dp),
     ) {
         val slotWidth = maxWidth / options.size
         val slotPx = with(LocalDensity.current) { slotWidth.toPx() }
-        val pillBrush = Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
+        val pillBrush = remember(CronosBlue, CronosCyan) { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
 
         Box(
             modifier = Modifier
                 .width(slotWidth)
-                .height(34.dp)
+                .height(36.dp)
                 .graphicsLayer { translationX = animatedIdx * slotPx }
                 .padding(horizontal = 1.dp)
                 .clip(RoundedCornerShape(11.dp))
@@ -417,7 +418,7 @@ fun ArchiveSegmentedBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .bounceClick(enabled = enabled, pressedScale = 0.95f) { onSelect(key) },
                     contentAlignment = Alignment.Center,
@@ -502,7 +503,7 @@ fun ArchiveUnifiedSettingsCard(
         }
 
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.08f)))
         Spacer(Modifier.height(12.dp))
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -519,7 +520,7 @@ fun ArchiveUnifiedSettingsCard(
         }
 
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.08f)))
         Spacer(Modifier.height(12.dp))
 
         Text(text = "If files already exist", style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontWeight = FontWeight.SemiBold)
@@ -532,7 +533,7 @@ fun ArchiveUnifiedSettingsCard(
         )
 
         Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.08f)))
         Spacer(Modifier.height(6.dp))
 
         var showMoreOptions by remember { mutableStateOf(false) }
@@ -709,7 +710,7 @@ fun ArchiveProgressCard(
                 .fillMaxWidth()
                 .height(8.dp)
                 .clip(RoundedCornerShape(50))
-                .background(if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)),
+                .background(glassTrackColor(0.08f)),
         ) {
             Box(
                 modifier = Modifier

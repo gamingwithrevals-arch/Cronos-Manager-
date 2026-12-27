@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import com.cronosmanager.app.data.DEFAULT_KEEP_FREE
 import com.cronosmanager.app.ui.components.glassTrackColor
 import android.content.Context
@@ -194,55 +197,105 @@ fun MoveSpacePlanDialog(
             return@CronosBottomSheet
         }
 
-        // Segmented visual space bar matching Archive Space Plan
-        val totalBar = maxOf(current.freeBytes ?: 0L, current.peakWithReserve, 1L).toFloat()
-        val peakFrac = (current.peakNeededBytes.toFloat() / totalBar).coerceIn(0f, 1f)
-        val reserveFrac = (current.reserveBytes.toFloat() / totalBar).coerceIn(0f, (1f - peakFrac).coerceAtLeast(0f))
-
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(50))
-                .background(glassTrackColor(0.09f)),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
         ) {
-            Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-                if (peakFrac > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .weight(peakFrac.coerceAtLeast(0.02f))
-                            .background(if (current.cannotFit) Danger else CronosCyan),
-                    )
-                }
-                if (reserveFrac > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .weight(reserveFrac.coerceAtLeast(0.02f))
-                            .background(Warning),
-                    )
-                }
-                val rem = (1f - peakFrac - reserveFrac).coerceAtLeast(0f)
-                if (rem > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .weight(rem),
-                    )
+            // Segmented visual space bar matching Archive Space Plan
+            val totalBar = maxOf(current.freeBytes ?: 0L, current.peakWithReserve, 1L).toFloat()
+            val peakFrac = (current.peakNeededBytes.toFloat() / totalBar).coerceIn(0f, 1f)
+            val reserveFrac = (current.reserveBytes.toFloat() / totalBar).coerceIn(0f, (1f - peakFrac).coerceAtLeast(0f))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(glassTrackColor(0.09f)),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+                    if (peakFrac > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .weight(peakFrac.coerceAtLeast(0.02f))
+                                .background(if (current.cannotFit) Danger else CronosCyan),
+                        )
+                    }
+                    if (reserveFrac > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .weight(reserveFrac.coerceAtLeast(0.02f))
+                                .background(Warning),
+                        )
+                    }
+                    val rem = (1f - peakFrac - reserveFrac).coerceAtLeast(0f)
+                    if (rem > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .weight(rem),
+                        )
+                    }
                 }
             }
-        }
 
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SpaceLegendDot(if (current.cannotFit) Danger else CronosCyan, "${if (current.sameVolume) "Peak" else "Needs"} ${formatBytes(current.peakNeededBytes)}")
-            SpaceLegendDot(Warning, "Reserve ${formatBytes(current.reserveBytes)}")
-            SpaceLegendDot(GlassWhite.copy(alpha = 0.65f), "Free ${current.freeBytes?.let(::formatBytes) ?: "Unknown"}")
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SpaceLegendDot(if (current.cannotFit) Danger else CronosCyan, "${if (current.sameVolume) "Peak" else "Needs"} ${formatBytes(current.peakNeededBytes)}", Modifier.weight(1f))
+                SpaceLegendDot(Warning, "Reserve ${formatBytes(current.reserveBytes)}", Modifier.weight(1f))
+                SpaceLegendDot(glassHairlineColor(0.45f), "Free ${current.freeBytes?.let(::formatBytes) ?: "Unknown"}", Modifier.weight(1f))
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SpaceStatTile(
+                    label = if (current.sameVolume) "PEAK NEEDED" else "SPACE NEEDED",
+                    value = formatBytes(current.peakNeededBytes),
+                    sub = "With reserve: ${formatBytes(current.peakWithReserve)}",
+                    valueColor = if (current.cannotFit) Danger else TextPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                SpaceStatTile(
+                    label = "FREE AFTER",
+                    value = current.freeAfterBytes?.let(::formatBytes) ?: "Unknown",
+                    sub = "Moving: ${formatBytes(current.totalBytes)} · ${current.fileCount} ${if (current.fileCount == 1) "file" else "files"}",
+                    valueColor = if (current.cannotFit) Danger else if (current.fitsTight) Warning else Success,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = when {
+                    current.cannotFit && current.sameVolume ->
+                        "Largest single file (${formatBytes(current.largestFileBytes)}) exceeds available space (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space before moving."
+                    current.cannotFit ->
+                        "Total size (${formatBytes(current.totalBytes)}) exceeds free space on the destination drive (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space on the destination first."
+                    current.capacityUnknown ->
+                        "This storage provider does not report free space. Moving may fail if the destination is full. Each source file is removed after its copy succeeds."
+                    current.fitsTight && current.sameVolume ->
+                        "Fits, but temporarily dips into your safety reserve while moving the largest file."
+                    current.fitsTight ->
+                        "Fits on the destination drive, but leaves less than ${formatBytes(current.reserveBytes)} free afterward."
+                    current.sameVolume ->
+                        "Safe to move. Transfers file-by-file on the same storage and frees space after each file."
+                    else ->
+                        "Safe to move to this storage drive. Source files are removed only after each copy finishes."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (current.cannotFit) Danger else TextSecondary,
+            )
         }
 
         Spacer(Modifier.height(12.dp))
@@ -250,67 +303,28 @@ fun MoveSpacePlanDialog(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SpaceStatTile(
-                label = if (current.sameVolume) "PEAK NEEDED" else "SPACE NEEDED",
-                value = formatBytes(current.peakNeededBytes),
-                sub = "With reserve: ${formatBytes(current.peakWithReserve)}",
-                valueColor = if (current.cannotFit) Danger else TextPrimary,
-                modifier = Modifier.weight(1f),
+            SecondaryButton(
+                text = "Cancel",
+                modifier = Modifier.weight(0.40f),
+                onClick = onCancel,
             )
-            SpaceStatTile(
-                label = "FREE AFTER",
-                value = current.freeAfterBytes?.let(::formatBytes) ?: "Unknown",
-                sub = "Moving: ${formatBytes(current.totalBytes)} · ${current.fileCount} ${if (current.fileCount == 1) "file" else "files"}",
-                valueColor = if (current.cannotFit) Danger else if (current.fitsTight) Warning else Success,
-                modifier = Modifier.weight(1f),
+            PrimaryButton(
+                text = when {
+                    current.cannotFit -> "Not enough space"
+                    current.fitsTight || current.capacityUnknown -> "Move anyway"
+                    else -> "Start move"
+                },
+                modifier = Modifier.weight(0.60f),
+                enabled = !current.cannotFit,
+                onClick = onConfirm,
             )
         }
-
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = when {
-                current.cannotFit && current.sameVolume ->
-                    "Largest single file (${formatBytes(current.largestFileBytes)}) exceeds available space (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space before moving."
-                current.cannotFit ->
-                    "Total size (${formatBytes(current.totalBytes)}) exceeds free space on the destination drive (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space on the destination first."
-                current.capacityUnknown ->
-                    "This storage provider does not report free space. Moving may fail if the destination is full. Each source file is removed after its copy succeeds."
-                current.fitsTight && current.sameVolume ->
-                    "Fits, but temporarily dips into your safety reserve while moving the largest file."
-                current.fitsTight ->
-                    "Fits on the destination drive, but leaves less than ${formatBytes(current.reserveBytes)} free afterward."
-                current.sameVolume ->
-                    "Safe to move. Transfers file-by-file on the same storage and frees space after each file."
-                else ->
-                    "Safe to move to this storage drive. Source files are removed only after each copy finishes."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (current.cannotFit) Danger else TextSecondary,
-        )
-
-        Spacer(Modifier.height(14.dp))
-        PrimaryButton(
-            text = when {
-                current.cannotFit -> "Not enough space"
-                current.fitsTight || current.capacityUnknown -> "Move anyway"
-                else -> "Start move"
-            },
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !current.cannotFit,
-            onClick = onConfirm,
-        )
-        Spacer(Modifier.height(8.dp))
-        SecondaryButton(
-            text = "Cancel",
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onCancel,
-        )
     }
 }
 
 @Composable
-private fun SpaceLegendDot(color: Color, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun SpaceLegendDot(color: Color, text: String, modifier: Modifier = Modifier) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
                 .size(7.dp)
@@ -340,7 +354,7 @@ private fun SpaceStatTile(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, GlassWhite.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, glassHairlineColor(0.10f), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(

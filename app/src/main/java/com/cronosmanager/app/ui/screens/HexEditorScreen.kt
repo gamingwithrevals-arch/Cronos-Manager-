@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -311,7 +312,7 @@ fun HexEditorScreen(
                 .background(if (IsLightTheme) Color.White.copy(alpha = 0.88f) else Color(0xFF0A0D13))
                 .border(
                     0.7.dp,
-                    if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.07f),
+                    glassHairlineColor(0.07f),
                     RoundedCornerShape(16.dp),
                 )
                 .padding(horizontal = 8.dp, vertical = 6.dp),

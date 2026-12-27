@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -107,12 +108,16 @@ fun AppUpdateDialog(
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "v${BuildConfig.VERSION_NAME} → v${info.versionName}",
                     style = MaterialTheme.typography.labelMedium,
                     color = CronosCyan,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             // GitHub manual download button
@@ -120,7 +125,7 @@ fun AppUpdateDialog(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(GlassWhite.copy(alpha = 0.08f))
-                    .border(0.8.dp, GlassWhite.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                    .border(0.8.dp, glassHairlineColor(0.14f), RoundedCornerShape(12.dp))
                     .bounceClick(pressedScale = 0.94f) {
                         runCatching { uriHandler.openUri(info.releaseUrl) }
                     }

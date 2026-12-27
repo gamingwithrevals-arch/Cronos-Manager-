@@ -77,7 +77,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -138,7 +137,6 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -3603,6 +3601,46 @@ private fun PaneView(
                                 }
                             }
                         }
+                        if (data.entries.isEmpty() && category == null) {
+                            item(key = "..empty..", contentType = "empty") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(GlassWhite.copy(alpha = 0.05f))
+                                            .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(16.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.FolderOpen,
+                                            contentDescription = null,
+                                            tint = TextSecondary,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = "This folder is empty",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = TextPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = "Tap + to create a file or folder, or paste items here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            }
+                        }
                         if (isMediaGrid) {
                             val cols = gridCols
                             itemsIndexed(
@@ -3644,7 +3682,7 @@ private fun PaneView(
                                                 )
                                                 .border(
                                                     width = if (isChecked) 1.5.dp else 0.7.dp,
-                                                    color = if (isChecked) CronosCyan else if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.08f) else GlassWhite.copy(alpha = 0.09f),
+                                                    color = if (isChecked) CronosCyan else glassHairlineColor(0.08f),
                                                     shape = RoundedCornerShape(18.dp),
                                                 )
                                                 .combinedClickable(
@@ -3716,15 +3754,22 @@ private fun PaneView(
                                                     }
                                                 }
                                                 if (sel.selecting) {
-                                                    Icon(
-                                                        imageVector = if (isChecked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                                        contentDescription = null,
-                                                        tint = if (isChecked) CronosCyan else TextSecondary,
+                                                    Box(
                                                         modifier = Modifier
                                                             .align(Alignment.TopEnd)
-                                                            .padding(2.dp)
-                                                            .size(18.dp),
-                                                    )
+                                                            .padding(3.dp)
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.Black.copy(alpha = if (isChecked) 0.62f else 0.42f)),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isChecked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                                            contentDescription = if (isChecked) "Selected" else "Not selected",
+                                                            tint = if (isChecked) CronosCyan else Color.White.copy(alpha = 0.85f),
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
                                                 }
                                             }
                                             Spacer(Modifier.height(7.dp))
@@ -3819,9 +3864,14 @@ private fun PaneView(
                             )
                         }
                     }
+                    val scrollbarRows = if (isMediaGrid) {
+                        gridRows.size + (if (hasUp && category == null) 1 else 0)
+                    } else {
+                        totalRows
+                    }
                     FastScrollbar(
                         listState = listState,
-                        totalItems = totalRows,
+                        totalItems = scrollbarRows,
                         modifier = Modifier.align(Alignment.CenterEnd),
                     )
                     }
@@ -5205,21 +5255,23 @@ private fun BrowserActionsDialog(
                                 .background(if (picked) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.05f))
                                 .border(
                                     0.8.dp,
-                                    if (picked) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
+                                    if (picked) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.09f),
                                     RoundedCornerShape(12.dp),
                                 )
                                 .bounceClick(pressedScale = 0.95f) { onViewMode(mode) }
-                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                                .padding(horizontal = 6.dp, vertical = 9.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(modeIcon, contentDescription = null, tint = if (picked) CronosCyan else TextSecondary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
+                            Spacer(Modifier.width(4.dp))
                             Text(
                                 text = mode.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (picked) TextPrimary else TextSecondary,
                                 fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -5290,7 +5342,7 @@ private fun UpRow(compact: Boolean, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bounceClick(pressedScale = 0.98f, onClick = onClick).padding(horizontal = 4.dp, vertical = if (compact) 7.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Upload, null, tint = TextSecondary, modifier = Modifier.size(17.dp))
+        Icon(Icons.Rounded.ArrowUpward, null, tint = TextSecondary, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(10.dp))
         Text("Up one folder", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
     }
@@ -5452,9 +5504,9 @@ private fun EntryRow(
                 }
                 Box(
                     modifier = Modifier
-                        .size(if (compact) 26.dp else 32.dp)
+                        .size(if (compact) 32.dp else 38.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onMore),
+                        .bounceClick(pressedScale = 0.88f, onClick = onMore),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.MoreVert, "File actions", tint = TextSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
@@ -5462,7 +5514,7 @@ private fun EntryRow(
             }
         }
         if (divider) {
-            Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 54.dp).height(0.6.dp).background(GlassWhite.copy(alpha = 0.06f)))
+            Box(Modifier.fillMaxWidth().padding(start = if (compact) 36.dp else 54.dp).height(0.6.dp).background(glassHairlineColor(0.06f)))
         }
     }
 }
@@ -5842,7 +5894,7 @@ private fun InfoDialog(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(GlassWhite.copy(alpha = 0.05f))
-                        .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                        .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     if (showReadOnlyLock) {
@@ -5961,7 +6013,7 @@ private fun InfoDialog(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(GlassWhite.copy(alpha = 0.05f))
-                    .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(14.dp))
                     .bounceClick(pressedScale = 0.97f) {
                         clipboard.setText(AnnotatedString(fullPath))
                         onCopied("Copied path.")
@@ -6343,7 +6395,7 @@ private fun PropStatTile(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(GlassWhite.copy(alpha = 0.05f))
-            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+            .border(0.8.dp, glassHairlineColor(0.08f), RoundedCornerShape(14.dp))
             .padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
         Text(

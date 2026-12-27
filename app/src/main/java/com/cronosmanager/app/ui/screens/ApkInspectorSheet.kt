@@ -701,13 +701,14 @@ private fun ApkTabBar(
     ) {
         val slotWidth = maxWidth / tabs.size
         val slotPx = with(LocalDensity.current) { slotWidth.toPx() }
+        val tabBrush = remember(CronosBlue, CronosCyan) { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
         Box(
             modifier = Modifier
                 .width(slotWidth)
-                .height(34.dp)
+                .height(36.dp)
                 .graphicsLayer { translationX = animatedIdx * slotPx }
                 .clip(RoundedCornerShape(11.dp))
-                .background(Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))),
+                .background(tabBrush),
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             tabs.forEachIndexed { idx, label ->
@@ -720,7 +721,7 @@ private fun ApkTabBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .bounceClick(enabled = enabled, pressedScale = 0.95f) { onSelect(idx) },
                     contentAlignment = Alignment.Center,

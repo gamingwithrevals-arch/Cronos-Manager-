@@ -1,5 +1,10 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.foundation.layout.heightIn
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.ui.components.GlassChip
@@ -85,7 +90,6 @@ import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.GlassWhite
-import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
@@ -379,6 +383,7 @@ fun CompressDialog(
     var format by remember { mutableStateOf(ArchiveFormat.Zip) }
     var level by remember { mutableStateOf(CompressionLevel.Normal) }
     var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var zipEncryption by remember { mutableStateOf(ZipEncryptionMode.Aes256) }
     var encryptHeaders by remember { mutableStateOf(true) }
     var rawSingleFile by remember { mutableStateOf(false) }
@@ -812,7 +817,7 @@ fun CompressDialog(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(34.dp)
+                                        .heightIn(min = 36.dp)
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(if (picked) CronosBlue else GlassWhite.copy(alpha = 0.05f))
                                         .border(
@@ -825,7 +830,8 @@ fun CompressDialog(
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 switchFormat(itemFmt)
                                             }
-                                        },
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -834,6 +840,8 @@ fun CompressDialog(
                                         color = if (picked) onAccentColor() else TextSecondary,
                                         fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1038,10 +1046,20 @@ fun CompressDialog(
                                 value = password,
                                 onValueChange = { password = it },
                                 modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy,
                                 label = { Text("Password (optional)") },
                                 singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(onClick = { showPassword = !showPassword }) {
+                                        Icon(
+                                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                            contentDescription = if (showPassword) "Hide password" else "Show password",
+                                            tint = TextSecondary,
+                                        )
+                                    }
+                                },
                             )
                             if (password.isNotEmpty() && format == ArchiveFormat.Zip) {
                                 Spacer(Modifier.height(8.dp))
@@ -1095,7 +1113,10 @@ fun CompressDialog(
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
         }
+
+        Box(Modifier.fillMaxWidth().height(0.8.dp).background(dividerColor))
 
         if (busy) {
             Spacer(Modifier.height(10.dp))
@@ -1235,7 +1256,7 @@ private fun CompressStatTile(
             .background(GlassWhite.copy(alpha = 0.05f))
             .border(
                 width = 0.8.dp,
-                color = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f),
+                color = glassHairlineColor(0.08f),
                 shape = RoundedCornerShape(16.dp),
             )
             .padding(horizontal = 8.dp, vertical = 9.dp),
@@ -1279,7 +1300,7 @@ private fun CompressSegmentedBar(
         animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.76f, stiffness = 460f) else tween(0),
         label = "compressSegSlide",
     )
-    val trackBorder = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)
+    val trackBorder = glassHairlineColor(0.10f)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -1298,7 +1319,7 @@ private fun CompressSegmentedBar(
         Box(
             modifier = Modifier
                 .width(slotWidth)
-                .height(34.dp)
+                .height(36.dp)
                 .graphicsLayer { translationX = animatedIdx * slotPx }
                 .padding(horizontal = 1.dp)
                 .clip(RoundedCornerShape(11.dp))
@@ -1319,7 +1340,7 @@ private fun CompressSegmentedBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .height(36.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .bounceClick(enabled = enabled, pressedScale = 0.94f) { onSelect(key) },
                     contentAlignment = Alignment.Center,
@@ -1345,7 +1366,7 @@ private fun CompressionStrengthMeter(
     activeSteps: Int,
     totalSteps: Int,
 ) {
-    val inactiveColor = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.08f)
+    val inactiveColor = glassTrackColor(0.08f)
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1385,7 +1406,7 @@ private fun SplitPresetGrid(
     val pillBrush = remember(CronosBlue, CronosCyan) {
         Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
     }
-    val borderInactive = if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)
+    val borderInactive = glassHairlineColor(0.10f)
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { rowPresets ->
@@ -1405,10 +1426,11 @@ private fun SplitPresetGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(32.dp)
+                            .heightIn(min = 34.dp)
                             .clip(RoundedCornerShape(11.dp))
                             .then(bgMod)
-                            .bounceClick(enabled = enabled, pressedScale = 0.94f) { onSelect(preset) },
+                            .bounceClick(enabled = enabled, pressedScale = 0.94f) { onSelect(preset) }
+                            .padding(horizontal = 4.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
