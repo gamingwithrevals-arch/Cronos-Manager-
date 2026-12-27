@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui
 
+import com.cronosmanager.app.ui.components.ArchivePasswordDialog
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.glassTrackColor
@@ -38,10 +39,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -61,8 +60,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -123,7 +120,6 @@ import com.cronosmanager.app.ui.screens.OnboardingScreen
 import com.cronosmanager.app.ui.screens.SettingsScreen
 import com.cronosmanager.app.ui.screens.TasksScreen
 import com.cronosmanager.app.ui.screens.ThemeScreen
-import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
@@ -189,7 +185,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
     var passwordDialog by remember { mutableStateOf(false) }
     var wrongPassword by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
     var noSpaceCheck by remember { mutableStateOf<CheckData?>(null) }
     var homeExitArmed by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -322,7 +317,6 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 is UiEffect.NoSpace -> noSpaceCheck = effect.check
                 is UiEffect.PasswordNeeded -> {
                     wrongPassword = effect.wrong
-                    password = ""
                     passwordDialog = true
                 }
                 is UiEffect.Message -> scope.launch { snackbar.showSnackbar(effect.text) }
@@ -659,38 +653,23 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     }
 
     if (passwordDialog) {
-        CronosBottomSheet(onDismissRequest = { passwordDialog = false; viewModel.cancelPassword() }, glow = CronosBlue) {
-                Text("Archive password", style = MaterialTheme.typography.headlineSmall, color = TextPrimary)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (wrongPassword) "That password did not unlock the archive. Try again." else "This archive is encrypted. The password stays on this device.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (wrongPassword) Danger else TextSecondary,
-                )
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Password", color = TextSecondary) },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                )
-                Spacer(Modifier.height(18.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryButton("Cancel", Modifier.weight(1f)) {
-                        passwordDialog = false
-                        viewModel.cancelPassword()
-                    }
-                    PrimaryButton("Unlock", Modifier.weight(1f), enabled = password.isNotEmpty()) {
-                        val attempt = password
-                        passwordDialog = false
-                        password = ""
-                        viewModel.retryPassword(attempt)
-                    }
-                }
-        }
+        val pwdArchiveName = (archiveSheetPath ?: viewModel.currentCheck?.archive)
+            ?.substringAfterLast('/')
+            ?.ifBlank { null }
+            ?: "Encrypted archive"
+        ArchivePasswordDialog(
+            archiveName = pwdArchiveName,
+            wrong = wrongPassword,
+            busy = viewModel.isChecking,
+            onUnlock = { attempt ->
+                passwordDialog = false
+                viewModel.retryPassword(attempt)
+            },
+            onCancel = {
+                passwordDialog = false
+                viewModel.cancelPassword()
+            },
+        )
     }
 
     noSpaceCheck?.let { check ->
