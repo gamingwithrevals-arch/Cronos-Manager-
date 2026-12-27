@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.runtime.mutableFloatStateOf
 import com.cronosmanager.app.ui.components.tactileCombinedClick
 import com.cronosmanager.app.ui.components.cronosLayoutSwitchTransform
 import com.cronosmanager.app.ui.components.cronosFabExit
@@ -3523,6 +3524,20 @@ private fun PaneView(
     var lastVisualLayout by remember { mutableStateOf(visualLayoutTag) }
     var revealDir by remember { mutableFloatStateOf(0f) }
     val revealOffsetPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val pendingReveal = isCurrentFolderReady &&
+        (currentPaneKey != lastRevealedPane || visualLayoutTag != lastVisualLayout)
+    val pendingDir = remember(currentPaneKey, lastRevealedPane, visualLayoutTag, lastVisualLayout) {
+        if (currentPaneKey == lastRevealedPane) {
+            0f
+        } else {
+            val prevPath = lastRevealedPane.substringBefore('|')
+            when {
+                pane.path.length > prevPath.length -> 1f
+                pane.path.length < prevPath.length -> -1f
+                else -> 0f
+            }
+        }
+    }
 
     LaunchedEffect(currentPaneKey, isCurrentFolderReady, visualLayoutTag) {
         if (!isCurrentFolderReady) return@LaunchedEffect
@@ -3619,7 +3634,7 @@ private fun PaneView(
                         .clip(RoundedCornerShape(18.dp))
                         .border(
                             width = if (highlighted) 1.dp else 0.7.dp,
-                            color = if (highlighted) CronosCyan.copy(alpha = 0.55f) else GlassWhite.copy(alpha = 0.09f),
+                            color = if (highlighted) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.09f),
                             shape = RoundedCornerShape(18.dp),
                         )
                         .bounceClick(pressedScale = 0.985f) { onActivate() }
@@ -3737,11 +3752,13 @@ private fun PaneView(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val t = contentReveal.value
+                                val usePending = pendingReveal && MotionPrefs.enabled
+                                val t = if (usePending) 0f else contentReveal.value
+                                val dir = if (usePending) pendingDir else revealDir
                                 if (t < 0.999f) {
                                     alpha = 0.65f + 0.35f * t
-                                    translationX = (1f - t) * revealOffsetPx * revealDir
-                                    if (revealDir == 0f) {
+                                    translationX = (1f - t) * revealOffsetPx * dir
+                                    if (dir == 0f) {
                                         val s = 0.985f + 0.015f * t
                                         scaleX = s
                                         scaleY = s
