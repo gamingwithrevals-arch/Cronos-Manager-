@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.components
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -62,6 +63,9 @@ fun FastScrollbar(
     var visible by remember(listState) { mutableStateOf(false) }
     val dragFractionState = remember(listState) { mutableFloatStateOf(0f) }
     val dragChannel = remember(listState) { Channel<Float>(Channel.CONFLATED) }
+    DisposableEffect(dragChannel) {
+        onDispose { dragChannel.close() }
+    }
 
     val metrics by remember(listState, totalItems) {
         derivedStateOf {
