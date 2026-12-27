@@ -143,7 +143,7 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
     val pageBg = when {
         light -> Ink
         AppPrefs.amoled -> Color.Black
-        else -> Color(0xFF070B12)
+        else -> Ink
     }
     val readingTheme = remember(light, AppPrefs.amoled) {
         if (light) {

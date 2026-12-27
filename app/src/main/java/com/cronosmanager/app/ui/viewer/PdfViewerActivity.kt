@@ -308,7 +308,7 @@ private fun PdfViewerScreen(
     val pageBg = when {
         IsLightTheme -> Ink
         AppPrefs.amoled -> Color.Black
-        else -> Color(0xFF070B12)
+        else -> Ink
     }
 
     Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
@@ -473,7 +473,7 @@ private fun PdfViewerScreen(
             val pillBg = when {
                 AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
                 IsLightTheme -> Color(0xEAF4F7FC)
-                else -> Color(0xE60B0E16)
+                else -> Color(0xE60B0B0B)
             }
             val pillMod = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
                 Modifier
