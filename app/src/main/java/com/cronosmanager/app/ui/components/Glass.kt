@@ -398,6 +398,7 @@ fun CronosBottomSheet(
     val cfg = LocalConfiguration.current
     val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
     val maxSheetHeight = (cfg.screenHeightDp * if (isLandscape) 0.90f else 0.80f).dp
+    val maxSheetWidth = if (isLandscape || cfg.screenWidthDp >= 600) 680.dp else 540.dp
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
         IsLightTheme -> Color(0xFFF6F8FC).copy(alpha = 0.98f)
@@ -437,6 +438,8 @@ fun CronosBottomSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .displayCutoutPadding()
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(start = 12.dp, end = 12.dp, bottom = if (isLandscape) 8.dp else 18.dp),
@@ -444,7 +447,7 @@ fun CronosBottomSheet(
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 540.dp)
+                    .widthIn(max = maxSheetWidth)
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
                     .sheetSlideIn()
@@ -802,7 +805,7 @@ fun PrimaryButton(
                     )
                 },
             )
-            .border(0.8.dp, if (enabled) Color.White.copy(alpha = 0.22f) else glassHairlineColor(0.09f), shape)
+            .border(0.8.dp, if (enabled) glassHairlineColor(0.22f) else glassHairlineColor(0.09f), shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -912,6 +915,7 @@ fun GlassChip(
             style = MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
