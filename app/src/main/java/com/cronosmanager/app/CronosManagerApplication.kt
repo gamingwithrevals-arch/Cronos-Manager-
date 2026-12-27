@@ -1,5 +1,6 @@
 package com.cronosmanager.app
 
+import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.data.StorageAnalyzerCache
 import com.cronosmanager.app.data.FileScan
 import com.cronosmanager.app.util.CrashLog
@@ -16,6 +17,7 @@ class CronosManagerApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AppPrefs.load(this)
+        MotionPrefs.syncFromSystem(this)
         CrashLog.install(this)
         val stateDir = File(filesDir, "hatchzip-state").apply { mkdirs() }
         runCatching { Os.setenv("HATCHZIP_STATE_DIR", stateDir.absolutePath, true) }

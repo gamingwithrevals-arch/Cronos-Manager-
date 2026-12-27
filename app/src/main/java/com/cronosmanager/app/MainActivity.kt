@@ -1,5 +1,6 @@
 package com.cronosmanager.app
 
+import com.cronosmanager.app.ui.components.MotionPrefs
 import android.content.Intent
 import android.graphics.Color
 import android.hardware.usb.UsbManager
@@ -42,6 +43,11 @@ class MainActivity : ComponentActivity() {
             val usbVol = volumes.firstOrNull { it.isUsb } ?: volumes.firstOrNull()
             BrowseRequests.pending = BrowseRequest(folder = usbVol?.path)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        MotionPrefs.syncFromSystem(this)
     }
 
     override fun onStop() {
