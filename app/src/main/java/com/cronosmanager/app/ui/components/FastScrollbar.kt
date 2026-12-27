@@ -69,7 +69,7 @@ fun FastScrollbar(
             val count = layout.totalItemsCount.takeIf { it > 0 } ?: totalItems
             val visibleInfos = layout.visibleItemsInfo
             val visCount = visibleInfos.size
-            val canScroll = count > 0 && (listState.canScrollForward || listState.canScrollBackward)
+            val canScroll = count > visCount + 1 && (listState.canScrollForward || listState.canScrollBackward)
             val avgItemPx = if (visCount > 0) {
                 (visibleInfos.sumOf { it.size }.toFloat() / visCount.toFloat()).coerceAtLeast(1f)
             } else {
@@ -109,7 +109,7 @@ fun FastScrollbar(
         if (isScrolling || dragging) {
             visible = true
         } else {
-            delay(1500L)
+            delay(1100L)
             visible = false
         }
     }
@@ -143,14 +143,14 @@ fun FastScrollbar(
         label = "scrollbarAlpha",
     )
     val thumbWidth by animateDpAsState(
-        targetValue = if (dragging) 10.dp else 6.dp,
+        targetValue = if (dragging) 6.5.dp else 4.dp,
         animationSpec = tween(durationMillis = 120),
         label = "scrollbarThumbWidth",
     )
 
     val interactive = visible || dragging
-    val railColor = glassTrackColor(if (dragging) 0.14f else 0.0f)
-    val thumbRimColor = glassHairlineColor(if (dragging) 0.36f else 0.24f)
+    val railColor = glassTrackColor(if (dragging) 0.12f else 0.0f)
+    val thumbRimColor = glassHairlineColor(if (dragging) 0.30f else 0.16f)
 
     BoxWithConstraints(
         modifier = modifier
@@ -161,9 +161,10 @@ fun FastScrollbar(
         contentAlignment = Alignment.TopEnd,
     ) {
         val totalTrackPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
-        val minThumbPx = with(density) { 44.dp.toPx() }
-        val maxThumbPx = (totalTrackPx * 0.45f).coerceAtLeast(minThumbPx)
-        val thumbHeightPx = (totalTrackPx * metrics.visibleRatio).coerceIn(minThumbPx, maxThumbPx)
+        val minThumbPx = with(density) { 36.dp.toPx() }
+        val maxThumbPx = minOf(with(density) { 72.dp.toPx() }, totalTrackPx * 0.22f).coerceAtLeast(minThumbPx)
+        val thumbHeightPx = (minThumbPx + (maxThumbPx - minThumbPx) * metrics.visibleRatio)
+            .coerceIn(minThumbPx, maxThumbPx)
         val thumbHeightDp = with(density) { thumbHeightPx.toDp() }
         val usableTrackPx = (totalTrackPx - thumbHeightPx).coerceAtLeast(1f)
         val thumbSlopPx = with(density) { 28.dp.toPx() }
@@ -174,8 +175,8 @@ fun FastScrollbar(
         val thumbBrush = remember(dragging, CronosCyan, CronosBlue) {
             Brush.verticalGradient(
                 listOf(
-                    CronosCyan.copy(alpha = if (dragging) 0.96f else 0.80f),
-                    CronosBlue.copy(alpha = if (dragging) 0.96f else 0.80f),
+                    CronosCyan.copy(alpha = if (dragging) 0.92f else 0.56f),
+                    CronosBlue.copy(alpha = if (dragging) 0.92f else 0.56f),
                 ),
             )
         }
@@ -235,14 +236,14 @@ fun FastScrollbar(
                     modifier = Modifier
                         .padding(end = 4.dp)
                         .fillMaxHeight()
-                        .width(4.dp)
+                        .width(3.dp)
                         .clip(ScrollbarThumbShape)
                         .background(railColor),
                 )
             }
             Box(
                 modifier = Modifier
-                    .padding(end = 2.dp)
+                    .padding(end = 3.dp)
                     .offset {
                         val activeFraction = if (dragging) dragFractionState.floatValue else metrics.fraction
                         IntOffset(0, (activeFraction * usableTrackPx).roundToInt())

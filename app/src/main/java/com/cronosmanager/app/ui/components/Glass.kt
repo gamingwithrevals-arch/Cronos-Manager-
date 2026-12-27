@@ -263,6 +263,44 @@ fun cronosSheetHazeStyle(isLight: Boolean): HazeStyle = HazeStyle(
     blurRadius = 24.dp,
 )
 
+/** Shared neutral card surface matching Pure Material, Light, AMOLED Obsidian, and Dark Glass. */
+fun Modifier.cronosCardSurface(
+    shape: RoundedCornerShape = RoundedCornerShape(22.dp),
+    glow: Color = CronosBlue,
+): Modifier = when {
+    AppPrefs.themeMode == ThemeMode.PureMaterial -> this
+        .clip(shape)
+        .background(SolidSurface)
+        .border(0.8.dp, SolidSurfaceRim, shape)
+
+    IsLightTheme -> this
+        .clip(shape)
+        .background(Color.White.copy(alpha = 0.90f))
+        .border(
+            width = 0.9.dp,
+            color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.09f) else glow.copy(alpha = 0.30f),
+            shape = shape,
+        )
+
+    AppPrefs.amoled -> this
+        .clip(shape)
+        .background(Color(0xFF0A0A0A).copy(alpha = 0.90f))
+        .border(
+            width = 0.8.dp,
+            color = if (glow == CronosBlue) Color.White.copy(alpha = 0.09f) else glow.copy(alpha = 0.24f),
+            shape = shape,
+        )
+
+    else -> this
+        .clip(shape)
+        .background(Color(0xFF121212).copy(alpha = 0.88f))
+        .border(
+            width = 0.8.dp,
+            color = if (glow == CronosBlue) Color.White.copy(alpha = 0.10f) else glow.copy(alpha = 0.24f),
+            shape = shape,
+        )
+}
+
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
@@ -271,43 +309,9 @@ fun GlassCard(
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val surfaceModifier = when {
-        AppPrefs.themeMode == ThemeMode.PureMaterial -> Modifier
-            .clip(shape)
-            .background(SolidSurface)
-            .border(0.8.dp, SolidSurfaceRim, shape)
-
-        IsLightTheme -> Modifier
-            .clip(shape)
-            .background(Color.White.copy(alpha = 0.90f))
-            .border(
-                width = 0.9.dp,
-                color = if (glow == CronosBlue) Color(0xFF0F172A).copy(alpha = 0.09f) else glow.copy(alpha = 0.30f),
-                shape = shape,
-            )
-
-        AppPrefs.amoled -> Modifier
-            .clip(shape)
-            .background(Color(0xFF0D0F14).copy(alpha = 0.86f))
-            .border(
-                width = 0.8.dp,
-                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.09f) else glow.copy(alpha = 0.24f),
-                shape = shape,
-            )
-
-        else -> Modifier
-            .clip(shape)
-            .background(Color(0xFF111622).copy(alpha = 0.86f))
-            .border(
-                width = 0.8.dp,
-                color = if (glow == CronosBlue) Color.White.copy(alpha = 0.10f) else glow.copy(alpha = 0.24f),
-                shape = shape,
-            )
-    }
-
     Column(
         modifier = modifier
-            .then(surfaceModifier)
+            .cronosCardSurface(shape = shape, glow = glow)
             .padding(contentPadding),
         content = content,
     )
@@ -345,12 +349,12 @@ fun GlassModalCard(
 
         AppPrefs.amoled -> Modifier
             .clip(shape)
-            .background(Color(0xFF0C0E13).copy(alpha = 0.96f))
+            .background(Color(0xFF0A0A0A).copy(alpha = 0.96f))
             .border(1.dp, cronosSpecularBorder(false), shape)
 
         else -> Modifier
             .clip(shape)
-            .background(Color(0xFF10131B).copy(alpha = 0.96f))
+            .background(Color(0xFF121212).copy(alpha = 0.96f))
             .border(1.dp, cronosSpecularBorder(false), shape)
     }
 
@@ -402,8 +406,8 @@ fun CronosBottomSheet(
     val sheetBg = when {
         AppPrefs.themeMode == ThemeMode.PureMaterial -> SolidSurface
         IsLightTheme -> Color(0xFFF6F8FC).copy(alpha = 0.98f)
-        AppPrefs.amoled -> Color(0xFF0C0E13).copy(alpha = 0.97f)
-        else -> Color(0xFF10131B).copy(alpha = 0.97f)
+        AppPrefs.amoled -> Color(0xFF0A0A0A).copy(alpha = 0.97f)
+        else -> Color(0xFF121212).copy(alpha = 0.97f)
     }
     val sheetBorderBrush = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
         Brush.verticalGradient(listOf(SolidSurfaceRim, SolidSurfaceRim))
@@ -651,7 +655,7 @@ fun CronosBottomSheetSurface(
             .clip(sheetShape)
             .background(
                 if (IsLightTheme) Color(0xFFF2F5FA).copy(alpha = 0.66f)
-                else Color(0xFF05070C).copy(alpha = 0.42f),
+                else Color(0xFF060606).copy(alpha = 0.42f),
             )
             .border(1.dp, sheetBorderBrush, sheetShape)
 
@@ -660,7 +664,7 @@ fun CronosBottomSheetSurface(
             .clip(sheetShape)
             .background(
                 if (IsLightTheme) Color(0xFFF2F5FA).copy(alpha = 0.97f)
-                else Color(0xFF0A0C12).copy(alpha = 0.97f),
+                else Color(0xFF0B0B0B).copy(alpha = 0.97f),
             )
             .border(1.dp, sheetBorderBrush, sheetShape)
     }
