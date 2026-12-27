@@ -12,7 +12,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -545,23 +544,31 @@ fun CronosBottomSheetSurface(
         val target = (sheetHeightPx.takeIf { it > 0f } ?: 680f) + 72f
         settleJob = scope.launch {
             if (MotionPrefs.enabled) {
+                launch { scrimProgress.animateTo(0f, tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate)) }
                 animate(
                     initialValue = start,
                     targetValue = target,
-                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                    animationSpec = tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate),
                 ) { value, _ -> dragPx = value }
             } else {
+                scrimProgress.snapTo(0f)
                 dragPx = target
             }
             entry.dismissState.value.invoke()
             // If the caller declined dismissal (e.g. an active busy operation), spring back cleanly
             delay(60)
             dismissing = false
-            animate(
-                initialValue = dragPx,
-                targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
-            ) { value, _ -> dragPx = value }
+            if (MotionPrefs.enabled) {
+                launch { scrimProgress.animateTo(1f, tween(CronosMotion.Fast)) }
+                animate(
+                    initialValue = dragPx,
+                    targetValue = 0f,
+                    animationSpec = CronosMotion.smoothSpring(),
+                ) { value, _ -> dragPx = value }
+            } else {
+                scrimProgress.snapTo(1f)
+                dragPx = 0f
+            }
         }
     }
 
@@ -795,21 +802,32 @@ fun PrimaryButton(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
-    val fgColor = if (enabled) onAccentColor() else TextSecondary
+    val fgColor by animateColorAsState(
+        targetValue = if (enabled) onAccentColor() else TextSecondary,
+        animationSpec = CronosMotion.fastTween(),
+        label = "primaryBtnFg",
+    )
+    val startBg by animateColorAsState(
+        targetValue = if (enabled) CronosBlue else glassTrackColor(0.08f),
+        animationSpec = CronosMotion.fastTween(),
+        label = "primaryBtnStart",
+    )
+    val endBg by animateColorAsState(
+        targetValue = if (enabled) CronosCyan else glassTrackColor(0.05f),
+        animationSpec = CronosMotion.fastTween(),
+        label = "primaryBtnEnd",
+    )
+    val rimColor by animateColorAsState(
+        targetValue = if (enabled) glassHairlineColor(0.22f) else glassHairlineColor(0.09f),
+        animationSpec = CronosMotion.fastTween(),
+        label = "primaryBtnRim",
+    )
     Row(
         modifier = modifier
             .heightIn(min = 50.dp)
             .clip(shape)
-            .background(
-                if (enabled) {
-                    Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
-                } else {
-                    Brush.horizontalGradient(
-                        listOf(glassTrackColor(0.08f), glassTrackColor(0.05f)),
-                    )
-                },
-            )
-            .border(0.8.dp, if (enabled) glassHairlineColor(0.22f) else glassHairlineColor(0.09f), shape)
+            .background(Brush.horizontalGradient(listOf(startBg, endBg)))
+            .border(0.8.dp, rimColor, shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -844,12 +862,17 @@ fun SecondaryButton(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(16.dp)
+    val contentColor by animateColorAsState(
+        targetValue = if (enabled) TextPrimary else TextSecondary,
+        animationSpec = CronosMotion.fastTween(),
+        label = "secondaryBtnFg",
+    )
     Row(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(shape)
-            .background(GlassWhite.copy(alpha = 0.07f))
-            .border(0.8.dp, glassHairlineColor(0.12f), shape)
+            .background(GlassWhite.copy(alpha = if (enabled) 0.07f else 0.04f))
+            .border(0.8.dp, glassHairlineColor(if (enabled) 0.12f else 0.07f), shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.Center,
@@ -859,14 +882,14 @@ fun SecondaryButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) TextPrimary else TextSecondary,
+                tint = contentColor,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(Modifier.width(8.dp))
         }
         Text(
             text = text,
-            color = if (enabled) TextPrimary else TextSecondary,
+            color = contentColor,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -885,17 +908,17 @@ fun GlassChip(
     val shape = RoundedCornerShape(50)
     val bgColor by animateColorAsState(
         targetValue = if (selected) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.06f),
-        animationSpec = tween(180),
+        animationSpec = CronosMotion.fastTween(),
         label = "chipBg",
     )
     val rimColor by animateColorAsState(
         targetValue = if (selected) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.11f),
-        animationSpec = tween(180),
+        animationSpec = CronosMotion.fastTween(),
         label = "chipRim",
     )
     val labelColor by animateColorAsState(
         targetValue = if (selected) TextPrimary else TextSecondary,
-        animationSpec = tween(180),
+        animationSpec = CronosMotion.fastTween(),
         label = "chipLabel",
     )
     Box(

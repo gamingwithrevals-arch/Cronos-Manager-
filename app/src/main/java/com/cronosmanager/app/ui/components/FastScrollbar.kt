@@ -39,16 +39,16 @@ import androidx.compose.ui.unit.dp
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
 
 private val ScrollbarThumbShape = RoundedCornerShape(50)
 
 /**
- * Draggable, proportional, pixel-synchronized fast scrollbar for LazyColumn lists and chunked grids.
- * Uses a 36 dp right-edge touch zone around the active thumb (+28 dp vertical slop) so dragging never
- * triggers accidental row taps, while taps away from the thumb pass straight through to row actions.
+ * Refined, subtle, truly draggable fast scrollbar for LazyColumn lists and chunked grids.
+ * Uses a conflated Channel (never cancelling in-flight scrollToItem calls at 120Hz) and exact
+ * pixel-space scroll synchronization (including contentPadding) so thumb and list stay 1:1
+ * with zero snap-back on release.
  */
 @Composable
 fun FastScrollbar(
@@ -61,7 +61,7 @@ fun FastScrollbar(
     var dragging by remember(listState) { mutableStateOf(false) }
     var visible by remember(listState) { mutableStateOf(false) }
     val dragFractionState = remember(listState) { mutableFloatStateOf(0f) }
-    val dragTargetFlow = remember(listState) { MutableStateFlow<Float?>(null) }
+    val dragChannel = remember(listState) { Channel<Float>(Channel.CONFLATED) }
 
     val metrics by remember(listState, totalItems) {
         derivedStateOf {
@@ -69,32 +69,35 @@ fun FastScrollbar(
             val count = layout.totalItemsCount.takeIf { it > 0 } ?: totalItems
             val visibleInfos = layout.visibleItemsInfo
             val visCount = visibleInfos.size
-            val canScroll = count > visCount + 1 && (listState.canScrollForward || listState.canScrollBackward)
+            val canScroll = count > 1 && (listState.canScrollForward || listState.canScrollBackward)
             val avgItemPx = if (visCount > 0) {
                 (visibleInfos.sumOf { it.size }.toFloat() / visCount.toFloat()).coerceAtLeast(1f)
             } else {
                 1f
             }
-            val maxUnits = (count - visCount).coerceAtLeast(1).toFloat()
+            val viewportPx = (layout.viewportEndOffset - layout.viewportStartOffset).coerceAtLeast(1).toFloat()
+            val totalContentPx = (count * avgItemPx) + layout.beforeContentPadding + layout.afterContentPadding
+            val maxScrollPx = (totalContentPx - viewportPx).coerceAtLeast(1f)
+
             val fraction = when {
                 !canScroll -> 0f
                 !listState.canScrollBackward -> 0f
                 !listState.canScrollForward -> 1f
                 else -> {
-                    val subOffset = (listState.firstVisibleItemScrollOffset.toFloat() / avgItemPx).coerceIn(0f, 1f)
-                    ((listState.firstVisibleItemIndex.toFloat() + subOffset) / maxUnits).coerceIn(0f, 1f)
+                    val currentPx = listState.firstVisibleItemIndex * avgItemPx +
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    (currentPx / maxScrollPx).coerceIn(0f, 1f)
                 }
             }
-            val visibleRatio = if (count > 0 && visCount > 0) {
-                (visCount.toFloat() / count.toFloat()).coerceIn(0.05f, 1f)
+            val visibleRatio = if (totalContentPx > 0f) {
+                (viewportPx / totalContentPx).coerceIn(0.05f, 1f)
             } else {
-                0.12f
+                0.15f
             }
             ScrollbarMetrics(
                 itemCount = count,
-                visibleCount = visCount,
                 avgItemPx = avgItemPx,
-                maxUnits = maxUnits,
+                maxScrollPx = maxScrollPx,
                 fraction = fraction,
                 visibleRatio = visibleRatio,
                 canScroll = canScroll,
@@ -116,35 +119,34 @@ fun FastScrollbar(
 
     val latestMetrics by rememberUpdatedState(metrics)
 
-    // Single conflated scroll collector eliminates 120Hz coroutine churn while dragging
-    LaunchedEffect(listState) {
-        dragTargetFlow.collectLatest { requestedFraction ->
-            if (requestedFraction == null) return@collectLatest
+    // Conflated channel processes every scroll cleanly without cancelling in-flight scrollToItem calls
+    LaunchedEffect(listState, dragChannel) {
+        for (requestedFraction in dragChannel) {
             val m = latestMetrics
             val count = m.itemCount
-            if (count <= 0) return@collectLatest
+            if (count <= 0) continue
             val clamped = requestedFraction.coerceIn(0f, 1f)
-            if (clamped >= 0.995f) {
-                listState.scrollToItem((count - 1).coerceAtLeast(0), 100_000)
-            } else if (clamped <= 0.002f) {
-                listState.scrollToItem(0, 0)
-            } else {
-                val targetUnits = (clamped * m.maxUnits).coerceIn(0f, (count - 1).coerceAtLeast(0).toFloat())
-                val targetIndex = targetUnits.toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
-                val targetOffset = ((targetUnits - targetIndex) * m.avgItemPx).roundToInt().coerceAtLeast(0)
-                listState.scrollToItem(targetIndex, targetOffset)
+            when {
+                clamped <= 0.002f -> listState.scrollToItem(0, 0)
+                clamped >= 0.995f -> listState.scrollToItem((count - 1).coerceAtLeast(0), 100_000)
+                else -> {
+                    val targetPx = clamped * m.maxScrollPx
+                    val targetIndex = (targetPx / m.avgItemPx).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+                    val targetOffset = (targetPx - targetIndex * m.avgItemPx).roundToInt().coerceAtLeast(0)
+                    listState.scrollToItem(targetIndex, targetOffset)
+                }
             }
         }
     }
 
     val alphaState = animateFloatAsState(
         targetValue = if (visible || dragging) 1f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = if (MotionPrefs.enabled) tween(durationMillis = CronosMotion.Fast) else tween(0),
         label = "scrollbarAlpha",
     )
     val thumbWidth by animateDpAsState(
-        targetValue = if (dragging) 6.5.dp else 4.dp,
-        animationSpec = tween(durationMillis = 120),
+        targetValue = if (dragging) 7.dp else 4.dp,
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
         label = "scrollbarThumbWidth",
     )
 
@@ -175,8 +177,8 @@ fun FastScrollbar(
         val thumbBrush = remember(dragging, CronosCyan, CronosBlue) {
             Brush.verticalGradient(
                 listOf(
-                    CronosCyan.copy(alpha = if (dragging) 0.92f else 0.56f),
-                    CronosBlue.copy(alpha = if (dragging) 0.92f else 0.56f),
+                    CronosCyan.copy(alpha = if (dragging) 0.92f else 0.58f),
+                    CronosBlue.copy(alpha = if (dragging) 0.92f else 0.58f),
                 ),
             )
         }
@@ -189,7 +191,7 @@ fun FastScrollbar(
                     val tHeight = latestThumbHeightPx
                     val currentThumbTop = latestMetrics.fraction * trackPx
                     val hitThumb = down.position.y in (currentThumbTop - thumbSlopPx)..(currentThumbTop + tHeight + thumbSlopPx)
-                    // Let touches outside the thumb pass through unconsumed so row MoreVert (⋮) buttons stay 1-tap clickable
+                    // Let taps outside the thumb pass straight through to row MoreVert (⋮) actions
                     if (!hitThumb) return@awaitEachGesture
                     val grabOffsetY = (down.position.y - currentThumbTop).coerceIn(0f, tHeight)
                     down.consume()
@@ -212,11 +214,11 @@ fun FastScrollbar(
                             val activeTrackPx = latestUsableTrackPx
                             val nextFrac = ((change.position.y - grabOffsetY) / activeTrackPx).coerceIn(0f, 1f)
                             dragFractionState.floatValue = nextFrac
-                            dragTargetFlow.value = nextFrac
+                            dragChannel.trySend(nextFrac)
                         }
                     } finally {
+                        dragChannel.trySend(dragFractionState.floatValue)
                         dragging = false
-                        dragTargetFlow.value = null
                     }
                 }
             }
@@ -260,9 +262,8 @@ fun FastScrollbar(
 
 private data class ScrollbarMetrics(
     val itemCount: Int,
-    val visibleCount: Int,
     val avgItemPx: Float,
-    val maxUnits: Float,
+    val maxScrollPx: Float,
     val fraction: Float,
     val visibleRatio: Float,
     val canScroll: Boolean,

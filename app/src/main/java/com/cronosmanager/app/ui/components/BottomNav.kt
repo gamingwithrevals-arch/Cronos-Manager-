@@ -12,7 +12,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -148,11 +147,7 @@ fun BottomNav(
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = if (MotionPrefs.enabled) {
-            spring(dampingRatio = 0.74f, stiffness = 420f)
-        } else {
-            tween(0)
-        },
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.smoothSpring() else tween(0),
         label = "navIndicator",
     )
 
@@ -241,17 +236,17 @@ private fun BottomNavItem(
     val haptic = LocalHapticFeedback.current
     val tintColor by animateColorAsState(
         targetValue = if (selected) CronosCyan else TextSecondary,
-        animationSpec = tween(170),
+        animationSpec = CronosMotion.fastTween(),
         label = "tabTint",
     )
     val labelColor by animateColorAsState(
         targetValue = if (selected) TextPrimary else TextSecondary,
-        animationSpec = tween(170),
+        animationSpec = CronosMotion.fastTween(),
         label = "tabLabel",
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected && MotionPrefs.enabled) 1.10f else 1f,
-        animationSpec = spring(dampingRatio = 0.62f, stiffness = 460f),
+        targetValue = if (selected && MotionPrefs.enabled) 1.08f else 1f,
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
         label = "tabIconScale",
     )
 
