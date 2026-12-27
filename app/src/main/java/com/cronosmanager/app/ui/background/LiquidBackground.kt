@@ -13,9 +13,9 @@ import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.IsLightTheme
 
 private val DarkBaseGradient = listOf(
-    Color(0xFF070A10),
-    Color(0xFF05070C),
-    Color(0xFF030508),
+    Color(0xFF0A0A0A),
+    Color(0xFF060606),
+    Color(0xFF030303),
 )
 
 private val LightBaseGradient = listOf(
