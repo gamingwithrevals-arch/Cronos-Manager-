@@ -72,18 +72,14 @@ private fun applySurfaceTokens(light: Boolean) {
     IsLightTheme = light
     if (light) {
         Ink = Color(0xFFF6F8FC)
-        InkBlue = Color(0xFFEDF2FA)
-        NightBlue = Color(0xFFFFFFFF)
         GlassWhite = Color(0xFF0F172A)
         TextPrimary = Color(0xFF0F172A)
         TextSecondary = Color(0xFF475569)
     } else {
-        Ink = Color(0xFF02060D)
-        InkBlue = Color(0xFF061529)
-        NightBlue = Color(0xFF081A30)
+        Ink = Color(0xFF090909)
         GlassWhite = Color(0xFFFFFFFF)
-        TextPrimary = Color(0xFFF2F7FF)
-        TextSecondary = Color(0xFFA9BEDB)
+        TextPrimary = Color(0xFFF4F4F5)
+        TextSecondary = Color(0xFFA3A3A3)
     }
 }
 
@@ -96,29 +92,29 @@ private fun applyAccents(set: AccentSet) {
 
 private fun cronosDarkScheme(): ColorScheme = darkColorScheme(
     primary = CronosBlue,
-    onPrimary = Color(0xFFF2F7FF),
+    onPrimary = Color(0xFFF4F4F5),
     primaryContainer = CronosBlueDeep,
     onPrimaryContainer = ColorTokens.onPrimaryContainer,
     secondary = CronosCyan,
-    onSecondary = Color(0xFF02060D),
-    secondaryContainer = Color(0xFF081A30),
+    onSecondary = Color(0xFF090909),
+    secondaryContainer = Color(0xFF181818),
     onSecondaryContainer = CronosBlueSoft,
     tertiary = CronosCyan,
-    onTertiary = Color(0xFF02060D),
-    background = Color(0xFF02060D),
-    onBackground = Color(0xFFF2F7FF),
-    surface = Color(0xFF081A30),
-    onSurface = Color(0xFFF2F7FF),
+    onTertiary = Color(0xFF090909),
+    background = Color(0xFF090909),
+    onBackground = Color(0xFFF4F4F5),
+    surface = Color(0xFF111111),
+    onSurface = Color(0xFFF4F4F5),
     surfaceVariant = ColorTokens.surfaceVariant,
-    onSurfaceVariant = Color(0xFFA9BEDB),
+    onSurfaceVariant = Color(0xFFA3A3A3),
     surfaceTint = CronosBlue,
     outline = ColorTokens.outline,
     outlineVariant = ColorTokens.outlineVariant,
     error = Danger,
-    onError = Color(0xFF02060D),
+    onError = Color(0xFF090909),
     errorContainer = ColorTokens.errorContainer,
     onErrorContainer = ColorTokens.onErrorContainer,
-    scrim = Color(0xFF02060D),
+    scrim = Color(0xFF090909),
 )
 
 private fun cronosLightScheme(): ColorScheme = lightColorScheme(
@@ -176,7 +172,7 @@ private fun buildTheme(
                 wallpaper
             } else {
                 applyAccents(defaultAccents)
-                SolidSurface = if (lightMode) Color.White else Color(0xFF081A30)
+                SolidSurface = if (lightMode) Color.White else Color(0xFF141414)
                 SolidSurfaceRim = if (lightMode) Color(0xFFE2E8F0) else Color(0x33FFFFFF)
                 baseScheme()
             }
@@ -195,10 +191,10 @@ private fun buildTheme(
 }
 
 private object ColorTokens {
-    val onPrimaryContainer = Color(0xFFD9E8FF)
-    val surfaceVariant = Color(0xFF102238)
-    val outline = Color(0xFF3A5478)
-    val outlineVariant = Color(0xFF1C3350)
+    val onPrimaryContainer = Color(0xFFF4F4F5)
+    val surfaceVariant = Color(0xFF1A1A1A)
+    val outline = Color(0xFF404040)
+    val outlineVariant = Color(0xFF282828)
     val errorContainer = Color(0xFF4A1420)
     val onErrorContainer = Color(0xFFFFD9DD)
 }
