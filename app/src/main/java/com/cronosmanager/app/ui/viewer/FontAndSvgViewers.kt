@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.ui.components.glassHairlineColor
 import java.io.ByteArrayOutputStream
 import android.annotation.SuppressLint
 import android.graphics.Typeface
@@ -46,7 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -261,7 +261,7 @@ fun FontViewerScreen(path: String, onClose: () -> Unit) {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(GlassWhite.copy(alpha = 0.05f))
-                            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.09f), RoundedCornerShape(18.dp))
+                            .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(18.dp))
                             .padding(16.dp),
                     ) {
                         Text(
@@ -300,7 +300,7 @@ fun FontViewerScreen(path: String, onClose: () -> Unit) {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(GlassWhite.copy(alpha = 0.04f))
-                            .border(0.8.dp, if (IsLightTheme) Color(0xFF0F172A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.07f), RoundedCornerShape(18.dp))
+                            .border(0.8.dp, glassHairlineColor(0.07f), RoundedCornerShape(18.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
