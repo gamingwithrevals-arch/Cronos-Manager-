@@ -531,6 +531,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         }
 
         val showXapkModal = xapkState.active || xapkState.done || xapkState.error != null
+        var lastXapkState by remember { mutableStateOf(xapkState) }
+        if (showXapkModal) lastXapkState = xapkState
         if (showXapkModal) {
             BackHandler(enabled = true) {
                 if (!xapkState.active) XapkInstaller.dismiss()
@@ -541,6 +543,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             enter = cronosOverlayEnter(),
             exit = cronosOverlayExit(),
         ) {
+            val shownXapk = lastXapkState
             val xapkScrimInteraction = remember { MutableInteractionSource() }
             val xapkCardInteraction = remember { MutableInteractionSource() }
             Box(
@@ -548,7 +551,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = if (IsLightTheme) 0.28f else 0.48f))
                     .clickable(interactionSource = xapkScrimInteraction, indication = null) {
-                        if (!xapkState.active) XapkInstaller.dismiss()
+                        if (!shownXapk.active) XapkInstaller.dismiss()
                     }
                     .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.Center,
@@ -559,11 +562,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         .fillMaxWidth()
                         .dialogPopIn()
                         .clickable(interactionSource = xapkCardInteraction, indication = null, onClick = {}),
-                    glow = if (xapkState.error != null) Danger else CronosCyan,
+                    glow = if (shownXapk.error != null) Danger else CronosCyan,
                     useHaze = true,
                 ) {
                     Text(
-                        text = xapkState.title.ifBlank { "Installing app bundle" },
+                        text = shownXapk.title.ifBlank { "Installing app bundle" },
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold,
@@ -572,14 +575,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = xapkState.error ?: xapkState.stage,
+                        text = shownXapk.error ?: shownXapk.stage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (xapkState.error != null) Danger else TextSecondary,
+                        color = if (shownXapk.error != null) Danger else TextSecondary,
                     )
-                    if (xapkState.active) {
+                    if (shownXapk.active) {
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(
-                            progress = { xapkState.progress.coerceIn(0f, 1f) },
+                            progress = { shownXapk.progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                             color = CronosCyan,
                             trackColor = glassTrackColor(0.08f),
@@ -587,7 +590,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     } else {
                         Spacer(Modifier.height(16.dp))
                         PrimaryButton(
-                            text = if (xapkState.done) "Done" else "Close",
+                            text = if (shownXapk.done) "Done" else "Close",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { XapkInstaller.dismiss() },
                         )
