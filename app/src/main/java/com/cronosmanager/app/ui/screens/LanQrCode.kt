@@ -472,7 +472,7 @@ fun LanQrScannerOverlay(
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(Color(0xCC0D111A))
+                    .background(Color(0xCC0C0C0C))
                     .border(0.8.dp, CronosCyan.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
                     .padding(horizontal = 16.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,

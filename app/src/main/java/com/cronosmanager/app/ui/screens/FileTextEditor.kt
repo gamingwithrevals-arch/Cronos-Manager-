@@ -684,7 +684,7 @@ private class ConfigSyntaxTransformation(
 
             if (findQuery.isNotEmpty()) {
                 val matchBg = SpanStyle(background = Color(0x55FBBF24), color = TextPrimary)
-                val activeBg = SpanStyle(background = Color(0xCC35D6FF), color = Color(0xFF070B12), fontWeight = FontWeight.Bold)
+                val activeBg = SpanStyle(background = Color(0xCC35D6FF), color = Color(0xFF090909), fontWeight = FontWeight.Bold)
                 findAllRanges(raw, findQuery, useRegex).take(400).forEach { r ->
                     val style = if (activeMatchRange == r) activeBg else matchBg
                     addStyle(style, r.first, (r.last + 1).coerceAtMost(raw.length))
@@ -916,7 +916,7 @@ fun FileTextEditor(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
+            .background(if (AppPrefs.amoled && !IsLightTheme) Color.Black else Ink)
             .pointerInput(Unit) { detectTapGestures(onTap = { }) }
             .safeDrawingPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1083,7 +1083,7 @@ fun FileTextEditor(
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (IsLightTheme) Color.White.copy(alpha = 0.85f) else Color(0xFF0A0D13))
+                .background(if (IsLightTheme) Color.White.copy(alpha = 0.85f) else Color(0xFF0C0C0C))
                 .border(
                     0.7.dp,
                     glassHairlineColor(0.07f),

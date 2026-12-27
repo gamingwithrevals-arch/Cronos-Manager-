@@ -202,7 +202,7 @@ internal fun StorageHeatMapView(
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (IsLightTheme) Color(0xFFE9EEF6) else Color(0xFF0A0D14))
+                    .background(if (IsLightTheme) Color(0xFFE9EEF6) else Color(0xFF0B0B0B))
                     .border(0.8.dp, GlassWhite.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
                     .padding(4.dp)
                     .graphicsLayer {

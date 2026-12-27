@@ -217,7 +217,7 @@ fun HexEditorScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
+            .background(if (AppPrefs.amoled && !IsLightTheme) Color.Black else Ink)
             .pointerInput(Unit) { detectTapGestures(onTap = {}) }
             .safeDrawingPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -309,7 +309,7 @@ fun HexEditorScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (IsLightTheme) Color.White.copy(alpha = 0.88f) else Color(0xFF0A0D13))
+                .background(if (IsLightTheme) Color.White.copy(alpha = 0.88f) else Color(0xFF0C0C0C))
                 .border(
                     0.7.dp,
                     glassHairlineColor(0.07f),

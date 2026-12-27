@@ -306,9 +306,11 @@ private object FolderSizeCache {
         return if (fresh) hit.bytes else null
     }
 
-    fun measure(path: String, modified: Long): Long {
+    fun measure(path: String, modified: Long, isCancelled: () -> Boolean = { false }): Long? {
         cached(path, modified)?.let { return it }
-        val computed = FileTools.folderSize(File(path))
+        if (isCancelled()) return null
+        val computed = FileTools.measureFolderStreaming(File(path), isCancelled = isCancelled).bytes
+        if (isCancelled()) return null
         cache[path] = Entry(modified, System.currentTimeMillis(), computed)
         return computed
     }
@@ -376,6 +378,7 @@ private class PaneState(initialPath: String) {
     var path by mutableStateOf(initialPath)
     var category by mutableStateOf<Category?>(null)
     val history = mutableStateListOf<String>()
+    val scrollPositions = HashMap<String, Pair<Int, Int>>()
     var lastExitedPath by mutableStateOf<String?>(null)
     var lastExitedSeq by mutableIntStateOf(0)
 }
@@ -383,7 +386,9 @@ private class PaneState(initialPath: String) {
 @Stable
 private class PaneData {
     var entries by mutableStateOf<List<FileItem>>(emptyList())
+    var loadedKey by mutableStateOf("")
     var loading by mutableStateOf(false)
+    var measuringSizes by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
 }
 
@@ -588,13 +593,22 @@ private fun mountResult(context: Context, docPath: String, opts: ListOptions): R
     FileSort.sort(items.filter { opts.showHidden || !it.name.startsWith(".") }, opts.sort, opts.descending)
 }
 
-private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, opts: ListOptions) {
+private suspend fun loadPane(
+    context: Context,
+    pane: PaneState,
+    data: PaneData,
+    opts: ListOptions,
+    measureFolders: Boolean = false,
+) {
+    val targetKey = "${pane.path}|${pane.category?.name.orEmpty()}"
     data.loading = true
+    data.measuringSizes = false
     data.error = null
     try {
         val category = pane.category
         if (category != null) {
             data.entries = emptyList()
+            data.loadedKey = targetKey
             val scanRoot = if (category == Category.Downloads) File(internalRoot(), "Download") else File(internalRoot())
             val filterJunk = category == Category.Images ||
                 category == Category.Movies ||
@@ -636,23 +650,39 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
         }
         val loaded = result.getOrElse { failure ->
             data.entries = emptyList()
+            data.loadedKey = targetKey
             data.error = failure.message ?: "This folder cannot be read."
             return
         }
-        if (opts.sort != SortMode.Size || SafStorage.isSaf(path) || loaded.none { it.directory }) {
-            data.entries = loaded
-            return
+        val hydrated = if (SafStorage.isSaf(path) || loaded.none { it.directory }) {
+            loaded
+        } else {
+            loaded.map { item ->
+                if (!item.directory) item
+                else FolderSizeCache.cached(item.path, item.modified)?.let { item.copy(size = it) } ?: item
+            }
         }
-        val initial = loaded.map { item ->
-            if (!item.directory) item
-            else FolderSizeCache.cached(item.path, item.modified)?.let { item.copy(size = it) } ?: item
+        val initial = if (opts.sort == SortMode.Size) {
+            FileSort.sort(hydrated, opts.sort, opts.descending)
+        } else {
+            hydrated
         }
-        data.entries = FileSort.sort(initial, opts.sort, opts.descending)
+        data.entries = initial
+        data.loadedKey = targetKey
+        data.loading = false
+
+        val canMeasureLocal = !SafStorage.isSaf(path) && !needsPrivilegedStage(path)
+        val dirCount = initial.count { it.directory }
+        val wantMeasure = canMeasureLocal &&
+            dirCount > 0 &&
+            (opts.sort == SortMode.Size || (measureFolders && dirCount <= 40))
+        if (!wantMeasure) return
 
         val needsMeasure = initial.any { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
         if (needsMeasure) {
+            data.measuringSizes = true
             val sized = withContext(Dispatchers.IO) {
-                val sem = Semaphore(4)
+                val sem = Semaphore(3)
                 val measured = coroutineScope {
                     initial.map { item ->
                         if (!item.directory || FolderSizeCache.cached(item.path, item.modified) != null) {
@@ -660,25 +690,39 @@ private suspend fun loadPane(context: Context, pane: PaneState, data: PaneData, 
                         } else {
                             async(Dispatchers.IO) {
                                 sem.withPermit {
-                                    if (!isActive) item
-                                    else item.copy(size = FolderSizeCache.measure(item.path, item.modified))
+                                    if (!isActive) {
+                                        item
+                                    } else {
+                                        val measuredBytes = FolderSizeCache.measure(item.path, item.modified) { !isActive }
+                                        if (measuredBytes != null) item.copy(size = measuredBytes) else item
+                                    }
                                 }
                             }
                         }
                     }.awaitAll()
                 }
-                if (!isActive) null else FileSort.sort(measured, opts.sort, opts.descending)
+                if (!isActive) {
+                    null
+                } else if (opts.sort == SortMode.Size) {
+                    FileSort.sort(measured, opts.sort, opts.descending)
+                } else {
+                    measured
+                }
             }
-            if (sized != null) data.entries = sized
+            if (sized != null && data.loadedKey == targetKey) {
+                data.entries = sized
+            }
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
         data.entries = emptyList()
+        data.loadedKey = targetKey
         data.error = failure.message ?: "This folder cannot be read."
     } finally {
         if (currentCoroutineContext().isActive) {
             data.loading = false
+            data.measuringSizes = false
         }
     }
 }
@@ -1655,8 +1699,13 @@ fun FileManagerScreen(
     }
 
     LaunchedEffect(refresh) { if (refresh > 0) FolderSizeCache.clear() }
-    LaunchedEffect(paneA.path, paneA.category, refresh, optsA) { loadPane(context, paneA, dataA, optsA) }
-    LaunchedEffect(paneB.path, paneB.category, refresh, optsB) { loadPane(context, paneB, dataB, optsB) }
+    val measureCompactSizes = split || AppPrefs.fileViewMode == FileViewMode.Compact
+    LaunchedEffect(paneA.path, paneA.category, refresh, optsA, measureCompactSizes) {
+        loadPane(context, paneA, dataA, optsA, measureFolders = measureCompactSizes)
+    }
+    LaunchedEffect(paneB.path, paneB.category, refresh, optsB, measureCompactSizes) {
+        loadPane(context, paneB, dataB, optsB, measureFolders = measureCompactSizes)
+    }
     LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) { refresh++ }
     LaunchedEffect(batch.finished) { if (batch.finished) refresh++ }
 
@@ -3423,23 +3472,73 @@ private fun PaneView(
     var showNewFile by remember { mutableStateOf(false) }
     var inputName by remember { mutableStateOf("") }
 
-    LaunchedEffect(pane.path, pane.category, sortMode, descending) {
-        listState.scrollToItem(0)
+    val viewMode = AppPrefs.fileViewMode
+    val isMediaGrid = category == Category.Images || category == Category.Movies || (!compact && viewMode == FileViewMode.Grid)
+    val isCompactRow = compact || viewMode == FileViewMode.Compact
+    val gridCols = if (compact) 2 else 3
+    val currentPaneKey = "${pane.path}|${category?.name.orEmpty()}"
+    val layoutTag = if (isMediaGrid) "G$gridCols" else "L"
+    val scrollKey = "$currentPaneKey|$layoutTag"
+    val isCurrentFolderReady = data.loadedKey == currentPaneKey
+    var lastRestoredKey by remember { mutableStateOf("") }
+    var lastSortKey by remember { mutableStateOf("${sortMode.name}|$descending") }
+
+    // Continuously save exact scroll position of the active folder once loaded
+    LaunchedEffect(scrollKey, isCurrentFolderReady) {
+        if (!isCurrentFolderReady) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { pos ->
+                if (lastRestoredKey == scrollKey && data.loadedKey == currentPaneKey) {
+                    if (pane.scrollPositions.size > 128 && scrollKey !in pane.scrollPositions) pane.scrollPositions.clear()
+                    pane.scrollPositions[scrollKey] = pos
+                }
+            }
     }
 
-    LaunchedEffect(pane.path, pane.lastExitedPath, pane.lastExitedSeq, data.entries) {
+    // Reset current folder scroll only when the user changes Sort mode / direction
+    LaunchedEffect(sortMode, descending) {
+        val nextSortKey = "${sortMode.name}|$descending"
+        if (nextSortKey != lastSortKey) {
+            lastSortKey = nextSortKey
+            pane.scrollPositions.remove(scrollKey)
+            listState.scrollToItem(0, 0)
+        }
+    }
+
+    // Restore exact saved scroll position (or true Grid/List row index) once the folder has finished loading
+    LaunchedEffect(scrollKey, isCurrentFolderReady, data.entries.size) {
+        if (!isCurrentFolderReady) return@LaunchedEffect
+        if (lastRestoredKey == scrollKey) return@LaunchedEffect
+        val saved = pane.scrollPositions[scrollKey]
+        val rowTotal = if (isMediaGrid) {
+            ((data.entries.size + gridCols - 1) / gridCols) + (if (hasUp && category == null) 1 else 0)
+        } else {
+            data.entries.size + (if (hasUp && category == null) 1 else 0)
+        }
+        val maxRow = (rowTotal - 1).coerceAtLeast(0)
+        if (saved != null) {
+            listState.scrollToItem(saved.first.coerceIn(0, maxRow), saved.second.coerceAtLeast(0))
+        } else {
+            val exited = pane.lastExitedPath
+            val exitedIdx = if (exited != null) data.entries.indexOfFirst { it.path == exited } else -1
+            if (exitedIdx >= 0) {
+                val dataRowIdx = if (isMediaGrid) exitedIdx / gridCols else exitedIdx
+                val targetRow = (dataRowIdx + (if (hasUp && category == null) 1 else 0)).coerceIn(0, maxRow)
+                listState.scrollToItem((targetRow - 1).coerceAtLeast(0), 0)
+            } else {
+                listState.scrollToItem(0, 0)
+            }
+        }
+        lastRestoredKey = scrollKey
+    }
+
+    // Clear return highlight pulse cleanly without affecting scroll state
+    LaunchedEffect(pane.lastExitedPath, pane.lastExitedSeq, isCurrentFolderReady) {
         val exited = pane.lastExitedPath ?: return@LaunchedEffect
-        val idx = data.entries.indexOfFirst { it.path == exited }
-        if (idx >= 0) {
-            val targetIdx = if (hasUp) idx + 1 else idx
-            val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-            if (!visible) {
-                listState.scrollToItem((targetIdx - 2).coerceAtLeast(0))
-            }
-            delay(1_150L)
-            if (pane.lastExitedPath == exited) {
-                pane.lastExitedPath = null
-            }
+        if (!isCurrentFolderReady) return@LaunchedEffect
+        delay(1_150L)
+        if (pane.lastExitedPath == exited) {
+            pane.lastExitedPath = null
         }
     }
 
@@ -3516,43 +3615,34 @@ private fun PaneView(
                 error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ShizukuErrorPanel(path = pane.path, error = error, onRefresh = onChanged)
                 }
-                data.loading && data.entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                !isCurrentFolderReady || (data.loading && data.entries.isEmpty()) -> {
+                    var showDelayedSpinner by remember(currentPaneKey) { mutableStateOf(false) }
+                    LaunchedEffect(currentPaneKey) {
+                        delay(110L)
+                        showDelayedSpinner = true
+                    }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (showDelayedSpinner) {
+                            CircularProgressIndicator(color = CronosCyan, strokeWidth = 2.dp)
+                        }
+                    }
                 }
                 category != null && data.entries.isEmpty() -> Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
                     Text(category.emptyText, style = MaterialTheme.typography.bodySmall, color = TextSecondary, textAlign = TextAlign.Center)
                 }
                 else -> {
-                    val totalRows = data.entries.size + (if (hasUp && category == null) 1 else 0)
+                    val uniqueEntries = remember(data.entries) { data.entries.distinctBy { it.path } }
+                    val totalRows = uniqueEntries.size + (if (hasUp && category == null) 1 else 0)
                     var pullRefreshing by remember(pane.path, category) { mutableStateOf(false) }
                     @OptIn(ExperimentalMaterial3Api::class)
                     val pullState = rememberPullToRefreshState()
                     LaunchedEffect(pullRefreshing) {
                         if (pullRefreshing) {
-                            // Let pull indicator settle, then wait for reload to finish (capped at 4s)
                             delay(150L)
                             withTimeoutOrNull(4_000L) {
                                 snapshotFlow { data.loading }.first { !it }
                             }
                             pullRefreshing = false
-                        }
-                    }
-                    val navAnim = remember { Animatable(1f) }
-                    var lastNavKey by remember { mutableStateOf("${pane.path}|${category?.name}") }
-                    var navDir by remember { mutableStateOf(1f) }
-                    LaunchedEffect(pane.path, category) {
-                        val key = "${pane.path}|${category?.name}"
-                        if (key != lastNavKey) {
-                            val prevLen = lastNavKey.substringBefore('|').length
-                            val currLen = pane.path.length
-                            navDir = if (currLen >= prevLen) 1f else -1f
-                            lastNavKey = key
-                            if (MotionPrefs.enabled) {
-                                navAnim.snapTo(0f)
-                                navAnim.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 460f))
-                            } else {
-                                navAnim.snapTo(1f)
-                            }
                         }
                     }
                     @OptIn(ExperimentalMaterial3Api::class)
@@ -3570,27 +3660,12 @@ private fun PaneView(
                     val isNarrowPane = LocalConfiguration.current.screenWidthDp < 600
                     val selectedSet by remember(sel) { derivedStateOf { sel.selected.toHashSet() } }
                     val highlightSet by remember { derivedStateOf { RecentHighlightStore.paths.toHashSet() } }
-                    val viewMode = AppPrefs.fileViewMode
-                    val isMediaGrid = category == Category.Images || category == Category.Movies || (!compact && viewMode == FileViewMode.Grid)
-                    val isCompactRow = compact || viewMode == FileViewMode.Compact
-                    val gridCols = if (compact) 2 else 3
-                    val gridRows = remember(data.entries, isMediaGrid, gridCols) {
-                        if (isMediaGrid) data.entries.chunked(gridCols) else emptyList()
-                    }
-                    val listMod = if (navAnim.value < 0.999f) {
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val p = navAnim.value
-                                alpha = 0.25f + 0.75f * p
-                                translationX = (1f - p) * 26f * navDir
-                            }
-                    } else {
-                        Modifier.fillMaxSize()
+                    val gridRows = remember(uniqueEntries, isMediaGrid, gridCols) {
+                        if (isMediaGrid) uniqueEntries.chunked(gridCols) else emptyList()
                     }
                     LazyColumn(
                         state = listState,
-                        modifier = listMod,
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 4.dp, bottom = if (isNarrowPane) 112.dp else 88.dp),
                     ) {
                         if (hasUp && category == null) {
@@ -3645,7 +3720,7 @@ private fun PaneView(
                             val cols = gridCols
                             itemsIndexed(
                                 items = gridRows,
-                                key = { rowIndex, row -> "${row.first().path}#$rowIndex" },
+                                key = { _, row -> row.first().path },
                                 contentType = { _, _ -> "mediaRow" },
                             ) { _, row ->
                                 Row(
@@ -3700,7 +3775,10 @@ private fun PaneView(
                                                                     sel.sourcePaneIndex = paneIndex
                                                                 }
                                                             }
-                                                            item.directory -> onNavigate(item.path)
+                                                            item.directory -> {
+                                                                pane.scrollPositions[scrollKey] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                                                onNavigate(item.path)
+                                                            }
                                                             else -> onOpenFile(item)
                                                         }
                                                     },
@@ -3801,17 +3879,33 @@ private fun PaneView(
                                 }
                             }
                         } else itemsIndexed(
-                            items = data.entries,
-                            key = { index, item -> "${item.path}#$index" },
+                            items = uniqueEntries,
+                            key = { _, item -> item.path },
                             contentType = { _, item -> if (item.directory) "dir" else "file" },
                         ) { index, item ->
-                            val rowSubtitle = remember(item.path, item.size, item.modified, item.directory, compact, category) {
+                            val inlineCompactSize = !compact && isCompactRow && category == null
+                            val rowSubtitle = remember(item.path, item.size, item.modified, item.directory, compact, inlineCompactSize, category, data.measuringSizes) {
                                 when {
                                     category != null -> "${formatBytes(item.size)} · ${item.path.substringBeforeLast('/', "")}"
-                                    item.directory && item.size > 0L -> if (compact) formatBytes(item.size) else "Folder · ${formatBytes(item.size)}"
-                                    item.directory -> if (compact) "" else "Folder"
-                                    compact -> formatBytes(item.size)
+                                    inlineCompactSize -> ""
+                                    compact -> when {
+                                        !item.directory -> formatBytes(item.size)
+                                        item.size > 0L -> formatBytes(item.size)
+                                        data.measuringSizes -> "…"
+                                        else -> "Folder"
+                                    }
+                                    item.directory && item.size > 0L -> "Folder · ${formatBytes(item.size)}"
+                                    item.directory -> "Folder"
                                     else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
+                                }
+                            }
+                            val compactTrailingSize = remember(item.size, item.directory, inlineCompactSize, data.measuringSizes) {
+                                when {
+                                    !inlineCompactSize -> ""
+                                    !item.directory -> formatBytes(item.size)
+                                    item.size > 0L -> formatBytes(item.size)
+                                    data.measuringSizes -> "…"
+                                    else -> "Folder"
                                 }
                             }
                             EntryRow(
@@ -3822,7 +3916,8 @@ private fun PaneView(
                                 returnHighlightSeq = if (item.path == pane.lastExitedPath) pane.lastExitedSeq else 0,
                                 compact = isCompactRow,
                                 subtitle = rowSubtitle,
-                                divider = index < data.entries.lastIndex,
+                                trailingSize = compactTrailingSize,
+                                divider = index < uniqueEntries.lastIndex,
                                 onTap = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     RecentHighlightStore.clear(item.path)
@@ -3837,7 +3932,10 @@ private fun PaneView(
                                                 sel.sourcePaneIndex = paneIndex
                                             }
                                         }
-                                        item.directory -> onNavigate(item.path)
+                                        item.directory -> {
+                                            pane.scrollPositions[scrollKey] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                                            onNavigate(item.path)
+                                        }
                                         else -> onOpenFile(item)
                                     }
                                 },
@@ -4143,7 +4241,7 @@ private fun SearchPanel(
                 color = TextSecondary,
             )
             Spacer(Modifier.height(6.dp))
-            LazyColumn(modifier = Modifier.weight(1f)) {
+            LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 88.dp)) {
                 itemsIndexed(results, key = { idx, item -> "${item.path}#$idx" }, contentType = { _, item -> if (item.directory) "dir" else "file" }) { _, item ->
                     val location = remember(item.path) { FileScan.searchSubtitle(context, item) }
                     Row(
@@ -5362,6 +5460,7 @@ private fun EntryRow(
     returnHighlightSeq: Int = 0,
     compact: Boolean,
     subtitle: String,
+    trailingSize: String = "",
     divider: Boolean,
     onTap: () -> Unit,
     onIconTap: () -> Unit,
@@ -5483,6 +5582,18 @@ private fun EntryRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            if (compact && trailingSize.isNotEmpty()) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = trailingSize,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary.copy(alpha = 0.85f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
             }
             if (!selecting) {
                 if (!compact && !item.directory && item.archive) {

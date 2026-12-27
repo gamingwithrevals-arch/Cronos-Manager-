@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.lan.LanShare
 import androidx.compose.runtime.collectAsState
@@ -707,6 +708,13 @@ private fun DashboardSearchOverlay(
     var results by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
 
+    val chromeHost = LocalChromeVisibilityHost.current
+    val chromeToken = remember { Any() }
+    DisposableEffect(chromeHost, chromeToken) {
+        chromeHost?.acquire(chromeToken)
+        onDispose { chromeHost?.release(chromeToken) }
+    }
+
     BackHandler(enabled = true) { onDismiss() }
 
     LaunchedEffect(Unit) {
@@ -739,7 +747,7 @@ private fun DashboardSearchOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF06090F) })
+            .background(if (AppPrefs.amoled && !IsLightTheme) Color.Black else Ink)
             .safeDrawingPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
@@ -1069,7 +1077,7 @@ internal fun AnimatedCronosLogo(
         PathParser().parsePathString("M230,128 L213.5,203.5 A10,10 0 0,1 203.5,213.5 L128,230 Z").toPath()
     }
 
-    val tileBg = if (isLight) Color(0xFFF4F6FB) else Color(0xFF0B0E13)
+    val tileBg = if (isLight) Color(0xFFF4F6FB) else Color(0xFF0C0C0C)
     val mainGlyphColor = if (isLight) Color(0xFF141B29) else Color(0xFFF4F5FA)
 
     Box(

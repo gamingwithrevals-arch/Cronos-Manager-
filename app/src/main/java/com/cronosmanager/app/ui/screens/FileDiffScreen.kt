@@ -345,7 +345,7 @@ fun FileDiffScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(when { IsLightTheme -> Ink; AppPrefs.amoled -> Color.Black; else -> Color(0xFF070B12) })
+            .background(if (AppPrefs.amoled && !IsLightTheme) Color.Black else Ink)
             .safeDrawingPadding()
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
