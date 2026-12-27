@@ -1,5 +1,15 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.tactileCombinedClick
+import com.cronosmanager.app.ui.components.cronosLayoutSwitchTransform
+import com.cronosmanager.app.ui.components.cronosFabExit
+import com.cronosmanager.app.ui.components.cronosFabEnter
+import com.cronosmanager.app.ui.components.cronosExpandExit
+import com.cronosmanager.app.ui.components.cronosExpandEnter
+import com.cronosmanager.app.ui.components.cronosCounterTransform
+import com.cronosmanager.app.ui.components.LocalSheetOverlayHost
+import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
+import com.cronosmanager.app.ui.components.CronosMotion
 import androidx.compose.foundation.layout.heightIn
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
@@ -1699,12 +1709,11 @@ fun FileManagerScreen(
     }
 
     LaunchedEffect(refresh) { if (refresh > 0) FolderSizeCache.clear() }
-    val measureCompactSizes = split || AppPrefs.fileViewMode == FileViewMode.Compact
-    LaunchedEffect(paneA.path, paneA.category, refresh, optsA, measureCompactSizes) {
-        loadPane(context, paneA, dataA, optsA, measureFolders = measureCompactSizes)
+    LaunchedEffect(paneA.path, paneA.category, refresh, optsA) {
+        loadPane(context, paneA, dataA, optsA, measureFolders = true)
     }
-    LaunchedEffect(paneB.path, paneB.category, refresh, optsB, measureCompactSizes) {
-        loadPane(context, paneB, dataB, optsB, measureFolders = measureCompactSizes)
+    LaunchedEffect(paneB.path, paneB.category, refresh, optsB) {
+        loadPane(context, paneB, dataB, optsB, measureFolders = true)
     }
     LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) { refresh++ }
     LaunchedEffect(batch.finished) { if (batch.finished) refresh++ }
@@ -2034,8 +2043,20 @@ fun FileManagerScreen(
 
     val panes: @Composable ColumnScope.() -> Unit = {
         Box(modifier = Modifier.weight(1f).fillMaxWidth().cronosReveal(delayMillis = 60)) {
-            when {
-                !granted -> PermissionCard {
+            val paneShell = when {
+                !granted -> 0
+                query.isNotBlank() -> 1
+                split -> 2
+                else -> 3
+            }
+            AnimatedContent(
+                targetState = paneShell,
+                transitionSpec = { cronosLayoutSwitchTransform() },
+                label = "paneModeSwitch",
+                modifier = Modifier.fillMaxSize(),
+            ) { shell ->
+            when (shell) {
+                0 -> PermissionCard {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) requestAllFilesAccess(context)
                     else legacyPermission.launch(
                         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
@@ -2045,7 +2066,7 @@ fun FileManagerScreen(
                         },
                     )
                 }
-                query.isNotBlank() -> SearchPanel(
+                1 -> SearchPanel(
                     query = query,
                     results = searchResults,
                     searching = searching,
@@ -2077,7 +2098,7 @@ fun FileManagerScreen(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
-                split -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
+                2 -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
                     PaneView(
                         paneA, dataA, sel, sortMode, descending, cycleSort, { descending = !descending },
                         compact = true, highlighted = activeIndex == 0, paneIndex = 0, hasUp = upA != null,
@@ -2135,6 +2156,7 @@ fun FileManagerScreen(
                         )
                     }
                 }
+            }
             }
         }
 
@@ -2498,6 +2520,8 @@ fun FileManagerScreen(
     LaunchedEffect(hasPasteBar) {
         if (!hasPasteBar) pasteBarExpanded = false
     }
+    val sheetHost = LocalSheetOverlayHost.current
+    val chromeHost = LocalChromeVisibilityHost.current
     val showFab = granted &&
         activePane.category == null &&
         !sel.selecting &&
@@ -2506,7 +2530,9 @@ fun FileManagerScreen(
         !searchOpen &&
         editingTextItem == null &&
         hexEditItem == null &&
-        activeDiffPair == null
+        activeDiffPair == null &&
+        (sheetHost?.entries?.isEmpty() != false) &&
+        (chromeHost?.hideBottomChrome != true)
     val fabHost = LocalFloatingFabHost.current
     val showFabState = rememberUpdatedState(showFab)
     val hasPasteBarState = rememberUpdatedState(hasPasteBar)
@@ -2588,6 +2614,11 @@ fun FileManagerScreen(
                 .background(CronosBlue.copy(alpha = 0.88f))
                 .border(1.dp, fabBorderBrush, CircleShape)
         }
+        val fabRotation by animateFloatAsState(
+            targetValue = if (showQuickCreateSheet) 45f else 0f,
+            animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
+            label = "fabRotate",
+        )
         AnimatedVisibility(
             visible = fabVisible,
             modifier = Modifier
@@ -2598,8 +2629,8 @@ fun FileManagerScreen(
                     end = if (fabWide) 22.dp else 18.dp,
                     bottom = fabBottomPad,
                 ),
-            enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.82f),
-            exit = fadeOut(tween(120)) + scaleOut(tween(140), targetScale = 0.82f),
+            enter = cronosFabEnter(),
+            exit = cronosFabExit(),
         ) {
             Box(
                 modifier = surfaceMod.bounceClick(pressedScale = 0.90f) { showQuickCreateSheet = true },
@@ -2609,7 +2640,9 @@ fun FileManagerScreen(
                     imageVector = Icons.Rounded.Add,
                     contentDescription = "New folder or file",
                     tint = fabIconTint,
-                    modifier = Modifier.size(if (fabWide && fabCompact) 24.dp else 26.dp),
+                    modifier = Modifier
+                        .size(if (fabWide && fabCompact) 24.dp else 26.dp)
+                        .graphicsLayer { rotationZ = fabRotation },
                 )
             }
         }
@@ -3478,10 +3511,46 @@ private fun PaneView(
     val gridCols = if (compact) 2 else 3
     val currentPaneKey = "${pane.path}|${category?.name.orEmpty()}"
     val layoutTag = if (isMediaGrid) "G$gridCols" else "L"
+    val visualLayoutTag = if (isMediaGrid) "G$gridCols" else if (isCompactRow) "C" else "L"
     val scrollKey = "$currentPaneKey|$layoutTag"
     val isCurrentFolderReady = data.loadedKey == currentPaneKey
     var lastRestoredKey by remember { mutableStateOf("") }
     var lastSortKey by remember { mutableStateOf("${sortMode.name}|$descending") }
+
+    // Post-load zero-ghosting GPU reveal for folder navigation & List/Compact/Grid switches
+    val contentReveal = remember { Animatable(1f) }
+    var lastRevealedPane by remember { mutableStateOf(currentPaneKey) }
+    var lastVisualLayout by remember { mutableStateOf(visualLayoutTag) }
+    var revealDir by remember { mutableFloatStateOf(0f) }
+    val revealOffsetPx = with(LocalDensity.current) { 10.dp.toPx() }
+
+    LaunchedEffect(currentPaneKey, isCurrentFolderReady, visualLayoutTag) {
+        if (!isCurrentFolderReady) return@LaunchedEffect
+        val paneChanged = currentPaneKey != lastRevealedPane
+        val layoutChanged = visualLayoutTag != lastVisualLayout
+        if (!paneChanged && !layoutChanged) return@LaunchedEffect
+        val prevPath = lastRevealedPane.substringBefore('|')
+        revealDir = when {
+            !paneChanged -> 0f
+            pane.path.length > prevPath.length -> 1f
+            pane.path.length < prevPath.length -> -1f
+            else -> 0f
+        }
+        lastRevealedPane = currentPaneKey
+        lastVisualLayout = visualLayoutTag
+        if (MotionPrefs.enabled) {
+            contentReveal.snapTo(0f)
+            contentReveal.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (layoutChanged && !paneChanged) CronosMotion.Medium else 160,
+                    easing = CronosMotion.EmphasizedDecelerate,
+                ),
+            )
+        } else {
+            contentReveal.snapTo(1f)
+        }
+    }
 
     // Continuously save exact scroll position of the active folder once loaded
     LaunchedEffect(scrollKey, isCurrentFolderReady) {
@@ -3665,7 +3734,20 @@ private fun PaneView(
                     }
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val t = contentReveal.value
+                                if (t < 0.999f) {
+                                    alpha = 0.65f + 0.35f * t
+                                    translationX = (1f - t) * revealOffsetPx * revealDir
+                                    if (revealDir == 0f) {
+                                        val s = 0.985f + 0.015f * t
+                                        scaleX = s
+                                        scaleY = s
+                                    }
+                                }
+                            },
                         contentPadding = PaddingValues(top = 4.dp, bottom = if (isNarrowPane) 112.dp else 88.dp),
                     ) {
                         if (hasUp && category == null) {
@@ -3737,30 +3819,40 @@ private fun PaneView(
                                         val extLabel = remember(item.name, item.directory) {
                                             if (item.directory) "" else item.name.substringAfterLast('.', "").uppercase().take(4)
                                         }
-                                        val subCaption = remember(item.size, item.directory) {
+                                        val subCaption = remember(item.size, item.directory, data.measuringSizes) {
                                             when {
                                                 item.directory && item.size > 0L -> formatBytes(item.size)
+                                                item.directory && data.measuringSizes -> "…"
                                                 item.directory -> "Folder"
                                                 else -> formatBytes(item.size)
                                             }
                                         }
+                                        val cardBg by animateColorAsState(
+                                            targetValue = when {
+                                                isChecked -> CronosCyan.copy(alpha = 0.18f)
+                                                IsLightTheme -> Color.White.copy(alpha = 0.72f)
+                                                else -> GlassWhite.copy(alpha = 0.045f)
+                                            },
+                                            animationSpec = CronosMotion.fastTween(),
+                                            label = "gridCardBg",
+                                        )
+                                        val cardRim by animateColorAsState(
+                                            targetValue = if (isChecked) CronosCyan else glassHairlineColor(0.08f),
+                                            animationSpec = CronosMotion.fastTween(),
+                                            label = "gridCardRim",
+                                        )
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(18.dp))
-                                                .background(
-                                                    when {
-                                                        isChecked -> CronosCyan.copy(alpha = 0.18f)
-                                                        IsLightTheme -> Color.White.copy(alpha = 0.72f)
-                                                        else -> GlassWhite.copy(alpha = 0.045f)
-                                                    },
-                                                )
+                                                .background(cardBg)
                                                 .border(
                                                     width = if (isChecked) 1.5.dp else 0.7.dp,
-                                                    color = if (isChecked) CronosCyan else glassHairlineColor(0.08f),
+                                                    color = cardRim,
                                                     shape = RoundedCornerShape(18.dp),
                                                 )
-                                                .combinedClickable(
+                                                .tactileCombinedClick(
+                                                    pressedScale = 0.97f,
                                                     onClick = {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         RecentHighlightStore.clear(item.path)
@@ -3831,11 +3923,16 @@ private fun PaneView(
                                                         )
                                                     }
                                                 }
-                                                if (sel.selecting) {
+                                                androidx.compose.animation.AnimatedVisibility(
+                                                    visible = sel.selecting,
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(3.dp),
+                                                    enter = fadeIn(CronosMotion.fastTween()) + scaleIn(initialScale = 0.7f, animationSpec = CronosMotion.snappySpring()),
+                                                    exit = fadeOut(CronosMotion.fastTween()) + scaleOut(targetScale = 0.7f, animationSpec = CronosMotion.fastTween()),
+                                                ) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .align(Alignment.TopEnd)
-                                                            .padding(3.dp)
                                                             .size(22.dp)
                                                             .clip(CircleShape)
                                                             .background(Color.Black.copy(alpha = if (isChecked) 0.62f else 0.42f)),
@@ -3895,6 +3992,7 @@ private fun PaneView(
                                         else -> "Folder"
                                     }
                                     item.directory && item.size > 0L -> "Folder · ${formatBytes(item.size)}"
+                                    item.directory && data.measuringSizes -> "Folder · …"
                                     item.directory -> "Folder"
                                     else -> "${formatBytes(item.size)} · ${formatTime(item.modified)}"
                                 }
@@ -4778,18 +4876,28 @@ private fun TopBarIconAction(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (active) CronosCyan.copy(alpha = 0.16f) else Color.Transparent,
+        animationSpec = CronosMotion.fastTween(),
+        label = "topBarIconBg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (active) CronosCyan else TextPrimary,
+        animationSpec = CronosMotion.fastTween(),
+        label = "topBarIconTint",
+    )
     Box(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (active) CronosCyan.copy(alpha = 0.16f) else Color.Transparent)
+            .background(bgColor)
             .bounceClick(pressedScale = 0.88f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = description,
-            tint = if (active) CronosCyan else TextPrimary,
+            tint = iconTint,
             modifier = Modifier.size(20.dp),
         )
     }
@@ -4975,7 +5083,12 @@ private fun PasteBar(
             }
         }
 
-        if (expanded && paths.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = expanded && paths.isNotEmpty(),
+            enter = cronosExpandEnter(),
+            exit = cronosExpandExit(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
             Spacer(Modifier.height(8.dp))
             Box(Modifier.fillMaxWidth().height(0.7.dp).background(glassHairlineColor(0.08f)))
             Spacer(Modifier.height(6.dp))
@@ -5021,6 +5134,7 @@ private fun PasteBar(
                         modifier = Modifier.padding(start = 6.dp, top = 2.dp),
                     )
                 }
+            }
             }
         }
     }
@@ -5076,12 +5190,18 @@ private fun SelectionDock(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "$count selected",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = CronosCyan,
-                    fontWeight = FontWeight.Bold,
-                )
+                AnimatedContent(
+                    targetState = count,
+                    transitionSpec = { cronosCounterTransform(increment = targetState >= initialState) },
+                    label = "selectionCountRoll",
+                ) { n ->
+                    Text(
+                        text = "$n selected",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CronosCyan,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
                 if (hasSelection) {
                     Spacer(Modifier.width(5.dp))
                     Icon(
@@ -5333,44 +5453,75 @@ private fun BrowserActionsDialog(
             Spacer(Modifier.height(10.dp))
 
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                Row(
+                val modes = FileViewMode.entries
+                val selectedModeIdx = modes.indexOf(viewMode).coerceAtLeast(0)
+                val animatedModeIdx by animateFloatAsState(
+                    targetValue = selectedModeIdx.toFloat(),
+                    animationSpec = if (MotionPrefs.enabled) CronosMotion.smoothSpring() else tween(0),
+                    label = "viewModeSlide",
+                )
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(GlassWhite.copy(alpha = 0.05f))
+                        .border(0.8.dp, glassHairlineColor(0.09f), RoundedCornerShape(14.dp))
+                        .padding(3.dp),
                 ) {
-                    FileViewMode.entries.forEach { mode ->
-                        val picked = mode == viewMode
-                        val modeIcon = when (mode) {
-                            FileViewMode.List -> Icons.Rounded.ViewList
-                            FileViewMode.Compact -> Icons.Rounded.ViewAgenda
-                            FileViewMode.Grid -> Icons.Rounded.GridView
-                        }
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (picked) CronosBlue.copy(alpha = 0.24f) else GlassWhite.copy(alpha = 0.05f))
-                                .border(
-                                    0.8.dp,
-                                    if (picked) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.09f),
-                                    RoundedCornerShape(12.dp),
-                                )
-                                .bounceClick(pressedScale = 0.95f) { onViewMode(mode) }
-                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(modeIcon, contentDescription = null, tint = if (picked) CronosCyan else TextSecondary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (picked) TextPrimary else TextSecondary,
-                                fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    val slotW = maxWidth / modes.size
+                    val slotPx = with(LocalDensity.current) { slotW.toPx() }
+                    Box(
+                        modifier = Modifier
+                            .width(slotW)
+                            .height(38.dp)
+                            .graphicsLayer { translationX = animatedModeIdx * slotPx }
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(CronosBlue.copy(alpha = 0.24f))
+                            .border(0.9.dp, CronosCyan.copy(alpha = 0.52f), RoundedCornerShape(11.dp)),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        modes.forEach { mode ->
+                            val picked = mode == viewMode
+                            val modeIcon = when (mode) {
+                                FileViewMode.List -> Icons.Rounded.ViewList
+                                FileViewMode.Compact -> Icons.Rounded.ViewAgenda
+                                FileViewMode.Grid -> Icons.Rounded.GridView
+                            }
+                            val iconTint by animateColorAsState(
+                                targetValue = if (picked) CronosCyan else TextSecondary,
+                                animationSpec = CronosMotion.fastTween(),
+                                label = "modeIconTint",
                             )
+                            val labelTint by animateColorAsState(
+                                targetValue = if (picked) TextPrimary else TextSecondary,
+                                animationSpec = CronosMotion.fastTween(),
+                                label = "modeLabelTint",
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .bounceClick(pressedScale = 0.95f) { onViewMode(mode) }
+                                    .padding(horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(modeIcon, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = labelTint,
+                                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -5467,11 +5618,15 @@ private fun EntryRow(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rowBg = when {
-        selecting && checked -> CronosBlue.copy(alpha = 0.16f)
-        isNew -> CronosCyan.copy(alpha = 0.07f)
-        else -> Color.Transparent
-    }
+    val rowBg by animateColorAsState(
+        targetValue = when {
+            selecting && checked -> CronosBlue.copy(alpha = 0.16f)
+            isNew -> CronosCyan.copy(alpha = 0.07f)
+            else -> Color.Transparent
+        },
+        animationSpec = CronosMotion.fastTween(),
+        label = "entryRowBg",
+    )
     var pulseAlphaValue = 0f
     if (returnHighlightSeq > 0) {
         val pulseAlpha = remember(item.path, returnHighlightSeq) { Animatable(0f) }
@@ -5507,7 +5662,8 @@ private fun EntryRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(bgMod)
-                .combinedClickable(
+                .tactileCombinedClick(
+                    pressedScale = 0.986f,
                     onClick = onTap,
                     onLongClick = onMore,
                 )
@@ -5526,14 +5682,32 @@ private fun EntryRow(
                 contentAlignment = Alignment.Center,
             ) {
                 FileThumb(item = item, size = thumbSize)
-                if (selecting) {
-                    if (checked) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(CronosBlue.copy(alpha = 0.84f))
-                                .border(1.3.dp, CronosCyan, EntryThumbShape),
-                            contentAlignment = Alignment.Center,
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selecting,
+                    enter = fadeIn(CronosMotion.fastTween()) + scaleIn(initialScale = 0.78f, animationSpec = CronosMotion.snappySpring()),
+                    exit = fadeOut(CronosMotion.fastTween()) + scaleOut(targetScale = 0.78f, animationSpec = CronosMotion.fastTween()),
+                ) {
+                    val checkFill by animateColorAsState(
+                        targetValue = if (checked) CronosBlue.copy(alpha = 0.86f) else Color.Transparent,
+                        animationSpec = CronosMotion.fastTween(),
+                        label = "checkFill",
+                    )
+                    val checkBorder by animateColorAsState(
+                        targetValue = if (checked) CronosCyan else TextSecondary.copy(alpha = 0.45f),
+                        animationSpec = CronosMotion.fastTween(),
+                        label = "checkBorder",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(checkFill)
+                            .border(if (checked) 1.3.dp else 1.1.dp, checkBorder, EntryThumbShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = checked,
+                            enter = fadeIn(CronosMotion.fastTween()) + scaleIn(initialScale = 0.6f, animationSpec = CronosMotion.snappySpring()),
+                            exit = fadeOut(CronosMotion.fastTween()) + scaleOut(targetScale = 0.6f, animationSpec = CronosMotion.fastTween()),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
@@ -5542,12 +5716,6 @@ private fun EntryRow(
                                 modifier = Modifier.size(if (compact) 16.dp else 20.dp),
                             )
                         }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .border(1.1.dp, TextSecondary.copy(alpha = 0.45f), EntryThumbShape),
-                        )
                     }
                 }
             }
