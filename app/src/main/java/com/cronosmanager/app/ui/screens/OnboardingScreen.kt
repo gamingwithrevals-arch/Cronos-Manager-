@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.luminance
@@ -367,16 +368,19 @@ fun OnboardingScreen(
 
 @Composable
 private fun WelcomeStep() {
-    val pulse = rememberInfiniteTransition(label = "welcomePulse")
-    val glowScale by pulse.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "glowScale",
-    )
+    val glowScale = if (MotionPrefs.enabled) {
+        rememberInfiniteTransition(label = "welcomePulse").animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.07f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "glowScale",
+        ).value
+    } else {
+        1f
+    }
 
     Column(
         modifier = Modifier

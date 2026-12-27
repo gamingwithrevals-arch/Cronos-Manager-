@@ -1167,9 +1167,8 @@ fun FileManagerScreen(
         pane.goUp()
     }
 
-    fun jump(category: Category?, fromShortcut: Boolean = false) {
+    fun jump(category: Category?, fromShortcut: Boolean = false, targetPane: PaneState = currentActivePane()) {
         openedFromCategory = fromShortcut && category != null
-        val targetPane = currentActivePane()
         targetPane.history.clear()
         targetPane.category = category
         targetPane.path = root
@@ -1372,11 +1371,12 @@ fun FileManagerScreen(
         BrowseRequests.pending = null
         activeIndex = 0
         openedFromCategory = false
-        activePane.history.clear()
-        activePane.category = null
-        activePane.path = request.folder ?: root
+        paneA.history.clear()
+        paneA.lastExitedPath = null
+        paneA.category = null
+        paneA.path = request.folder ?: root
         request.category?.let { name ->
-            Category.entries.firstOrNull { it.name == name }?.let { jump(it, fromShortcut = true) }
+            Category.entries.firstOrNull { it.name == name }?.let { jump(it, fromShortcut = true, targetPane = paneA) }
         }
         if (request.focusSearch) {
             searchOpen = true
@@ -1762,6 +1762,10 @@ fun FileManagerScreen(
             }
             sel.clipboard != null -> {
                 sel.clipboard = null
+                message = "Cancelled."
+            }
+            archiveClip != null -> {
+                ArchiveClipboard.clear()
                 message = "Cancelled."
             }
             searchOpen || query.isNotBlank() -> {
@@ -4212,9 +4216,11 @@ private fun PaneView(
 
     if (showNewFolder) {
         CronosBottomSheet(onDismissRequest = { showNewFolder = false }, glow = CronosCyan) {
-                Text("New folder", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(inputName, { inputName = it }, Modifier.fillMaxWidth(), placeholder = { Text("Folder name", color = TextSecondary) }, singleLine = true)
+                Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text("New folder", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(inputName, { inputName = it }, Modifier.fillMaxWidth(), placeholder = { Text("Folder name", color = TextSecondary) }, singleLine = true)
+                }
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Cancel", Modifier.weight(1f)) { showNewFolder = false }
@@ -4240,9 +4246,11 @@ private fun PaneView(
 
     renameItem?.let { target ->
         CronosBottomSheet(onDismissRequest = { renameItem = null }, glow = CronosCyan) {
-                Text("Rename", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(inputName, { inputName = it }, Modifier.fillMaxWidth(), placeholder = { Text("New name", color = TextSecondary) }, singleLine = true)
+                Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text("Rename", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(inputName, { inputName = it }, Modifier.fillMaxWidth(), placeholder = { Text("New name", color = TextSecondary) }, singleLine = true)
+                }
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Cancel", Modifier.weight(1f)) { renameItem = null }
@@ -5824,11 +5832,13 @@ private fun NewFileDialog(dir: String, onResult: (String) -> Unit, onDismiss: ()
     var busy by remember { mutableStateOf(false) }
 
     CronosBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, glow = CronosCyan) {
-            Text("New file", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-            Spacer(Modifier.height(6.dp))
-            Text("The file is created in the current folder.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-            Spacer(Modifier.height(12.dp))
-            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), placeholder = { Text("File name, e.g. notes.txt", color = TextSecondary) }, singleLine = true)
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text("New file", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                Spacer(Modifier.height(6.dp))
+                Text("The file is created in the current folder.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), placeholder = { Text("File name, e.g. notes.txt", color = TextSecondary) }, singleLine = true)
+            }
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SecondaryButton("Cancel", Modifier.weight(1f)) { if (!busy) onDismiss() }

@@ -1344,35 +1344,37 @@ fun LanTransferScreen(onBack: () -> Unit) {
 
         if (showManualConnect) {
             CronosBottomSheet(onDismissRequest = { showManualConnect = false }, glow = CronosCyan) {
-                Text("Connect via IP", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text("Connect via IP", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = host,
+                            onValueChange = { host = it },
+                            modifier = Modifier.weight(1.7f),
+                            label = { Text("IP address") },
+                            placeholder = { Text("192.168.x.x") },
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = portText,
+                            onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                            modifier = Modifier.weight(0.9f),
+                            label = { Text("Port") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        modifier = Modifier.weight(1.7f),
-                        label = { Text("IP address") },
-                        placeholder = { Text("192.168.x.x") },
+                        value = connectPassword,
+                        onValueChange = { connectPassword = it.take(32) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Session PIN (if required)") },
+                        placeholder = { Text("6-digit PIN from sharing phone") },
                         singleLine = true,
-                    )
-                    OutlinedTextField(
-                        value = portText,
-                        onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                        modifier = Modifier.weight(0.9f),
-                        label = { Text("Port") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = connectPassword,
-                    onValueChange = { connectPassword = it.take(32) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Session PIN (if required)") },
-                    placeholder = { Text("6-digit PIN from sharing phone") },
-                    singleLine = true,
-                )
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Cancel", Modifier.weight(0.4f)) { showManualConnect = false }
@@ -1391,17 +1393,19 @@ fun LanTransferScreen(onBack: () -> Unit) {
 
         pinPromptPeer?.let { targetPeer ->
             CronosBottomSheet(onDismissRequest = { pinPromptPeer = null }, glow = CronosCyan) {
-                Text("Enter Session PIN", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-                Text("Shown on ${targetPeer.deviceName}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = pinPromptValue,
-                    onValueChange = { pinPromptValue = it.take(32) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("6-digit PIN") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
+                Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    Text("Enter Session PIN", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text("Shown on ${targetPeer.deviceName}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = pinPromptValue,
+                        onValueChange = { pinPromptValue = it.take(32) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("6-digit PIN") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SecondaryButton("Cancel", Modifier.weight(0.4f)) { pinPromptPeer = null }
@@ -1957,13 +1961,16 @@ private fun ShareRadarOrb(active: Boolean) {
 
 @Composable
 private fun RadarPulseRings() {
-    val transition = rememberInfiniteTransition(label = "lanRadar")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(animation = tween(1800, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-        label = "radarPulse",
-    )
+    val pulse = if (MotionPrefs.enabled) {
+        rememberInfiniteTransition(label = "lanRadar").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(animation = tween(1800, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+            label = "radarPulse",
+        ).value
+    } else {
+        0.25f
+    }
     Box(
         modifier = Modifier
             .size(92.dp)

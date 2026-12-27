@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
@@ -722,27 +724,29 @@ internal fun ShareTextComposerSheet(
 ) {
     var message by remember { mutableStateOf("") }
     CronosBottomSheet(onDismissRequest = onDismiss, glow = Color(0xFFF472B6)) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Send Text or Link", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
-                Text(
-                    text = if (pairedDeviceLabel != null) "Delivered straight to $pairedDeviceLabel" else "Connect to a device to send instantly",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                )
+        Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Send Text or Link", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (pairedDeviceLabel != null) "Delivered straight to $pairedDeviceLabel" else "Connect to a device to send instantly",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                    )
+                }
+                GlassChip(text = "Paste") {
+                    onPasteClipboard()?.let { pasted -> message = pasted }
+                }
             }
-            GlassChip(text = "Paste") {
-                onPasteClipboard()?.let { pasted -> message = pasted }
-            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = message,
+                onValueChange = { message = it.take(16_000) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 200.dp),
+                placeholder = { Text("Type a link, note, or message…", color = TextSecondary) },
+                shape = RoundedCornerShape(14.dp),
+            )
         }
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = message,
-            onValueChange = { message = it.take(16_000) },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp, max = 200.dp),
-            placeholder = { Text("Type a link, note, or message…", color = TextSecondary) },
-            shape = RoundedCornerShape(14.dp),
-        )
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SecondaryButton("Cancel", Modifier.weight(0.4f), onClick = onDismiss)

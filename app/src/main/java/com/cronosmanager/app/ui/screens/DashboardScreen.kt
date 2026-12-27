@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.lan.LanShare
@@ -715,7 +716,11 @@ private fun DashboardSearchOverlay(
         onDispose { chromeHost?.release(chromeToken) }
     }
 
-    BackHandler(enabled = true) { onDismiss() }
+    val closeSearch = {
+        keyboardController?.hide()
+        onDismiss()
+    }
+    BackHandler(enabled = true) { closeSearch() }
 
     LaunchedEffect(Unit) {
         delay(80)
@@ -738,7 +743,7 @@ private fun DashboardSearchOverlay(
         ) { name -> name.contains(typed, ignoreCase = true) }
             .collect { found ->
                 results = withContext(Dispatchers.Default) {
-                    FileSort.sort(found, SortMode.Name, descending = false)
+                    FileSort.sort(found.distinctBy { it.path }, SortMode.Name, descending = false)
                 }
             }
         searching = false
@@ -846,7 +851,7 @@ private fun DashboardSearchOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            BackCircle(onClick = onDismiss)
+            BackCircle(onClick = closeSearch)
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -1040,25 +1045,32 @@ internal fun AnimatedCronosLogo(
     val isLight = IsLightTheme
     val primaryAccent = CronosBlue
     val secondaryAccent = CronosCyan
-    val transition = rememberInfiniteTransition(label = "cronosLogo")
-    val glowAlpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.72f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "cronosLogoGlow",
-    )
-    val foldPulse by transition.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "cronosFoldPulse",
-    )
+    val glowAlpha: Float
+    val foldPulse: Float
+    if (MotionPrefs.enabled) {
+        val transition = rememberInfiniteTransition(label = "cronosLogo")
+        glowAlpha = transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.72f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "cronosLogoGlow",
+        ).value
+        foldPulse = transition.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "cronosFoldPulse",
+        ).value
+    } else {
+        glowAlpha = 0.50f
+        foldPulse = 1.0f
+    }
 
     val tabPath = remember {
         PathParser().parsePathString(

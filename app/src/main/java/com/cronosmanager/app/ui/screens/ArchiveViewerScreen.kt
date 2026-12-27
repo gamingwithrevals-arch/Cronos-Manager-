@@ -775,31 +775,33 @@ fun ArchiveViewerScreen(
                 fontWeight = FontWeight.Bold,
             )
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = extraction.errorMessage
-                    ?: "Some files already exist in the destination folder. How should Cronos Manager handle them?",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-            Spacer(Modifier.height(14.dp))
-            PrimaryButton(
-                text = "Replace existing",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { extractWithMode("replace") },
-            )
-            Spacer(Modifier.height(8.dp))
-            SecondaryButton(
-                text = "Skip existing",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { extractWithMode("skip") },
-            )
-            Spacer(Modifier.height(8.dp))
-            SecondaryButton(
-                text = "Keep both",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = { extractWithMode("both") },
-            )
-            Spacer(Modifier.height(8.dp))
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(
+                    text = extraction.errorMessage
+                        ?: "Some files already exist in the destination folder. How should Cronos Manager handle them?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(14.dp))
+                PrimaryButton(
+                    text = "Replace existing",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { extractWithMode("replace") },
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "Skip existing",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { extractWithMode("skip") },
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "Keep both",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { extractWithMode("both") },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
             SecondaryButton(
                 text = "Cancel",
                 modifier = Modifier.fillMaxWidth(),
