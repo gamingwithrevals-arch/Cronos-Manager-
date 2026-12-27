@@ -234,8 +234,8 @@ class QuickExtractActivity : ComponentActivity() {
                                 IsLightTheme -> androidx.compose.ui.graphics.Color(0xFFF2F5FA).copy(
                                     alpha = if (loadingHasBlur) 0.66f else 0.97f,
                                 )
-                                loadingHasBlur -> androidx.compose.ui.graphics.Color(0xFF05070C).copy(alpha = 0.42f)
-                                else -> androidx.compose.ui.graphics.Color(0xFF0A0C12).copy(alpha = 0.97f)
+                                loadingHasBlur -> androidx.compose.ui.graphics.Color(0xFF060606).copy(alpha = 0.42f)
+                                else -> androidx.compose.ui.graphics.Color(0xFF0B0B0B).copy(alpha = 0.97f)
                             }
                             val loadingCardMod = if (loadingHasBlur) {
                                 Modifier
