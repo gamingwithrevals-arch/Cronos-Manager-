@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.components
 
+import kotlin.math.abs
 import dev.chrisbanes.haze.hazeChild
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.HazeStyle
@@ -147,7 +148,7 @@ fun BottomNav(
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
     val animatedIndex by animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.smoothSpring() else tween(0),
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosLiquidSpring() else tween(0),
         label = "navIndicator",
     )
 
@@ -195,6 +196,11 @@ fun BottomNav(
                         .height(itemHeight)
                         .graphicsLayer {
                             translationX = animatedIndex * slotPx
+                            if (MotionPrefs.enabled) {
+                                val travel = abs(selectedIndex.toFloat() - animatedIndex)
+                                scaleX = 1f + (travel * 0.12f).coerceAtMost(0.20f)
+                                scaleY = 1f - (travel * 0.05f).coerceAtMost(0.07f)
+                            }
                         }
                         .padding(horizontal = 2.dp)
                         .clip(CircleShape)
@@ -245,8 +251,8 @@ private fun BottomNavItem(
         label = "tabLabel",
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected && MotionPrefs.enabled) 1.08f else 1f,
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
+        targetValue = if (selected && MotionPrefs.enabled) 1.10f else 1f,
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
         label = "tabIconScale",
     )
 

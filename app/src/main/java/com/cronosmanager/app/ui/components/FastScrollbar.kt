@@ -150,7 +150,7 @@ fun FastScrollbar(
     )
     val thumbWidth by animateDpAsState(
         targetValue = if (dragging) 7.dp else 4.dp,
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
         label = "scrollbarThumbWidth",
     )
 
@@ -162,7 +162,11 @@ fun FastScrollbar(
         modifier = modifier
             .fillMaxHeight()
             .width(36.dp)
-            .graphicsLayer { alpha = alphaState.value }
+            .graphicsLayer {
+                val a = alphaState.value
+                alpha = a
+                scaleX = 0.85f + 0.15f * a
+            }
             .padding(vertical = 8.dp),
         contentAlignment = Alignment.TopEnd,
     ) {

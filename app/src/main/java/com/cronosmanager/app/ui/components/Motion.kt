@@ -9,14 +9,17 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -33,12 +36,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -63,21 +69,36 @@ object MotionPrefs {
 }
 
 /**
- * Centralized Material-3-aligned motion tokens for Cronos Manager.
- * Single source of truth for durations, curves, springs, and content transitions.
+ * Centralized Apple/iOS-inspired spring physics & spatial motion system for Cronos Manager.
+ * Single source of truth for springs, curves, transitions, and interruptible gesture physics.
  */
 object CronosMotion {
-    const val Fast: Int = 140
+    const val Fast: Int = 135
     const val Medium: Int = 210
-    const val Standard: Int = 260
+    const val Standard: Int = 280
 
     val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
     val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
     val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
-    fun <T> snappySpring(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 520f)
-    fun <T> smoothSpring(): SpringSpec<T> = spring(dampingRatio = 0.84f, stiffness = 420f)
-    fun <T> gentleSpring(): SpringSpec<T> = spring(dampingRatio = 0.88f, stiffness = 340f)
+    // Apple-calibrated damped springs (smooth, fluid, velocity-preserving, zero cartoon bounce)
+    fun <T> iosNavSpring(): SpringSpec<T> = spring(dampingRatio = 0.92f, stiffness = 350f)
+    fun <T> iosSheetSpring(): SpringSpec<T> = spring(dampingRatio = 0.88f, stiffness = 380f)
+    fun <T> iosDismissSpring(): SpringSpec<T> = spring(dampingRatio = 1.0f, stiffness = 460f)
+    fun <T> iosSpatialSpring(): SpringSpec<T> = spring(dampingRatio = 0.86f, stiffness = 420f)
+    fun <T> iosMicroSpring(): SpringSpec<T> = spring(dampingRatio = 0.74f, stiffness = 560f)
+    fun <T> iosLiquidSpring(): SpringSpec<T> = spring(dampingRatio = 0.78f, stiffness = 390f)
+
+    fun iosPlacementSpring(): SpringSpec<IntOffset> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 400f,
+        visibilityThreshold = IntOffset.VisibilityThreshold,
+    )
+
+    // Backward-compatible aliases mapped to the unified iOS physics palette
+    fun <T> snappySpring(): SpringSpec<T> = iosMicroSpring()
+    fun <T> smoothSpring(): SpringSpec<T> = iosSpatialSpring()
+    fun <T> gentleSpring(): SpringSpec<T> = iosNavSpring()
 
     fun <T> fastTween(): TweenSpec<T> =
         tween(durationMillis = if (MotionPrefs.enabled) Fast else 0, easing = StandardEasing)
@@ -87,7 +108,7 @@ object CronosMotion {
 }
 
 /**
- * GPU-only tactile spring press animation (zero layout recomposition, 120Hz safe).
+ * GPU-only immediate tactile spring press animation (zero layout recomposition, 120Hz safe).
  */
 fun Modifier.bounceClick(
     enabled: Boolean = true,
@@ -101,7 +122,7 @@ fun Modifier.bounceClick(
     val active = pressed && enabled && MotionPrefs.enabled
     val pressProgress by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
         label = "bouncePress",
     )
 
@@ -124,8 +145,8 @@ fun Modifier.bounceClick(
 }
 
 /**
- * Subtle, GPU-only tactile press feedback for list rows and grid cards supporting tap & long-press.
- * Never triggers layout passes during 120Hz scrolling.
+ * Immediate GPU-only tactile press feedback for list rows & grid cards supporting tap & long-press.
+ * Zero layout passes during 120Hz scrolling.
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tactileCombinedClick(
@@ -139,7 +160,7 @@ fun Modifier.tactileCombinedClick(
     val active = pressed && enabled && MotionPrefs.enabled
     val pressProgress by animateFloatAsState(
         targetValue = if (active) 1f else 0f,
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.snappySpring() else tween(0),
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
         label = "rowTactilePress",
     )
 
@@ -160,12 +181,12 @@ fun Modifier.tactileCombinedClick(
 }
 
 /**
- * One-shot GPU-only staggered entrance animation for top-level cards and sections.
+ * One-shot GPU-only staggered spring rise for top-level cards and sections.
  * Zero recompositions once settled.
  */
 fun Modifier.staggeredEntrance(
     index: Int,
-    offsetDp: Float = 14f,
+    offsetDp: Float = 16f,
 ): Modifier = composed {
     val animate = MotionPrefs.enabled
     val progress = remember { Animatable(if (animate) 0f else 1f) }
@@ -173,11 +194,11 @@ fun Modifier.staggeredEntrance(
 
     LaunchedEffect(Unit) {
         if (animate && progress.value < 1f) {
-            val waitMs = (index.coerceIn(0, 8) * 22).toLong()
+            val waitMs = (index.coerceIn(0, 8) * 20).toLong()
             if (waitMs > 0L) delay(waitMs)
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = CronosMotion.gentleSpring(),
+                animationSpec = CronosMotion.iosNavSpring(),
             )
         } else if (!animate) {
             progress.snapTo(1f)
@@ -186,27 +207,27 @@ fun Modifier.staggeredEntrance(
 
     this.graphicsLayer {
         val t = progress.value
-        alpha = t.coerceIn(0f, 1f)
+        alpha = (t * 1.35f).coerceIn(0f, 1f)
         translationY = (1f - t) * offsetPx
-        val s = 0.975f + (0.025f * t)
+        val s = 0.965f + (0.035f * t)
         scaleX = s
         scaleY = s
     }
 }
 
 /**
- * GPU-only spring slide-up + gentle scale-in for every CronosBottomSheet popup.
+ * GPU-only iOS spring slide-up + bottom-anchored scale-in for every CronosBottomSheet popup.
  */
 fun Modifier.sheetSlideIn(): Modifier = composed {
     val animate = MotionPrefs.enabled
     val progress = remember { Animatable(if (animate) 0f else 1f) }
-    val slidePx = with(LocalDensity.current) { 56.dp.toPx() }
+    val slidePx = with(LocalDensity.current) { 96.dp.toPx() }
 
     LaunchedEffect(Unit) {
         if (animate) {
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = CronosMotion.smoothSpring(),
+                animationSpec = CronosMotion.iosSheetSpring(),
             )
         } else {
             progress.snapTo(1f)
@@ -215,27 +236,28 @@ fun Modifier.sheetSlideIn(): Modifier = composed {
 
     this.graphicsLayer {
         val t = progress.value
-        alpha = (t * 1.45f).coerceIn(0f, 1f)
+        transformOrigin = TransformOrigin(0.5f, 1f)
+        alpha = (t * 1.6f).coerceIn(0f, 1f)
         translationY = (1f - t) * slidePx
-        val s = 0.96f + (0.04f * t)
+        val s = 0.965f + (0.035f * t)
         scaleX = s
         scaleY = s
     }
 }
 
 /**
- * GPU-only spring pop-in for every GlassModalCard dialog.
+ * GPU-only iOS spring popover scale-in for GlassModalCard dialogs.
  */
 fun Modifier.dialogPopIn(): Modifier = composed {
     val animate = MotionPrefs.enabled
     val progress = remember { Animatable(if (animate) 0f else 1f) }
-    val liftPx = with(LocalDensity.current) { 16.dp.toPx() }
+    val liftPx = with(LocalDensity.current) { 20.dp.toPx() }
 
     LaunchedEffect(Unit) {
         if (animate) {
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = CronosMotion.snappySpring(),
+                animationSpec = CronosMotion.iosSheetSpring(),
             )
         } else {
             progress.snapTo(1f)
@@ -244,80 +266,137 @@ fun Modifier.dialogPopIn(): Modifier = composed {
 
     this.graphicsLayer {
         val t = progress.value
-        alpha = (t * 1.4f).coerceIn(0f, 1f)
+        alpha = (t * 1.5f).coerceIn(0f, 1f)
         translationY = (1f - t) * liftPx
-        val s = 0.93f + (0.07f * t)
+        val s = 0.89f + (0.11f * t)
         scaleX = s
         scaleY = s
     }
 }
 
+// --- Apple/iOS Spatial Navigation Transitions (Spring-Driven, Not Generic Crossfades) ---
+
 fun cronosPushEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
-    fadeIn(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedDecelerate)) +
-        slideInHorizontally(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate)) { it / 6 } +
-        scaleIn(initialScale = 0.98f, animationSpec = tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate))
+    slideInHorizontally(CronosMotion.iosNavSpring()) { it / 2 } +
+        scaleIn(initialScale = 0.97f, animationSpec = CronosMotion.iosNavSpring()) +
+        fadeIn(tween(150, easing = CronosMotion.EmphasizedDecelerate))
 
 fun cronosPushExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
-    fadeOut(tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate)) +
-        slideOutHorizontally(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate)) { -it / 14 } +
-        scaleOut(targetScale = 0.965f, animationSpec = tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate))
+    slideOutHorizontally(CronosMotion.iosNavSpring()) { -it / 5 } +
+        scaleOut(targetScale = 0.955f, animationSpec = CronosMotion.iosNavSpring()) +
+        fadeOut(tween(150, easing = CronosMotion.EmphasizedAccelerate))
 
 fun cronosPopEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
-    fadeIn(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedDecelerate)) +
-        slideInHorizontally(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate)) { -it / 12 } +
-        scaleIn(initialScale = 0.965f, animationSpec = tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate))
+    slideInHorizontally(CronosMotion.iosNavSpring()) { -it / 5 } +
+        scaleIn(initialScale = 0.955f, animationSpec = CronosMotion.iosNavSpring()) +
+        fadeIn(tween(140, easing = CronosMotion.EmphasizedDecelerate))
 
 fun cronosPopExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
-    fadeOut(tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate)) +
-        slideOutHorizontally(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate)) { it / 6 } +
-        scaleOut(targetScale = 0.975f, animationSpec = tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate))
+    slideOutHorizontally(CronosMotion.iosNavSpring()) { it / 2 } +
+        scaleOut(targetScale = 0.97f, animationSpec = CronosMotion.iosNavSpring()) +
+        fadeOut(tween(130, easing = CronosMotion.EmphasizedAccelerate))
+
+fun cronosTabEnter(dir: Int): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
+    slideInHorizontally(CronosMotion.iosNavSpring()) { dir * it / 4 } +
+        scaleIn(initialScale = 0.97f, animationSpec = CronosMotion.iosNavSpring()) +
+        fadeIn(tween(150, easing = CronosMotion.EmphasizedDecelerate))
+
+fun cronosTabExit(dir: Int): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
+    slideOutHorizontally(CronosMotion.iosNavSpring()) { -dir * it / 5 } +
+        scaleOut(targetScale = 0.975f, animationSpec = CronosMotion.iosNavSpring()) +
+        fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate))
 
 fun cronosOverlayEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
-    fadeIn(tween(170, easing = CronosMotion.EmphasizedDecelerate)) +
-        scaleIn(initialScale = 0.96f, animationSpec = CronosMotion.smoothSpring())
+    scaleIn(initialScale = 0.92f, animationSpec = CronosMotion.iosSheetSpring()) +
+        fadeIn(tween(150, easing = CronosMotion.EmphasizedDecelerate))
 
 fun cronosOverlayExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
-    fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate)) +
-        scaleOut(targetScale = 0.97f, animationSpec = tween(130, easing = CronosMotion.EmphasizedAccelerate))
+    scaleOut(targetScale = 0.95f, animationSpec = CronosMotion.iosDismissSpring()) +
+        fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate))
+
+/** Source-connected expansion for Dashboard Search rising from the top search bar. */
+fun cronosSearchExpandEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
+    slideInVertically(CronosMotion.iosSheetSpring()) { -it / 12 } +
+        scaleIn(
+            initialScale = 0.94f,
+            transformOrigin = TransformOrigin(0.5f, 0.12f),
+            animationSpec = CronosMotion.iosSheetSpring(),
+        ) +
+        fadeIn(tween(140, easing = CronosMotion.EmphasizedDecelerate))
+
+fun cronosSearchExpandExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
+    slideOutVertically(CronosMotion.iosDismissSpring()) { -it / 14 } +
+        scaleOut(
+            targetScale = 0.95f,
+            transformOrigin = TransformOrigin(0.5f, 0.12f),
+            animationSpec = CronosMotion.iosDismissSpring(),
+        ) +
+        fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate))
 
 fun cronosDockEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
-    fadeIn(tween(170, easing = CronosMotion.EmphasizedDecelerate)) +
-        slideInVertically(CronosMotion.smoothSpring()) { it / 2 } +
-        expandVertically(tween(200, easing = CronosMotion.EmphasizedDecelerate))
+    slideInVertically(CronosMotion.iosSheetSpring()) { it * 2 / 3 } +
+        expandVertically(CronosMotion.iosSpatialSpring()) +
+        fadeIn(tween(150, easing = CronosMotion.EmphasizedDecelerate))
 
 fun cronosDockExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
-    fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate)) +
-        slideOutVertically(tween(140, easing = CronosMotion.EmphasizedAccelerate)) { it / 2 } +
-        shrinkVertically(tween(150, easing = CronosMotion.EmphasizedAccelerate))
+    slideOutVertically(CronosMotion.iosDismissSpring()) { it * 2 / 3 } +
+        shrinkVertically(CronosMotion.iosSpatialSpring()) +
+        fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate))
 
 fun cronosFabEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
-    fadeIn(tween(160, easing = CronosMotion.EmphasizedDecelerate)) +
-        scaleIn(initialScale = 0.80f, animationSpec = CronosMotion.snappySpring())
+    scaleIn(initialScale = 0.72f, animationSpec = CronosMotion.iosMicroSpring()) +
+        fadeIn(tween(140, easing = CronosMotion.EmphasizedDecelerate))
 
 fun cronosFabExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
-    fadeOut(tween(110, easing = CronosMotion.EmphasizedAccelerate)) +
-        scaleOut(targetScale = 0.82f, animationSpec = tween(120, easing = CronosMotion.EmphasizedAccelerate))
+    scaleOut(targetScale = 0.76f, animationSpec = CronosMotion.iosDismissSpring()) +
+        fadeOut(tween(105, easing = CronosMotion.EmphasizedAccelerate))
 
 fun cronosExpandEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
-    fadeIn(tween(170, easing = CronosMotion.EmphasizedDecelerate)) +
-        expandVertically(CronosMotion.smoothSpring())
+    expandVertically(CronosMotion.iosSpatialSpring(), expandFrom = Alignment.Top) +
+        fadeIn(tween(150, easing = CronosMotion.EmphasizedDecelerate))
 
 fun cronosExpandExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
-    fadeOut(tween(120, easing = CronosMotion.EmphasizedAccelerate)) +
-        shrinkVertically(tween(150, easing = CronosMotion.EmphasizedAccelerate))
+    shrinkVertically(CronosMotion.iosSpatialSpring(), shrinkTowards = Alignment.Top) +
+        fadeOut(tween(115, easing = CronosMotion.EmphasizedAccelerate))
 
+fun cronosHorizontalRevealEnter(): EnterTransition = if (!MotionPrefs.enabled) EnterTransition.None else
+    expandHorizontally(CronosMotion.iosSpatialSpring(), expandFrom = Alignment.Start) +
+        scaleIn(initialScale = 0.85f, animationSpec = CronosMotion.iosMicroSpring()) +
+        fadeIn(tween(130, easing = CronosMotion.EmphasizedDecelerate))
+
+fun cronosHorizontalRevealExit(): ExitTransition = if (!MotionPrefs.enabled) ExitTransition.None else
+    shrinkHorizontally(CronosMotion.iosSpatialSpring(), shrinkTowards = Alignment.Start) +
+        scaleOut(targetScale = 0.85f, animationSpec = CronosMotion.iosDismissSpring()) +
+        fadeOut(tween(100, easing = CronosMotion.EmphasizedAccelerate))
+
+/** Spatial morph for Single-Pane / Dual-Pane / Search shell switching (not a flat fade). */
 fun cronosLayoutSwitchTransform(): ContentTransform = if (!MotionPrefs.enabled) {
     EnterTransition.None togetherWith ExitTransition.None
 } else {
-    (fadeIn(tween(180, easing = CronosMotion.EmphasizedDecelerate)) +
-        scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = CronosMotion.EmphasizedDecelerate))) togetherWith
-        fadeOut(tween(110, easing = CronosMotion.EmphasizedAccelerate))
+    (slideInVertically(CronosMotion.iosSpatialSpring()) { it / 28 } +
+        scaleIn(initialScale = 0.955f, animationSpec = CronosMotion.iosSpatialSpring()) +
+        fadeIn(tween(160, easing = CronosMotion.EmphasizedDecelerate))) togetherWith
+        (scaleOut(targetScale = 0.975f, animationSpec = CronosMotion.iosDismissSpring()) +
+            fadeOut(tween(105, easing = CronosMotion.EmphasizedAccelerate)))
 }
 
+/** Crisp spring morph for toolbar & control icons switching state (e.g. Dual-Pane, Bookmark). */
+fun cronosIconMorphTransform(): ContentTransform = if (!MotionPrefs.enabled) {
+    EnterTransition.None togetherWith ExitTransition.None
+} else {
+    (scaleIn(initialScale = 0.65f, animationSpec = CronosMotion.iosMicroSpring()) +
+        fadeIn(tween(110, easing = CronosMotion.EmphasizedDecelerate))) togetherWith
+        (scaleOut(targetScale = 0.65f, animationSpec = CronosMotion.iosDismissSpring()) +
+            fadeOut(tween(90, easing = CronosMotion.EmphasizedAccelerate)))
+}
+
+/** Directional rolling counter for selection counts and header titles. */
 fun cronosCounterTransform(increment: Boolean): ContentTransform = if (!MotionPrefs.enabled) {
     EnterTransition.None togetherWith ExitTransition.None
 } else {
     val dir = if (increment) 1 else -1
-    (fadeIn(tween(140)) + slideInVertically(tween(160, easing = CronosMotion.EmphasizedDecelerate)) { dir * it / 2 }) togetherWith
-        (fadeOut(tween(100)) + slideOutVertically(tween(120, easing = CronosMotion.EmphasizedAccelerate)) { -dir * it / 2 })
+    (slideInVertically(CronosMotion.iosMicroSpring()) { dir * it * 2 / 3 } +
+        fadeIn(tween(120))) togetherWith
+        (slideOutVertically(CronosMotion.iosDismissSpring()) { -dir * it * 2 / 3 } +
+            fadeOut(tween(90)))
 }

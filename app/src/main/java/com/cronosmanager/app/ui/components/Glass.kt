@@ -509,17 +509,18 @@ fun CronosBottomSheetSurface(
         windowBlurTier == WindowBlurTier.SamsungSemBlur
     val hasActiveWindowBlur = (windowBlurTier == WindowBlurTier.AndroidCrossWindow) ||
         (useSemBlur && semBlurApplied)
-    val slideStartPx = with(density) { 56.dp.toPx() }
+    val slideStartPx = with(density) { 84.dp.toPx() }
+    val maxOverscrollPx = with(density) { 16.dp.toPx() }
     val semEntrance = remember { Animatable(if (MotionPrefs.enabled && useSemBlur) slideStartPx else 0f) }
 
     LaunchedEffect(Unit) {
         if (MotionPrefs.enabled) {
             if (useSemBlur) {
                 launch {
-                    semEntrance.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 430f))
+                    semEntrance.animateTo(0f, CronosMotion.iosSheetSpring())
                 }
             }
-            scrimProgress.animateTo(1f, tween(180))
+            scrimProgress.animateTo(1f, tween(170, easing = CronosMotion.EmphasizedDecelerate))
         } else {
             semEntrance.snapTo(0f)
             scrimProgress.snapTo(1f)
@@ -531,24 +532,32 @@ fun CronosBottomSheetSurface(
         settleJob?.cancel()
         settleJob = null
         val prev = dragPx
-        val next = (prev + delta).coerceAtLeast(0f)
+        val candidate = prev + delta
+        // iOS-style rubber-band resistance when pulling upward past rest, 1:1 when dragging down
+        val next = if (candidate < 0f) {
+            val damped = if (prev < 0f) prev + delta * 0.16f else candidate * 0.16f
+            damped.coerceIn(-maxOverscrollPx, 0f)
+        } else {
+            candidate
+        }
         dragPx = next
         return next - prev
     }
 
-    fun animateToDismiss() {
+    fun animateToDismiss(initialVelocity: Float = 0f) {
         if (dismissing) return
         dismissing = true
         settleJob?.cancel()
         val start = dragPx
-        val target = (sheetHeightPx.takeIf { it > 0f } ?: 680f) + 72f
+        val target = (sheetHeightPx.takeIf { it > 0f } ?: 680f) + 84f
         settleJob = scope.launch {
             if (MotionPrefs.enabled) {
                 launch { scrimProgress.animateTo(0f, tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate)) }
                 animate(
                     initialValue = start,
                     targetValue = target,
-                    animationSpec = tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate),
+                    initialVelocity = initialVelocity.coerceAtLeast(0f),
+                    animationSpec = CronosMotion.iosDismissSpring(),
                 ) { value, _ -> dragPx = value }
             } else {
                 scrimProgress.snapTo(0f)
@@ -563,7 +572,7 @@ fun CronosBottomSheetSurface(
                 animate(
                     initialValue = dragPx,
                     targetValue = 0f,
-                    animationSpec = CronosMotion.smoothSpring(),
+                    animationSpec = CronosMotion.iosSheetSpring(),
                 ) { value, _ -> dragPx = value }
             } else {
                 scrimProgress.snapTo(1f)
@@ -573,14 +582,14 @@ fun CronosBottomSheetSurface(
     }
 
     fun settleDrag(velocityY: Float) {
-        if (dismissing || dragPx <= 0f) return
+        if (dismissing || dragPx == 0f) return
         val threshold = if (sheetHeightPx > 0f) {
             minOf(dismissThresholdPx, sheetHeightPx * 0.28f)
         } else {
             dismissThresholdPx
         }
-        if (velocityY > dismissVelocityPx || dragPx > threshold) {
-            animateToDismiss()
+        if (dragPx > 0f && (velocityY > dismissVelocityPx || dragPx > threshold)) {
+            animateToDismiss(initialVelocity = velocityY)
         } else {
             settleJob?.cancel()
             val start = dragPx
@@ -590,7 +599,7 @@ fun CronosBottomSheetSurface(
                         initialValue = start,
                         targetValue = 0f,
                         initialVelocity = velocityY,
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+                        animationSpec = CronosMotion.iosSheetSpring(),
                     ) { value, _ -> dragPx = value }
                 } else {
                     dragPx = 0f
@@ -729,7 +738,17 @@ fun CronosBottomSheetSurface(
                     } else {
                         Modifier
                             .sheetSlideIn()
-                            .graphicsLayer { translationY = dragPx }
+                            .graphicsLayer {
+                                translationY = dragPx
+                                val dragFrac = if (sheetHeightPx > 0f && dragPx > 0f) {
+                                    (dragPx / sheetHeightPx).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val dragScale = 1f - (dragFrac * 0.025f)
+                                scaleX = dragScale
+                                scaleY = dragScale
+                            }
                     },
                 )
                 .onGloballyPositioned { coords ->
@@ -749,7 +768,7 @@ fun CronosBottomSheetSurface(
                     onDragStopped = { velocity -> settleDrag(velocity) },
                 )
                 .animateContentSize(
-                    animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f),
+                    animationSpec = if (MotionPrefs.enabled) CronosMotion.iosSpatialSpring() else tween(0),
                 )
 
             Box(modifier = containerMod) {
