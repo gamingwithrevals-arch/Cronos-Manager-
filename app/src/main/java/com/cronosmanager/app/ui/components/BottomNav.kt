@@ -198,8 +198,8 @@ fun BottomNav(
                             translationX = animatedIndex * slotPx
                             if (MotionPrefs.enabled) {
                                 val travel = abs(selectedIndex.toFloat() - animatedIndex)
-                                scaleX = 1f + (travel * 0.12f).coerceAtMost(0.20f)
-                                scaleY = 1f - (travel * 0.05f).coerceAtMost(0.07f)
+                                scaleX = 1f + (travel * 0.08f).coerceAtMost(0.14f)
+                                scaleY = 1f - (travel * 0.04f).coerceAtMost(0.06f)
                             }
                         }
                         .padding(horizontal = 2.dp)

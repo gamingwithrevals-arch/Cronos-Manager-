@@ -527,16 +527,20 @@ fun CronosBottomSheetSurface(
         }
     }
 
-    fun applyDragDelta(delta: Float): Float {
+    fun applyDragDelta(delta: Float, allowRubberBand: Boolean = true): Float {
         if (dismissing) return 0f
         settleJob?.cancel()
         settleJob = null
         val prev = dragPx
         val candidate = prev + delta
-        // iOS-style rubber-band resistance when pulling upward past rest, 1:1 when dragging down
+        // iOS-style upward rubber-band only on direct sheet drag; nested scroll clamps cleanly at 0f
         val next = if (candidate < 0f) {
-            val damped = if (prev < 0f) prev + delta * 0.16f else candidate * 0.16f
-            damped.coerceIn(-maxOverscrollPx, 0f)
+            if (allowRubberBand) {
+                val damped = if (prev < 0f) prev + delta * 0.16f else candidate * 0.16f
+                damped.coerceIn(-maxOverscrollPx, 0f)
+            } else {
+                0f
+            }
         } else {
             candidate
         }
@@ -616,7 +620,7 @@ fun CronosBottomSheetSurface(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (dragPx > 0f && available.y < 0f) {
-                    val consumedY = applyDragDelta(available.y)
+                    val consumedY = applyDragDelta(available.y, allowRubberBand = false)
                     return Offset(0f, consumedY)
                 }
                 return Offset.Zero
@@ -624,14 +628,14 @@ fun CronosBottomSheetSurface(
 
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                    val consumedY = applyDragDelta(available.y)
+                    val consumedY = applyDragDelta(available.y, allowRubberBand = false)
                     return Offset(0f, consumedY)
                 }
                 return Offset.Zero
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (dragPx > 0f) {
+                if (dragPx != 0f) {
                     settleDrag(available.y)
                     return available
                 }
