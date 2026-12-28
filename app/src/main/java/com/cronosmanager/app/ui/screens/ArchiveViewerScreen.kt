@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.ContentCopy
 import com.cronosmanager.app.ui.components.cronosExpandExit
 import com.cronosmanager.app.ui.components.cronosExpandEnter
 import com.cronosmanager.app.ui.components.CronosMotion
@@ -769,7 +771,7 @@ fun ArchiveViewerScreen(
     if (showConflictDialog) {
         CronosBottomSheet(onDismissRequest = { showConflictDialog = false }, glow = Warning) {
             Text(
-                text = "Files already exist",
+                text = "Same files found",
                 style = MaterialTheme.typography.titleLarge,
                 color = TextPrimary,
                 fontWeight = FontWeight.Bold,
@@ -777,31 +779,43 @@ fun ArchiveViewerScreen(
             Spacer(Modifier.height(6.dp))
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Text(
-                    text = extraction.errorMessage
-                        ?: "Some files already exist in the destination folder. How should Cronos Manager handle them?",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Some files from this archive already exist in the destination folder.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                 )
+                Spacer(Modifier.height(10.dp))
+                SafeFolderNotice(
+                    text = "Other files in this folder stay 100% safe — nothing unrelated is ever deleted.",
+                )
                 Spacer(Modifier.height(14.dp))
-                PrimaryButton(
-                    text = "Replace existing",
-                    modifier = Modifier.fillMaxWidth(),
+                ConflictOptionRow(
+                    icon = Icons.Rounded.SwapHoriz,
+                    title = "Replace same files & add new ones",
+                    subtitle = "Updates matching files and puts new files beside them. Nothing else is deleted.",
+                    accent = CronosCyan,
+                    primary = true,
                     onClick = { extractWithMode("replace") },
                 )
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Skip existing",
-                    modifier = Modifier.fillMaxWidth(),
+                ConflictOptionRow(
+                    icon = Icons.Rounded.SkipNext,
+                    title = "Keep old files & add only new ones",
+                    subtitle = "Leaves matching files alone and extracts only brand-new files.",
+                    accent = TextSecondary,
+                    primary = false,
                     onClick = { extractWithMode("skip") },
                 )
                 Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Keep both",
-                    modifier = Modifier.fillMaxWidth(),
+                ConflictOptionRow(
+                    icon = Icons.Rounded.ContentCopy,
+                    title = "Keep both (rename new ones)",
+                    subtitle = "Saves renamed copies beside your old files.",
+                    accent = TextSecondary,
+                    primary = false,
                     onClick = { extractWithMode("both") },
                 )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             SecondaryButton(
                 text = "Cancel",
                 modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.TransferSummary
+import com.cronosmanager.app.data.TransferFailure
+import com.cronosmanager.app.data.ConflictScan
 import com.cronosmanager.app.ui.components.cronosIconMorphTransform
 import com.cronosmanager.app.ui.components.cronosHorizontalRevealExit
 import com.cronosmanager.app.ui.components.cronosHorizontalRevealEnter
@@ -438,7 +441,7 @@ private class SelectionState {
 }
 
 private data class Clip(val paths: List<String>, val cut: Boolean)
-private data class PendingTransfer(val paths: List<String>, val cut: Boolean, val dest: String, val names: List<String>)
+private data class PendingTransfer(val paths: List<String>, val cut: Boolean, val dest: String, val scan: ConflictScan)
 private data class FilesChipSpec(
     val text: String,
     val selected: Boolean,
@@ -847,7 +850,7 @@ private fun copyOne(
                         context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
                     ).getOrThrow()
                     SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
-                    if (move) {
+                    if (move && effectivePolicy != ConflictPolicy.Skip) {
                         SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
                     }
                 } finally {
@@ -863,7 +866,7 @@ private fun copyOne(
                         context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
                     ).getOrThrow()
                     PrivilegedFileAccess.transfer(TransferKind.Copy, staged.absolutePath, dest, policy).getOrThrow()
-                    if (move) {
+                    if (move && policy != ConflictPolicy.Skip) {
                         SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
                     }
                 } finally {
@@ -910,7 +913,7 @@ private fun deleteAll(
         deletedCount
     }
 
-private fun performTransfer(
+private fun performTransferDetailed(
     context: Context,
     paths: List<String>,
     cut: Boolean,
@@ -919,11 +922,11 @@ private fun performTransfer(
     cancelToken: AtomicBoolean,
     onCompletedPath: (String) -> Unit,
     onProgress: (TransferProgress) -> Unit,
-): Result<Int> {
+): TransferSummary {
     val touchesMount = paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(dest)
     if (!touchesMount) {
         val kind = if (cut) TransferKind.Move else TransferKind.Copy
-        return FileTransfer.run(
+        return FileTransfer.runDetailed(
             kind = kind,
             paths = paths,
             destDir = File(dest),
@@ -934,22 +937,31 @@ private fun performTransfer(
     }
     val title = if (cut) "Moving" else "Copying"
     val destMounted = SafStorage.isSaf(dest)
-    return runCatching {
+    var added = 0
+    var replaced = 0
+    var skipped = 0
+    var completedCount = 0
+    val failures = ArrayList<TransferFailure>()
+    try {
         onProgress(TransferProgress(title, "Calculating size…", 0L, 0L, 0, paths.size))
-        val existingNames = if (policy == ConflictPolicy.Skip) {
+        val existingNames = if (policy == ConflictPolicy.Skip || policy == ConflictPolicy.Replace) {
             val names = paths.map { displayNameOf(context, it) }
             if (destMounted) SafTree.conflicts(context, names, Uri.parse(dest)).map { it.lowercase() }.toSet()
             else names.filter { File(dest, it).exists() }.map { it.lowercase() }.toSet()
         } else {
             emptySet()
         }
+        fun isTopLevelSkippedFile(src: String, name: String): Boolean {
+            if (policy != ConflictPolicy.Skip || name.lowercase() !in existingNames) return false
+            val isDir = if (SafStorage.isSaf(src)) docInfo(context, Uri.parse(src))?.second == true else File(src).isDirectory
+            return !isDir
+        }
 
-        // Pre-calculate total bytes so the progress bar moves smoothly from 0% to 100%
         var totalBytes = 0L
         for (src in paths) {
             if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
-            if (policy == ConflictPolicy.Skip && name.lowercase() in existingNames) continue
+            if (isTopLevelSkippedFile(src, name)) continue
             val itemBytes = if (SafStorage.isSaf(src)) {
                 SafTree.sizeOf(context, Uri.parse(src))
             } else {
@@ -959,15 +971,18 @@ private fun performTransfer(
         }
 
         var transferredBytes = 0L
-        var completedCount = 0
         var lastReportAt = 0L
         paths.forEachIndexed { index, src ->
             if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
             var currentLabel = name
             onProgress(TransferProgress(title, currentLabel, transferredBytes, totalBytes, index, paths.size))
-            if (policy == ConflictPolicy.Skip && name.lowercase() in existingNames) return@forEachIndexed
-            copyOne(
+            if (isTopLevelSkippedFile(src, name)) {
+                skipped++
+                return@forEachIndexed
+            }
+            val existed = name.lowercase() in existingNames
+            val res = copyOne(
                 context = context,
                 src = src,
                 dest = dest,
@@ -991,13 +1006,37 @@ private fun performTransfer(
                         onProgress(TransferProgress(title, currentLabel, clamped, totalBytes, index, paths.size))
                     }
                 },
-            ).getOrThrow()
-            completedCount++
-            onCompletedPath(src)
+            )
+            res.onSuccess {
+                completedCount++
+                if (existed && policy == ConflictPolicy.Replace) replaced++ else added++
+                onCompletedPath(src)
+            }.onFailure { err ->
+                if (err is InterruptedException || FileTransfer.isCancelled(cancelToken)) {
+                    throw InterruptedException("Cancelled")
+                }
+                failures.add(TransferFailure(src, name, err.message ?: "Could not transfer $name."))
+            }
             val clampedDone = if (totalBytes > 0L) transferredBytes.coerceAtMost(totalBytes) else transferredBytes
             onProgress(TransferProgress(title, name, clampedDone, totalBytes, index + 1, paths.size))
         }
-        completedCount
+        return TransferSummary(
+            addedFiles = added,
+            replacedFiles = replaced,
+            skippedFiles = skipped,
+            completedTopLevel = completedCount,
+            failedItems = failures,
+            cancelled = false,
+        )
+    } catch (_: InterruptedException) {
+        return TransferSummary(
+            addedFiles = added,
+            replacedFiles = replaced,
+            skippedFiles = skipped,
+            completedTopLevel = completedCount,
+            failedItems = failures,
+            cancelled = true,
+        )
     }
 }
 
@@ -1475,7 +1514,8 @@ fun FileManagerScreen(
         val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
         val completedPaths = mutableSetOf<String>()
         val createdLocalPaths = mutableListOf<String>()
-        BackgroundFileOps.launch(
+        val transferKind = if (cut) TransferKind.Move else TransferKind.Copy
+        BackgroundFileOps.launchSummary(
             context = context,
             initial = initial,
             work = { onProgress ->
@@ -1484,7 +1524,7 @@ fun FileManagerScreen(
                 } else {
                     emptyMap()
                 }
-                performTransfer(
+                performTransferDetailed(
                     context = context,
                     paths = paths,
                     cut = cut,
@@ -1498,15 +1538,7 @@ fun FileManagerScreen(
                     onProgress = onProgress,
                 )
             },
-            successMessage = { count ->
-                val skipped = (paths.size - count).coerceAtLeast(0)
-                when {
-                    count == 0 -> "Skipped ${pluralItems(skipped)} (already exist)."
-                    skipped > 0 -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)} (${pluralItems(skipped)} skipped)."
-                    else -> "${if (cut) "Moved" else "Copied"} ${pluralItems(count)}."
-                }
-            },
-            cancelledMessage = "Cancelled.",
+            formatSummary = { summary -> summary.formatMessage(transferKind) },
             onFinished = {
                 sel.clipboard?.let { clip ->
                     if (completedPaths.isNotEmpty()) {
@@ -1568,24 +1600,50 @@ fun FileManagerScreen(
             return
         }
         scope.launch {
-            val names = withContext(Dispatchers.IO) {
-                val srcNames = paths.map { displayNameOf(context, it) }
-                when {
-                    SafStorage.isSaf(dest) -> SafTree.conflicts(context, srcNames, Uri.parse(dest))
-                    PrivilegedFileAccess.supports(dest) && File(dest).listFiles() == null -> {
-                        val existing = runCatching {
-                            PrivilegedFileAccess.list(dest, ListOptions(showHidden = true))
-                        }.getOrNull()?.map { it.name.lowercase() }?.toSet().orEmpty()
-                        srcNames.filter { it.lowercase() in existing }
+            val scan = withContext(Dispatchers.IO) {
+                val isLocalOnly = !SafStorage.isSaf(dest) &&
+                    paths.none { SafStorage.isSaf(it) } &&
+                    !(PrivilegedFileAccess.supports(dest) && File(dest).listFiles() == null) &&
+                    paths.none { PrivilegedFileAccess.supports(it) && !File(it).canRead() }
+                if (isLocalOnly) {
+                    FileTransfer.inspectConflicts(paths, File(dest), move = cut)
+                } else {
+                    val srcNamed = paths.map { it to displayNameOf(context, it) }
+                    val srcNames = srcNamed.map { it.second }
+                    val conflicted = when {
+                        SafStorage.isSaf(dest) -> SafTree.conflicts(context, srcNames, Uri.parse(dest))
+                        else -> {
+                            val existing = runCatching {
+                                PrivilegedFileAccess.list(dest, ListOptions(showHidden = true))
+                            }.getOrNull()?.map { it.name.lowercase() }?.toSet().orEmpty()
+                            srcNames.filter { it.lowercase() in existing }
+                        }
                     }
-                    else -> {
-                        val existingLower = File(dest).list().orEmpty().map { it.lowercase() }.toSet()
-                        srcNames.filter { File(dest, it).exists() || it.lowercase() in existingLower }
+                    val conflictLower = conflicted.map { it.lowercase() }.toSet()
+                    val anyDir = srcNamed.any { (p, n) ->
+                        n.lowercase() in conflictLower && (
+                            if (SafStorage.isSaf(p)) docInfo(context, Uri.parse(p))?.second == true
+                            else File(p).isDirectory
+                        )
                     }
+                    ConflictScan(names = conflicted, hasFolders = anyDir)
                 }
             }
-            if (names.isNotEmpty()) {
-                pending = PendingTransfer(paths, cut, dest, names)
+            if (scan.canAutoMergeSafely) {
+                // Mega-smart: only folder names match and ZERO files collide -> add new files right in with zero popup!
+                val folderLabel = scan.names.firstOrNull().orEmpty()
+                message = if (scan.newFiles > 0) {
+                    "Adding ${scan.newFiles} new file${if (scan.newFiles == 1) "" else "s"} into $folderLabel (nothing overwritten)…"
+                } else {
+                    "Adding into $folderLabel (nothing overwritten)…"
+                }
+                runTransfer(paths, cut, dest, ConflictPolicy.Replace)
+            } else if (scan.names.isNotEmpty()) {
+                pending = PendingTransfer(paths, cut, dest, scan)
+            } else if (!scan.destinationWritable) {
+                message = "No write permission for this folder."
+            } else if (scan.insufficientSpace) {
+                message = "Not enough free space here (need ${formatBytes(scan.requiredBytes)}, have ${formatBytes(scan.availableBytes)})."
             } else if (cut && (paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(dest))) {
                 pendingMovePlan = MoveSpacePlanRequest(paths, dest, pathTitle(context, dest), ConflictPolicy.KeepBoth)
             } else {
@@ -3259,7 +3317,7 @@ fun FileManagerScreen(
 
     pending?.let { p ->
         ConflictDialog(
-            names = p.names,
+            scan = p.scan,
             onChoose = { policy ->
                 pending = null
                 if (p.cut && (p.paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(p.dest))) {
