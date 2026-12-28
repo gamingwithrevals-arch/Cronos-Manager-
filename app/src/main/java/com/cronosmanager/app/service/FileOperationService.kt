@@ -1,5 +1,7 @@
 package com.cronosmanager.app.service
 
+import com.cronosmanager.app.data.TransferSummary
+import com.cronosmanager.app.data.TransferFailure
 import com.cronosmanager.app.data.FileTransfer
 import android.os.PowerManager
 import android.app.NotificationChannel
@@ -230,19 +232,73 @@ object BackgroundFileOps {
                 }
             }
 
+            if (onFinished != null) {
+                withContext(Dispatchers.Main) { onFinished.invoke() }
+            }
             val message = result.fold(
-                onSuccess = { count ->
-                    if (onFinished != null) {
-                        withContext(Dispatchers.Main) { onFinished.invoke() }
-                    }
-                    successMessage(count)
-                },
+                onSuccess = { count -> successMessage(count) },
                 onFailure = { err ->
                     if (err is InterruptedException) cancelledMessage
                     else (err.message ?: "Operation failed.")
                 },
             )
             _lastMessage.value = message
+            _completedTick.value += 1
+        }
+    }
+
+    /**
+     * Launches a file operation returning a full [TransferSummary] so added/replaced/skipped/failed
+     * counts are reported accurately and failed/remaining items stay ready for retry.
+     */
+    fun launchSummary(
+        context: Context,
+        initial: TransferProgress,
+        work: suspend ((TransferProgress) -> Unit) -> TransferSummary,
+        formatSummary: (TransferSummary) -> String,
+        onFinished: ((TransferSummary) -> Unit)? = null,
+    ) {
+        val appContext = context.applicationContext
+        activeJobs.incrementAndGet()
+        LiveTaskStore.updateTransfer(initial)
+
+        val serviceTimer = scope.launch {
+            delay(SERVICE_DELAY_MS)
+            if (isBusy && serviceRunning.compareAndSet(false, true)) {
+                FileOperationService.start(appContext)
+                FileOperationService.updateProgress(appContext, initial, force = true)
+            }
+        }
+
+        scope.launch {
+            val summary = try {
+                work { progress ->
+                    LiveTaskStore.updateTransfer(progress)
+                    if (serviceRunning.get()) {
+                        FileOperationService.updateProgress(appContext, progress)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                TransferSummary(cancelled = true)
+            } catch (err: Throwable) {
+                TransferSummary(
+                    failedItems = listOf(TransferFailure("", initial.title, err.message ?: "Operation failed.")),
+                )
+            } finally {
+                serviceTimer.cancel()
+                val remaining = activeJobs.decrementAndGet().coerceAtLeast(0)
+                if (remaining == 0) {
+                    LiveTaskStore.updateTransfer(null)
+                    if (serviceRunning.compareAndSet(true, false)) {
+                        FileOperationService.stop(appContext)
+                    }
+                }
+            }
+
+            if (onFinished != null) {
+                withContext(Dispatchers.Main) { onFinished.invoke(summary) }
+            }
+            _lastMessage.value = formatSummary(summary)
             _completedTick.value += 1
         }
     }
