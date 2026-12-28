@@ -466,8 +466,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         AnimatedVisibility(
             visible = currentTab != null && sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = if (animateNav) slideInVertically(CronosMotion.iosSheetSpring()) { it } + fadeIn(tween(160)) else EnterTransition.None,
-            exit = if (animateNav) slideOutVertically(CronosMotion.iosDismissSpring()) { it } + fadeOut(tween(120)) else ExitTransition.None,
+            enter = if (animateNav) slideInVertically(CronosMotion.iosSheetOffsetSpring()) { it } + fadeIn(tween(160)) else EnterTransition.None,
+            exit = if (animateNav) slideOutVertically(CronosMotion.iosDismissOffsetSpring()) { it } + fadeOut(tween(120)) else ExitTransition.None,
         ) {
             BottomNav(
                 selected = currentTab ?: lastTab,
