@@ -478,6 +478,39 @@ object PrivilegedFileAccess {
             policy=${'$'}4
             name=${'$'}{src##*/}
             target="${'$'}dest/${'$'}name"
+            merge_skip() {
+                s=${'$'}1
+                d=${'$'}2
+                mkdir -p "${'$'}d" || return 1
+                for entry in "${'$'}s"/* "${'$'}s"/.[!.]* "${'$'}s"/..?*; do
+                    [ -e "${'$'}entry" ] || [ -L "${'$'}entry" ] || continue
+                    base=${'$'}{entry##*/}
+                    dst="${'$'}d/${'$'}base"
+                    if [ -d "${'$'}entry" ] && [ ! -L "${'$'}entry" ]; then
+                        if [ -d "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
+                            ( merge_skip "${'$'}entry" "${'$'}dst" ) || return 1
+                        elif [ ! -e "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
+                            if [ "${'$'}action" = move ]; then
+                                mv "${'$'}entry" "${'$'}dst" || return 1
+                            else
+                                cp -R "${'$'}entry" "${'$'}dst" || return 1
+                            fi
+                        fi
+                    else
+                        if [ ! -e "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
+                            if [ "${'$'}action" = move ]; then
+                                mv "${'$'}entry" "${'$'}dst" || return 1
+                            else
+                                cp -R "${'$'}entry" "${'$'}dst" || return 1
+                            fi
+                        fi
+                    fi
+                done
+                if [ "${'$'}action" = move ]; then
+                    rmdir "${'$'}s" 2>/dev/null || true
+                fi
+                return 0
+            }
             if [ "${'$'}src" = "${'$'}target" ]; then
                 if [ "${'$'}action" = move ]; then echo "CRONOS_SKIPPED"; exit 0; fi
                 policy=keep
@@ -485,10 +518,27 @@ object PrivilegedFileAccess {
             if [ -e "${'$'}target" ] || [ -L "${'$'}target" ]; then
                 case "${'$'}policy" in
                     skip)
+                        if [ -d "${'$'}src" ] && [ -d "${'$'}target" ]; then
+                            merge_skip "${'$'}src" "${'$'}target" || exit 3
+                            exit 0
+                        fi
                         echo "CRONOS_SKIPPED"
                         exit 0
                         ;;
-                    replace)
+                    replace|merge)
+                        if [ -d "${'$'}src" ] && [ -d "${'$'}target" ]; then
+                            cp -R "${'$'}src"/. "${'$'}target"/ || exit 3
+                            if [ "${'$'}action" = move ]; then rm -rf "${'$'}src" || exit 4; fi
+                            exit 0
+                        fi
+                        if [ -d "${'$'}src" ] && [ ! -d "${'$'}target" ]; then
+                            echo "Cannot replace file with a folder — choose Keep both to rename." >&2
+                            exit 6
+                        fi
+                        if [ ! -d "${'$'}src" ] && [ -d "${'$'}target" ]; then
+                            echo "Cannot replace folder with a file — choose Keep both to rename." >&2
+                            exit 6
+                        fi
                         tmp="${'$'}dest/.cronos-tmp-${'$'}${'$'}-${'$'}name"
                         bak="${'$'}dest/.cronos-bak-${'$'}${'$'}-${'$'}name"
                         rm -rf "${'$'}tmp" "${'$'}bak"
@@ -510,30 +560,21 @@ object PrivilegedFileAccess {
                         exit 0
                         ;;
                     keep)
-                        dot=${'$'}{name##*.}
-                        if [ "${'$'}dot" != "${'$'}name" ]; then base=${'$'}{name%.*}; ext=".${'$'}dot"
-                        else base=${'$'}name; ext=; fi
+                        if [ -d "${'$'}src" ]; then
+                            base=${'$'}name; ext=
+                        else
+                            dot=${'$'}{name##*.}
+                            if [ "${'$'}dot" != "${'$'}name" ] && [ -n "${'$'}{name%.*}" ]; then
+                                base=${'$'}{name%.*}; ext=".${'$'}dot"
+                            else
+                                base=${'$'}name; ext=
+                            fi
+                        fi
                         index=1
                         while [ -e "${'$'}target" ] || [ -L "${'$'}target" ]; do
                             target="${'$'}dest/${'$'}base (${'$'}index)${'$'}ext"
                             index=${'$'}((index + 1))
                         done
-                        ;;
-                    merge)
-                        if [ -d "${'$'}src" ] && [ -d "${'$'}target" ]; then
-                            cp -R "${'$'}src"/. "${'$'}target"/ || exit 3
-                            if [ "${'$'}action" = move ]; then rm -rf "${'$'}src" || exit 4; fi
-                            exit 0
-                        fi
-                        tmp="${'$'}dest/.cronos-tmp-${'$'}${'$'}-${'$'}name"
-                        bak="${'$'}dest/.cronos-bak-${'$'}${'$'}-${'$'}name"
-                        rm -rf "${'$'}tmp" "${'$'}bak"
-                        cp -R "${'$'}src" "${'$'}tmp" || { rm -rf "${'$'}tmp"; exit 3; }
-                        if ! mv "${'$'}target" "${'$'}bak"; then rm -rf "${'$'}tmp"; exit 4; fi
-                        if ! mv "${'$'}tmp" "${'$'}target"; then mv "${'$'}bak" "${'$'}target"; rm -rf "${'$'}tmp"; exit 5; fi
-                        rm -rf "${'$'}bak"
-                        if [ "${'$'}action" = move ]; then rm -rf "${'$'}src" || exit 6; fi
-                        exit 0
                         ;;
                 esac
             fi

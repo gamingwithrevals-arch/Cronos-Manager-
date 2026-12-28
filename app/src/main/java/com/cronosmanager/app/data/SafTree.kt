@@ -576,36 +576,21 @@ object SafTree {
         if (existing != null) {
             val existingUri = Uri.parse(existing.path)
             when (policy) {
-                ConflictPolicy.Skip -> return existingUri
-                ConflictPolicy.Replace -> {
-                    if (!isDirectory && !existing.directory) {
-                        onFile(name)
-                        val resultUri = overwriteDocFromDoc(context, srcDocUri, destParentDocUri, existingUri, targetName, buffer, onBytes)
-                        cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, 0L, 0L, false)
-                        if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
-                        return resultUri
-                    } else if (isDirectory && existing.directory) {
-                        val deleted = delete(context, existingUri, destParentDocUri).isSuccess
-                        if (deleted) {
-                            cachedChildren.remove(existing.name)
-                        } else {
-                            val subCache = existingChildrenMap(context, existingUri).toMutableMap()
-                            val children = list(context, srcTreeUri, srcDocId).getOrThrow()
-                            for (child in children) {
-                                val childId = child.documentId ?: continue
-                                copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, existingUri, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
-                            }
-                            if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
-                                delete(context, srcDocUri, srcParentDocUri).getOrThrow()
-                            }
-                            return existingUri
+                ConflictPolicy.Skip -> {
+                    if (isDirectory && existing.directory) {
+                        val subCache = existingChildrenMap(context, existingUri).toMutableMap()
+                        val children = list(context, srcTreeUri, srcDocId).getOrThrow()
+                        for (child in children) {
+                            val childId = child.documentId ?: continue
+                            copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, existingUri, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
                         }
-                    } else {
-                        delete(context, existingUri, destParentDocUri).getOrThrow()
-                        cachedChildren.remove(existing.name)
+                        if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
+                            delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                        }
                     }
+                    return existingUri
                 }
-                ConflictPolicy.Merge -> {
+                ConflictPolicy.Replace, ConflictPolicy.Merge -> {
                     if (isDirectory && existing.directory) {
                         val subCache = existingChildrenMap(context, existingUri).toMutableMap()
                         val children = list(context, srcTreeUri, srcDocId).getOrThrow()
@@ -624,12 +609,16 @@ object SafTree {
                         if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
                         return resultUri
                     } else {
-                        delete(context, existingUri, destParentDocUri).getOrThrow()
-                        cachedChildren.remove(existing.name)
+                        val msg = if (existing.directory) {
+                            "Cannot replace folder '${existing.name}' with a file — choose Keep both to rename."
+                        } else {
+                            "Cannot replace file '${existing.name}' with a folder — choose Keep both to rename."
+                        }
+                        throw IllegalStateException(msg)
                     }
                 }
                 ConflictPolicy.KeepBoth -> {
-                    targetName = uniqueSafName(cachedChildren.keys, name)
+                    targetName = uniqueSafName(cachedChildren.keys, name, isDirectory)
                 }
             }
         }
@@ -740,36 +729,20 @@ object SafTree {
             val existingUri = Uri.parse(existing.path)
             when (policy) {
                 ConflictPolicy.Skip -> {
-                    if (!source.isDirectory) onBytes(source.length())
+                    if (source.isDirectory && existing.directory) {
+                        val subCache = existingChildrenMap(context, existingUri).toMutableMap()
+                        val children = source.listFiles()
+                            ?: throw IllegalStateException("Could not read folder ${source.name}.")
+                        children.forEach { child ->
+                            copyToTreeInternal(context, child, existingUri, policy, move, cachedChildren = subCache, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
+                        }
+                        if (move && source.listFiles()?.isEmpty() == true) deleteLocalOrThrow(source)
+                    } else if (!source.isDirectory) {
+                        onBytes(source.length())
+                    }
                     return existingUri
                 }
-                ConflictPolicy.Replace -> {
-                    if (!source.isDirectory && !existing.directory) {
-                        onFile(source.name)
-                        val resultUri = overwriteExistingDoc(context, source, parentDocUri, existingUri, targetName, buffer, onBytes)
-                        cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, source.length(), 0L, false)
-                        if (move) deleteLocalOrThrow(source)
-                        return resultUri
-                    } else if (source.isDirectory && existing.directory) {
-                        val deleted = delete(context, existingUri, parentDocUri).isSuccess
-                        if (deleted) {
-                            cachedChildren.remove(existing.name)
-                        } else {
-                            val subCache = existingChildrenMap(context, existingUri).toMutableMap()
-                            val children = source.listFiles()
-                                ?: throw IllegalStateException("Could not read folder ${source.name}.")
-                            children.forEach { child ->
-                                copyToTreeInternal(context, child, existingUri, policy, move, cachedChildren = subCache, buffer = buffer, createdDocs = createdDocs, onBytes = onBytes, onFile = onFile)
-                            }
-                            if (move && source.listFiles()?.isEmpty() == true) deleteLocalOrThrow(source)
-                            return existingUri
-                        }
-                    } else {
-                        delete(context, existingUri, parentDocUri).getOrThrow()
-                        cachedChildren.remove(existing.name)
-                    }
-                }
-                ConflictPolicy.Merge -> {
+                ConflictPolicy.Replace, ConflictPolicy.Merge -> {
                     if (source.isDirectory && existing.directory) {
                         val subCache = existingChildrenMap(context, existingUri).toMutableMap()
                         val children = source.listFiles()
@@ -786,12 +759,16 @@ object SafTree {
                         if (move) deleteLocalOrThrow(source)
                         return resultUri
                     } else {
-                        delete(context, existingUri, parentDocUri).getOrThrow()
-                        cachedChildren.remove(existing.name)
+                        val msg = if (existing.directory) {
+                            "Cannot replace folder '${existing.name}' with a file — choose Keep both to rename."
+                        } else {
+                            "Cannot replace file '${existing.name}' with a folder — choose Keep both to rename."
+                        }
+                        throw IllegalStateException(msg)
                     }
                 }
                 ConflictPolicy.KeepBoth -> {
-                    targetName = uniqueSafName(cachedChildren.keys, source.name)
+                    targetName = uniqueSafName(cachedChildren.keys, source.name, source.isDirectory)
                 }
             }
         }
@@ -913,42 +890,25 @@ object SafTree {
         val existing = File(destDir, name)
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
 
-        // Atomic Replace for directories: copy into sibling temp dir first, then swap
-        if (existing.exists() && isDirectory && (policy == ConflictPolicy.Replace || (policy == ConflictPolicy.Merge && !existing.isDirectory))) {
-            val staged = File(destDir, ".cronos-replace-${System.nanoTime()}-$name")
-            try {
-                if (!staged.mkdirs()) throw IllegalStateException("Could not create temporary folder for $name.")
-                val children = list(context, treeUri, docId).getOrThrow()
-                for (child in children) {
-                    val childId = child.documentId ?: continue
-                    copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, staged, ConflictPolicy.Replace, move = false, docUri, buffer, createdLocal, onBytes, onFile)
-                }
-                val backup = File(destDir, ".cronos-bak-${System.nanoTime()}-$name")
-                val backedUp = existing.renameTo(backup)
-                if (!backedUp && !existing.deleteRecursively()) {
-                    throw IllegalStateException("Could not replace ${existing.name}.")
-                }
-                if (!staged.renameTo(existing)) {
-                    if (backedUp) backup.renameTo(existing)
-                    throw IllegalStateException("Could not finalize ${existing.name}.")
-                }
-                if (backedUp) runCatching { backup.deleteRecursively() }
-                if (move) delete(context, docUri, parentDocUri).getOrThrow()
-                return existing
-            } catch (e: Throwable) {
-                runCatching { staged.deleteRecursively() }
-                throw e
+        // Explicit file-vs-directory guard: never silently wipe a folder with a file (or vice versa)
+        if (existing.exists() && (isDirectory != existing.isDirectory) && (policy == ConflictPolicy.Replace || policy == ConflictPolicy.Merge)) {
+            val msg = if (existing.isDirectory) {
+                "Cannot replace folder '${existing.name}' with a file — choose Keep both to rename."
+            } else {
+                "Cannot replace file '${existing.name}' with a folder — choose Keep both to rename."
             }
+            throw IllegalStateException(msg)
         }
 
-        val target: File = if (!existing.exists()) {
+        val target: File = if (!existing.exists() && !Files.isSymbolicLink(existing.toPath())) {
             existing
         } else {
             when (policy) {
-                ConflictPolicy.Skip -> return existing
-                ConflictPolicy.Replace -> existing
-                ConflictPolicy.Merge -> existing
-                ConflictPolicy.KeepBoth -> uniqueLocalTarget(destDir, name)
+                ConflictPolicy.Skip -> {
+                    if (isDirectory && existing.isDirectory) existing else return existing
+                }
+                ConflictPolicy.Replace, ConflictPolicy.Merge -> existing
+                ConflictPolicy.KeepBoth -> FileOperations.uniqueTargetIn(destDir, name, isDirectory)
             }
         }
 
@@ -1022,32 +982,16 @@ object SafTree {
     private fun findChild(existingMap: Map<String, FileItem>, name: String): FileItem? =
         existingMap[name] ?: existingMap.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
-    private fun uniqueSafName(existingNames: Set<String>, name: String): String {
+    private fun uniqueSafName(existingNames: Set<String>, name: String, isDirectory: Boolean = false): String {
         val lowerExisting = existingNames.mapTo(HashSet(existingNames.size)) { it.lowercase() }
         if (name.lowercase() !in lowerExisting) return name
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
+        val (base, ext) = FileOperations.splitNameForUnique(name, isDirectory)
         var index = 1
         while (true) {
             val candidate = "$base ($index)$ext"
             if (candidate.lowercase() !in lowerExisting) return candidate
             index++
         }
-    }
-
-    private fun uniqueLocalTarget(dir: File, name: String): File {
-        var target = File(dir, name)
-        if (!target.exists()) return target
-        val dot = name.lastIndexOf('.')
-        val base = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        var index = 1
-        while (target.exists()) {
-            target = File(dir, "$base ($index)$ext")
-            index++
-        }
-        return target
     }
 
     private fun pump(input: InputStream, output: OutputStream, buffer: ByteArray, onBytes: (Long) -> Unit) {
