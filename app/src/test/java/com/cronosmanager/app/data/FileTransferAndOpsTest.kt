@@ -2,8 +2,11 @@ package com.cronosmanager.app.data
 
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,6 +16,7 @@ class FileTransferAndOpsTest {
         try {
             block(dir)
         } finally {
+            dir.walkTopDown().forEach { it.setWritable(true) }
             dir.deleteRecursively()
         }
     }
@@ -82,7 +86,6 @@ class FileTransferAndOpsTest {
         val f3 = File(root, "shot_03.png").apply { writeText("3") }
         val extSibling = File(root, "FINAL_01.PNG").apply { writeText("ext") }
 
-        // Shifting shot_02, shot_03 -> shot_01, shot_02 must have ZERO false collisions
         val shifted = buildRenamePreview(
             files = listOf(f2, f3),
             prefix = "",
@@ -98,7 +101,6 @@ class FileTransferAndOpsTest {
         assertFalse(shifted[0].collision)
         assertFalse(shifted[1].collision)
 
-        // Colliding case-insensitively with an external sibling (FINAL_01.PNG) MUST flag collision
         val collided = buildRenamePreview(
             files = listOf(f2),
             prefix = "final",
@@ -112,5 +114,330 @@ class FileTransferAndOpsTest {
         )
         assertEquals("final_01.png", collided[0].targetName)
         assertTrue(collided[0].collision)
+    }
+
+    @Test
+    fun sameFilenameInDifferentDirectoriesIsNeverAConflict() = withTempDir { root ->
+        val dest = File(root, "Dest").apply { mkdirs() }
+        File(dest, "Data/FolderA").mkdirs()
+        File(dest, "Data/FolderA/readme.txt").writeText("from-A")
+
+        val src = File(root, "Src").apply { mkdirs() }
+        File(src, "Data/FolderB").mkdirs()
+        File(src, "Data/FolderB/readme.txt").writeText("from-B")
+
+        val scan = FileTransfer.inspectConflicts(listOf(File(src, "Data").absolutePath), dest)
+        assertTrue(scan.canAutoMergeSafely)
+        assertEquals(0, scan.matchingFiles)
+        assertEquals(1, scan.newFiles)
+        assertEquals(0, scan.incompatibleCount)
+
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(File(src, "Data").absolutePath),
+            destDir = dest,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(summary.isFullSuccess)
+        assertEquals(1, summary.addedFiles)
+        assertEquals(0, summary.replacedFiles)
+        assertEquals("from-A", File(dest, "Data/FolderA/readme.txt").readText())
+        assertEquals("from-B", File(dest, "Data/FolderB/readme.txt").readText())
+    }
+
+    @Test
+    fun replaceOnNestedFoldersMergesAndPreservesUnrelatedFiles() = withTempDir { root ->
+        val gameDir = File(root, "Skyrim").apply { mkdirs() }
+        val existingData = File(gameDir, "Data").apply { mkdirs() }
+        File(existingData, "Skyrim.esm").writeText("10gb-base-dlc")
+        File(existingData, "Skyrim.ini").writeText("old-ini")
+        File(existingData, "Scripts/Base").mkdirs()
+        File(existingData, "Scripts/Base/vanilla.pex").writeText("vanilla")
+
+        val modDir = File(root, "SKSE64").apply { mkdirs() }
+        val modData = File(modDir, "Data").apply { mkdirs() }
+        File(modData, "Scripts/SKSE").mkdirs()
+        File(modData, "Scripts/SKSE/skse.pex").writeText("script-bytes")
+        File(modData, "Skyrim.ini").writeText("new-ini")
+
+        val copySummary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(modData.absolutePath),
+            destDir = gameDir,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(copySummary.isFullSuccess)
+        assertEquals(1, copySummary.addedFiles)
+        assertEquals(1, copySummary.replacedFiles)
+        assertEquals("10gb-base-dlc", File(existingData, "Skyrim.esm").readText())
+        assertEquals("vanilla", File(existingData, "Scripts/Base/vanilla.pex").readText())
+        assertEquals("new-ini", File(existingData, "Skyrim.ini").readText())
+        assertEquals("script-bytes", File(existingData, "Scripts/SKSE/skse.pex").readText())
+
+        File(modData, "Scripts/SKSE/extra.pex").writeText("extra")
+        val moveSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(modData.absolutePath),
+            destDir = gameDir,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(moveSummary.isFullSuccess)
+        assertEquals("10gb-base-dlc", File(existingData, "Skyrim.esm").readText())
+        assertEquals("extra", File(existingData, "Scripts/SKSE/extra.pex").readText())
+        assertFalse(modData.exists())
+    }
+
+    @Test
+    fun skipOnFolderMergesNewFilesAndKeepsExistingUntouched() = withTempDir { root ->
+        val destDir = File(root, "Game").apply { mkdirs() }
+        val existingData = File(destDir, "Data").apply { mkdirs() }
+        File(existingData, "Skyrim.esm").writeText("base")
+        File(existingData, "config.ini").writeText("user-custom-config")
+
+        val srcDir = File(root, "Mod").apply { mkdirs() }
+        val srcData = File(srcDir, "Data").apply { mkdirs() }
+        File(srcData, "config.ini").writeText("default-mod-config")
+        File(srcData, "new_mod.esp").writeText("new-esp")
+
+        val copySummary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(srcData.absolutePath),
+            destDir = destDir,
+            policy = ConflictPolicy.Skip,
+        ) { }
+        assertTrue(copySummary.isFullSuccess)
+        assertEquals(1, copySummary.addedFiles)
+        assertEquals(1, copySummary.skippedFiles)
+        assertEquals("base", File(existingData, "Skyrim.esm").readText())
+        assertEquals("user-custom-config", File(existingData, "config.ini").readText())
+        assertEquals("new-esp", File(existingData, "new_mod.esp").readText())
+
+        File(srcData, "new2.esp").writeText("new2")
+        val moveSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(srcData.absolutePath),
+            destDir = destDir,
+            policy = ConflictPolicy.Skip,
+        ) { }
+        assertTrue(moveSummary.isFullSuccess)
+        assertEquals("user-custom-config", File(existingData, "config.ini").readText())
+        assertEquals("new2", File(existingData, "new2.esp").readText())
+        assertTrue(File(srcData, "config.ini").isFile)
+        assertFalse(File(srcData, "new2.esp").exists())
+    }
+
+    @Test
+    fun fileVsDirectoryConflictsAreDetectedExplicitlyAndNeverWipeFolders() = withTempDir { root ->
+        val destDir = File(root, "Dest").apply { mkdirs() }
+        val existingFolder = File(destDir, "Data").apply { mkdirs() }
+        File(existingFolder, "important.esm").writeText("precious")
+
+        val srcDir = File(root, "Src").apply { mkdirs() }
+        val incomingFile = File(srcDir, "Data").apply { writeText("just-a-file") }
+
+        val scan = FileTransfer.inspectConflicts(listOf(incomingFile.absolutePath), destDir)
+        assertFalse(scan.canAutoMergeSafely)
+        assertTrue(scan.hasIncompatible)
+        assertEquals(1, scan.incompatibleCount)
+        assertTrue("Data" in scan.sampleIncompatible)
+
+        val replaceSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(incomingFile.absolutePath),
+            destDir = destDir,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertFalse(replaceSummary.isFullSuccess)
+        assertTrue(replaceSummary.hasFailures)
+        assertTrue(existingFolder.isDirectory)
+        assertEquals("precious", File(existingFolder, "important.esm").readText())
+        assertTrue(replaceSummary.formatMessage(TransferKind.Copy).startsWith("Incomplete"))
+
+        val keepBothSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(incomingFile.absolutePath),
+            destDir = destDir,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(keepBothSummary.isFullSuccess)
+        assertEquals("precious", File(existingFolder, "important.esm").readText())
+        assertEquals("just-a-file", File(destDir, "Data (1)").readText())
+    }
+
+    @Test
+    fun keepBothPreservesExtensionsCompoundNamesDottedFoldersAndMultipleDuplicates() = withTempDir { root ->
+        val dest = File(root, "Dest").apply { mkdirs() }
+        File(dest, "note.txt").writeText("v0")
+        File(dest, "note (1).txt").writeText("v1")
+        File(dest, "note (2).txt").writeText("v2")
+        File(dest, "backup.tar.gz").writeText("arc0")
+        File(dest, "com.openai.chatgpt").mkdirs()
+        File(dest, ".env").writeText("env0")
+
+        assertEquals("note (3).txt", FileOperations.uniqueTargetIn(dest, "note.txt", isDirectory = false).name)
+        assertEquals("backup (1).tar.gz", FileOperations.uniqueTargetIn(dest, "backup.tar.gz", isDirectory = false).name)
+        assertEquals("com.openai.chatgpt (1)", FileOperations.uniqueTargetIn(dest, "com.openai.chatgpt", isDirectory = true).name)
+        assertEquals(".env (1)", FileOperations.uniqueTargetIn(dest, ".env", isDirectory = false).name)
+
+        val src = File(root, "Src").apply { mkdirs() }
+        val newNote = File(src, "note.txt").apply { writeText("v3") }
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(newNote.absolutePath),
+            destDir = dest,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(summary.isFullSuccess)
+        assertEquals("v0", File(dest, "note.txt").readText())
+        assertEquals("v1", File(dest, "note (1).txt").readText())
+        assertEquals("v2", File(dest, "note (2).txt").readText())
+        assertEquals("v3", File(dest, "note (3).txt").readText())
+    }
+
+    @Test
+    fun emptyDirectoriesMergeCleanly() = withTempDir { root ->
+        val dest = File(root, "Dest").apply { mkdirs() }
+        File(dest, "EmptyDir").mkdirs()
+
+        val src = File(root, "Src").apply { mkdirs() }
+        val srcEmpty = File(src, "EmptyDir").apply { mkdirs() }
+
+        val scan = FileTransfer.inspectConflicts(listOf(srcEmpty.absolutePath), dest)
+        assertTrue(scan.canAutoMergeSafely)
+        assertEquals(0, scan.matchingFiles)
+        assertEquals(0, scan.newFiles)
+
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(srcEmpty.absolutePath),
+            destDir = dest,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(summary.isFullSuccess)
+        assertTrue(File(dest, "EmptyDir").isDirectory)
+    }
+
+    @Test
+    fun archivePathGuardBlocksTraversalAndSymlinkEscapes() = withTempDir { root ->
+        val outDir = File(root, "ExtractOut").apply { mkdirs() }
+        val outsideDir = File(root, "Outside").apply { mkdirs() }
+
+        assertNotNull(FileOperations.resolveSafeChild(outDir, "Data/Scripts/skse.pex"))
+        assertNull(FileOperations.resolveSafeChild(outDir, "../evil.txt"))
+        assertNull(FileOperations.resolveSafeChild(outDir, "a/../../etc/passwd"))
+        assertNull(FileOperations.resolveSafeChild(outDir, "a\\..\\evil.txt"))
+        assertNull(FileOperations.resolveSafeChild(outDir, "C:/Windows/win.ini"))
+        assertNull(FileOperations.resolveSafeChild(outDir, "bad\u0000name.txt"))
+        assertNull(FileOperations.resolveSafeChild(outDir, "."))
+        assertNull(FileOperations.resolveSafeChild(outDir, ""))
+
+        val linkDir = File(outDir, "link").toPath()
+        val symlinkCreated = runCatching { Files.createSymbolicLink(linkDir, outsideDir.toPath()) }.isSuccess
+        if (symlinkCreated) {
+            assertNull(FileOperations.resolveSafeChild(outDir, "link/pwn.txt"))
+        }
+
+        val first = File(outDir, "dup.txt").apply { writeText("entry-1") }
+        val second = FileOperations.uniqueTargetIn(outDir, first.name, isDirectory = false)
+        second.writeText("entry-2")
+        assertEquals("entry-1", first.readText())
+        assertEquals("entry-2", second.readText())
+    }
+
+    @Test
+    fun partialTransferFailureReportsAccurateCountsAndPreservesFailedForRetry() = withTempDir { root ->
+        val dest = File(root, "Dest").apply { mkdirs() }
+        File(dest, "ClashFolder").mkdirs()
+
+        val src = File(root, "Src").apply { mkdirs() }
+        val ok1 = File(src, "alpha.txt").apply { writeText("ok1") }
+        val bad = File(src, "ClashFolder").apply { writeText("file-cannot-wipe-dir") }
+        val ok2 = File(src, "beta.txt").apply { writeText("ok2") }
+
+        val completed = mutableListOf<String>()
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(ok1.absolutePath, bad.absolutePath, ok2.absolutePath),
+            destDir = dest,
+            policy = ConflictPolicy.Replace,
+            onCompletedPath = { completed.add(it) },
+        ) { }
+
+        assertFalse(summary.isFullSuccess)
+        assertTrue(summary.hasFailures)
+        assertEquals(2, summary.addedFiles)
+        assertEquals(2, summary.completedTopLevel)
+        assertEquals(1, summary.failedItems.size)
+        assertEquals("ClashFolder", summary.failedItems.first().name)
+        assertTrue(ok1.absolutePath in completed)
+        assertTrue(ok2.absolutePath in completed)
+        assertFalse(bad.absolutePath in completed)
+        assertTrue(summary.formatMessage(TransferKind.Copy).contains("2 added"))
+        assertTrue(summary.formatMessage(TransferKind.Copy).contains("1 failed"))
+    }
+
+    @Test
+    fun preflightDetectsReadOnlyAndMissingDestinationAndInsufficientSpace() = withTempDir { root ->
+        val missingDest = File(root, "DoesNotExist")
+        val src = File(root, "item.txt").apply { writeText("abc") }
+
+        val missingSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(src.absolutePath),
+            destDir = missingDest,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertFalse(missingSummary.isFullSuccess)
+        assertTrue(missingSummary.hasFailures)
+
+        val lowSpaceScan = ConflictScan(
+            names = listOf("big.bin"),
+            requiredBytes = 10_000_000_000L,
+            availableBytes = 500_000_000L,
+        )
+        assertTrue(lowSpaceScan.insufficientSpace)
+
+        val readOnlyDest = File(root, "ReadOnly").apply { mkdirs() }
+        if (readOnlyDest.setWritable(false) && !readOnlyDest.canWrite()) {
+            val scan = FileTransfer.inspectConflicts(listOf(src.absolutePath), readOnlyDest)
+            assertFalse(scan.destinationWritable)
+            val roSummary = FileTransfer.runDetailed(
+                kind = TransferKind.Copy,
+                paths = listOf(src.absolutePath),
+                destDir = readOnlyDest,
+                policy = ConflictPolicy.Replace,
+            ) { }
+            assertFalse(roSummary.isFullSuccess)
+            assertTrue(roSummary.hasFailures)
+        }
+    }
+
+    @Test
+    fun midOperationCancellationStopsCleanlyAndLeavesNoPartFiles() = withTempDir { root ->
+        val dest = File(root, "Dest").apply { mkdirs() }
+        val src = File(root, "Src").apply { mkdirs() }
+        val f1 = File(src, "a.bin").apply { writeBytes(ByteArray(64 * 1024) { 1 }) }
+        val f2 = File(src, "b.bin").apply { writeBytes(ByteArray(64 * 1024) { 2 }) }
+
+        val token = AtomicBoolean(false)
+        val completed = mutableListOf<String>()
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(f1.absolutePath, f2.absolutePath),
+            destDir = dest,
+            policy = ConflictPolicy.Replace,
+            cancelToken = token,
+            onCompletedPath = { path ->
+                completed.add(path)
+                token.set(true)
+            },
+        ) { }
+
+        assertTrue(summary.cancelled)
+        assertFalse(summary.isFullSuccess)
+        assertEquals(1, completed.size)
+        assertTrue(File(dest, "a.bin").isFile)
+        assertFalse(File(dest, "b.bin").exists())
+        assertTrue(dest.listFiles().orEmpty().none { it.name.endsWith(".cronos-part") })
     }
 }
