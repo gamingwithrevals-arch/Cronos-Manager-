@@ -3828,7 +3828,7 @@ private fun PaneView(
                             val cols = gridCols
                             itemsIndexed(
                                 items = gridRows,
-                                key = { _, row -> row.first().path },
+                                key = { _, row -> "grid:${row.first().path}" },
                                 contentType = { _, _ -> "mediaRow" },
                             ) { _, row ->
                                 Row(
@@ -4379,8 +4379,9 @@ private fun SearchPanel(
                 color = TextSecondary,
             )
             Spacer(Modifier.height(6.dp))
+            val uniqueResults = remember(results) { results.distinctBy { it.path } }
             LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 88.dp)) {
-                itemsIndexed(results, key = { idx, item -> "${item.path}#$idx" }, contentType = { _, item -> if (item.directory) "dir" else "file" }) { _, item ->
+                itemsIndexed(uniqueResults, key = { _, item -> item.path }, contentType = { _, item -> if (item.directory) "dir" else "file" }) { _, item ->
                     val location = remember(item.path) { FileScan.searchSubtitle(context, item) }
                     Row(
                         modifier = Modifier

@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.unit.Dp
 import com.cronosmanager.app.ui.components.onAccentColor
 import androidx.compose.ui.graphics.luminance
@@ -227,7 +226,7 @@ fun ThemeScreen(
                                 .border(0.8.dp, modeRim, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AnimatedVisibility(
+                            androidx.compose.animation.AnimatedVisibility(
                                 visible = selected,
                                 enter = scaleIn(initialScale = 0.55f, animationSpec = CronosMotion.iosMicroSpring()) + fadeIn(CronosMotion.fastTween()),
                                 exit = scaleOut(targetScale = 0.55f, animationSpec = CronosMotion.iosDismissSpring()) + fadeOut(CronosMotion.fastTween()),
@@ -266,7 +265,7 @@ fun ThemeScreen(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AnimatedVisibility(
+                                    androidx.compose.animation.AnimatedVisibility(
                                         visible = picked,
                                         enter = scaleIn(initialScale = 0.5f, animationSpec = CronosMotion.iosMicroSpring()) + fadeIn(CronosMotion.fastTween()),
                                         exit = scaleOut(targetScale = 0.5f, animationSpec = CronosMotion.iosDismissSpring()) + fadeOut(CronosMotion.fastTween()),
