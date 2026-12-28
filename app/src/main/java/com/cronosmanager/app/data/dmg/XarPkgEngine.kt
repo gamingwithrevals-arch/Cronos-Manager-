@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data.dmg
 
+import com.cronosmanager.app.data.FileOperations
 import android.os.StatFs
 import com.cronosmanager.app.data.ArchiveConfig
 import com.cronosmanager.app.data.CheckConfig
@@ -83,28 +84,12 @@ object XarPkgEngine {
             .getOrDefault(0L)
     }
 
-    private fun safeTarget(outDir: File, relPath: String): File? {
-        val clean = relPath.trimStart('/')
-        if (clean.isEmpty() || clean.split('/').any { it == ".." || it == "." || it.isEmpty() }) return null
-        val target = File(outDir, clean)
-        val outCanon = outDir.canonicalPath
-        val targetCanon = target.canonicalPath
-        if (targetCanon != outCanon && !targetCanon.startsWith(outCanon + File.separator)) return null
-        return target
-    }
+    private fun safeTarget(outDir: File, relPath: String): File? =
+        FileOperations.resolveSafeChild(outDir, relPath)
 
     private fun uniqueBeside(file: File): File {
         val parent = file.parentFile ?: return file
-        val name = file.name
-        val dot = name.lastIndexOf('.')
-        val stem = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        var n = 2
-        while (true) {
-            val cand = File(parent, "$stem ($n)$ext")
-            if (!cand.exists()) return cand
-            n++
-        }
+        return FileOperations.uniqueTargetIn(parent, file.name, isDirectory = file.isDirectory)
     }
 
     private fun parseXar(file: File): ParsedXar {
@@ -303,7 +288,7 @@ object XarPkgEngine {
             if (rel.isEmpty()) continue
             topSegments.add(rel.substringBefore('/'))
             if (!e.isDir) totalBytes += e.size.coerceAtLeast(0L)
-            val dest = File(outDir, rel)
+            val dest = safeTarget(outDir, rel) ?: continue
             if (!e.isDir && dest.exists() && existing.size < 200) existing.add(rel)
         }
         val free = freeSpaceFor(outDir)
@@ -428,7 +413,7 @@ object XarPkgEngine {
             throw EngineException("NO_SPACE", "Not enough free space to extract this PKG safely.")
         }
         if (config.replace == "none") {
-            if (parsed.entries.any { !it.isDir && File(outDir, it.path.trimStart('/')).exists() }) {
+            if (parsed.entries.any { !it.isDir && (safeTarget(outDir, it.path)?.exists() == true) }) {
                 throw EngineException("EXISTS", "Destination already contains files from this PKG.")
             }
         }

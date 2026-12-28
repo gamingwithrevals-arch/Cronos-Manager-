@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data.dmg
 
+import com.cronosmanager.app.data.FileOperations
 import android.os.StatFs
 import com.cronosmanager.app.data.ArchiveConfig
 import com.cronosmanager.app.data.CheckConfig
@@ -125,28 +126,12 @@ object DmgArchiveEngine {
         return out
     }
 
-    private fun safeTarget(outDir: File, relPath: String): File? {
-        val clean = relPath.trimStart('/')
-        if (clean.isEmpty() || clean.split('/').any { it == ".." || it == "." || it.isEmpty() }) return null
-        val target = File(outDir, clean)
-        val outCanon = outDir.canonicalPath
-        val targetCanon = target.canonicalPath
-        if (targetCanon != outCanon && !targetCanon.startsWith(outCanon + File.separator)) return null
-        return target
-    }
+    private fun safeTarget(outDir: File, relPath: String): File? =
+        FileOperations.resolveSafeChild(outDir, relPath)
 
     private fun uniqueBeside(file: File): File {
         val parent = file.parentFile ?: return file
-        val name = file.name
-        val dot = name.lastIndexOf('.')
-        val stem = if (dot > 0) name.substring(0, dot) else name
-        val ext = if (dot > 0) name.substring(dot) else ""
-        var n = 2
-        while (true) {
-            val cand = File(parent, "$stem ($n)$ext")
-            if (!cand.exists()) return cand
-            n++
-        }
+        return FileOperations.uniqueTargetIn(parent, file.name, isDirectory = file.isDirectory)
     }
 
     private fun freeSpaceFor(dir: File): Long {
@@ -178,7 +163,7 @@ object DmgArchiveEngine {
                     totalBytes += sz
                     if (item.packed) packedBytes += sz
                 }
-                val dest = File(outDir, rel)
+                val dest = safeTarget(outDir, rel) ?: continue
                 if (!item.isDir && dest.exists() && existing.size < 200) {
                     existing.add(rel)
                 }
@@ -335,7 +320,7 @@ object DmgArchiveEngine {
             }
 
             if (config.replace == "none") {
-                val hasExisting = items.any { !it.isDir && File(outDir, it.path.trimStart('/')).exists() }
+                val hasExisting = items.any { !it.isDir && (safeTarget(outDir, it.path)?.exists() == true) }
                 if (hasExisting) {
                     throw EngineException("EXISTS", "Destination already contains files from this DMG.")
                 }
