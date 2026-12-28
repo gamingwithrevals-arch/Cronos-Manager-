@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.cronosIconMorphTransform
+import com.cronosmanager.app.ui.components.cronosHorizontalRevealExit
+import com.cronosmanager.app.ui.components.cronosHorizontalRevealEnter
 import androidx.compose.runtime.mutableFloatStateOf
 import com.cronosmanager.app.ui.components.tactileCombinedClick
 import com.cronosmanager.app.ui.components.cronosLayoutSwitchTransform
@@ -80,13 +83,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -281,9 +280,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.composed
 import kotlinx.coroutines.async
@@ -1986,8 +1982,8 @@ fun FileManagerScreen(
         } else {
             AnimatedVisibility(
                 visible = unifiedLocationChips.size > 1,
-                enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
-                exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+                enter = cronosExpandEnter(),
+                exit = cronosExpandExit(),
             ) {
                 Column(modifier = Modifier.cronosReveal(delayMillis = 35)) {
                     Spacer(Modifier.height(6.dp))
@@ -1997,8 +1993,8 @@ fun FileManagerScreen(
             Spacer(Modifier.height(6.dp))
             AnimatedVisibility(
                 visible = showTopBreadcrumb,
-                enter = fadeIn(tween(160)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 460f)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(140)),
+                enter = cronosExpandEnter(),
+                exit = cronosExpandExit(),
             ) {
                 Column {
                     BreadcrumbBar(
@@ -2019,8 +2015,8 @@ fun FileManagerScreen(
         }
         AnimatedVisibility(
             visible = searchOpen,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+            enter = cronosExpandEnter(),
+            exit = cronosExpandExit(),
         ) {
             Column {
                 SearchBar(
@@ -3522,12 +3518,14 @@ private fun PaneView(
     var lastRestoredKey by remember { mutableStateOf("") }
     var lastSortKey by remember { mutableStateOf("${sortMode.name}|$descending") }
 
-    // Post-load zero-ghosting GPU reveal for folder navigation & List/Compact/Grid switches
+    // Post-load zero-ghosting iOS spatial spring push/pop for folders & layout morphing
     val contentReveal = remember { Animatable(1f) }
     var lastRevealedPane by remember { mutableStateOf(currentPaneKey) }
     var lastVisualLayout by remember { mutableStateOf(visualLayoutTag) }
     var revealDir by remember { mutableFloatStateOf(0f) }
-    val revealOffsetPx = with(LocalDensity.current) { 10.dp.toPx() }
+    val folderPushPx = with(LocalDensity.current) { 40.dp.toPx() }
+    val folderPopPx = with(LocalDensity.current) { 32.dp.toPx() }
+    val layoutLiftPx = with(LocalDensity.current) { 12.dp.toPx() }
     val pendingReveal = isCurrentFolderReady &&
         (currentPaneKey != lastRevealedPane || visualLayoutTag != lastVisualLayout)
     val pendingDir = remember(currentPaneKey, lastRevealedPane, visualLayoutTag, lastVisualLayout) {
@@ -3561,10 +3559,11 @@ private fun PaneView(
             contentReveal.snapTo(0f)
             contentReveal.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = if (layoutChanged && !paneChanged) CronosMotion.Medium else 160,
-                    easing = CronosMotion.EmphasizedDecelerate,
-                ),
+                animationSpec = if (layoutChanged && !paneChanged) {
+                    CronosMotion.iosSpatialSpring()
+                } else {
+                    CronosMotion.iosNavSpring()
+                },
             )
         } else {
             contentReveal.snapTo(1f)
@@ -3760,12 +3759,18 @@ private fun PaneView(
                                 val t = if (usePending) 0f else contentReveal.value
                                 val dir = if (usePending) pendingDir else revealDir
                                 if (t < 0.999f) {
-                                    alpha = 0.65f + 0.35f * t
-                                    translationX = (1f - t) * revealOffsetPx * dir
-                                    if (dir == 0f) {
-                                        val s = 0.985f + 0.015f * t
-                                        scaleX = s
-                                        scaleY = s
+                                    alpha = (0.35f + 0.95f * t).coerceIn(0f, 1f)
+                                    if (dir != 0f) {
+                                        val dist = if (dir > 0f) folderPushPx else folderPopPx
+                                        translationX = (1f - t) * dist * dir
+                                        val depthScale = 0.972f + 0.028f * t
+                                        scaleX = depthScale
+                                        scaleY = depthScale
+                                    } else {
+                                        translationY = (1f - t) * layoutLiftPx
+                                        val morphScale = 0.955f + 0.045f * t
+                                        scaleX = morphScale
+                                        scaleY = morphScale
                                     }
                                 }
                             },
@@ -3828,6 +3833,11 @@ private fun PaneView(
                             ) { _, row ->
                                 Row(
                                     modifier = Modifier
+                                        .animateItem(
+                                            fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                            placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
+                                            fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                        )
                                         .fillMaxWidth()
                                         .padding(horizontal = 4.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4030,6 +4040,11 @@ private fun PaneView(
                             EntryRow(
                                 item = item,
                                 selecting = sel.selecting,
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                    placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
+                                    fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                ),
                                 checked = item.path in selectedSet,
                                 isNew = item.path in highlightSet,
                                 returnHighlightSeq = if (item.path == pane.lastExitedPath) pane.lastExitedSeq else 0,
@@ -4368,7 +4383,16 @@ private fun SearchPanel(
                 itemsIndexed(results, key = { idx, item -> "${item.path}#$idx" }, contentType = { _, item -> if (item.directory) "dir" else "file" }) { _, item ->
                     val location = remember(item.path) { FileScan.searchSubtitle(context, item) }
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).bounceClick(pressedScale = 0.98f) { onPickItem(item) }.padding(horizontal = 6.dp, vertical = 7.dp),
+                        modifier = Modifier
+                            .animateItem(
+                                fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
+                                fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                            )
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .bounceClick(pressedScale = 0.98f) { onPickItem(item) }
+                            .padding(horizontal = 6.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         FileThumb(item = item, size = 32.dp)
@@ -4511,8 +4535,8 @@ private fun StorageSwitcherSegment(
         label = "storageSegIcon",
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (chip.selected) 1.12f else 0.96f,
-        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.65f, stiffness = 460f) else tween(0),
+        targetValue = if (chip.selected) 1.10f else 0.96f,
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
         label = "storageSegScale",
     )
     Row(
@@ -4522,7 +4546,8 @@ private fun StorageSwitcherSegment(
             .border(0.9.dp, borderColor, RoundedCornerShape(12.dp))
             .then(
                 if (chip.onLongClick != null) {
-                    Modifier.combinedClickable(
+                    Modifier.tactileCombinedClick(
+                        pressedScale = 0.94f,
                         onClick = onClick,
                         onLongClick = {
                             segHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -4530,7 +4555,7 @@ private fun StorageSwitcherSegment(
                         },
                     )
                 } else {
-                    Modifier.bounceClick(pressedScale = 0.93f, onClick = onClick)
+                    Modifier.bounceClick(pressedScale = 0.94f, onClick = onClick)
                 },
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -4670,8 +4695,8 @@ private fun BreadcrumbBar(
     ) {
         AnimatedVisibility(
             visible = canGoUp,
-            enter = fadeIn(tween(150)) + expandHorizontally(tween(180)),
-            exit = fadeOut(tween(120)) + shrinkHorizontally(tween(150)),
+            enter = cronosHorizontalRevealEnter(),
+            exit = cronosHorizontalRevealExit(),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -4709,24 +4734,33 @@ private fun BreadcrumbBar(
             ) {
                 itemsIndexed(crumbs, key = { idx, crumb -> "${crumb.path}#$idx" }) { idx, crumb ->
                     val isLast = idx == crumbs.lastIndex
-                    Text(
-                        text = crumb.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isLast) TextPrimary else TextSecondary,
-                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .bounceClick(enabled = !isLast, pressedScale = 0.94f) { onNavigate(crumb.path) }
-                            .padding(horizontal = 5.dp, vertical = 3.dp),
-                    )
-                    if (!isLast) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = TextSecondary.copy(alpha = 0.50f),
-                            modifier = Modifier.size(15.dp),
+                    Row(
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                            placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
+                            fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = crumb.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isLast) TextPrimary else TextSecondary,
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .bounceClick(enabled = !isLast, pressedScale = 0.94f) { onNavigate(crumb.path) }
+                                .padding(horizontal = 5.dp, vertical = 3.dp),
                         )
+                        if (!isLast) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = TextSecondary.copy(alpha = 0.50f),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -4734,23 +4768,39 @@ private fun BreadcrumbBar(
         if (showBookmark && onToggleBookmark != null) {
             val bcHaptics = LocalHapticFeedback.current
             Spacer(Modifier.width(4.dp))
+            val bmBg by animateColorAsState(
+                targetValue = if (bookmarked) Warning.copy(alpha = 0.18f) else Color.Transparent,
+                animationSpec = CronosMotion.fastTween(),
+                label = "bmBg",
+            )
+            val bmTint by animateColorAsState(
+                targetValue = if (bookmarked) Warning else TextSecondary.copy(alpha = 0.72f),
+                animationSpec = CronosMotion.fastTween(),
+                label = "bmTint",
+            )
             Box(
                 modifier = Modifier
                     .size(28.dp)
                     .clip(CircleShape)
-                    .background(if (bookmarked) Warning.copy(alpha = 0.18f) else Color.Transparent)
-                    .bounceClick(pressedScale = 0.86f) {
+                    .background(bmBg)
+                    .bounceClick(pressedScale = 0.84f) {
                         bcHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onToggleBookmark()
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                    contentDescription = if (bookmarked) "Remove bookmark" else "Bookmark folder",
-                    tint = if (bookmarked) Warning else TextSecondary.copy(alpha = 0.72f),
-                    modifier = Modifier.size(16.dp),
-                )
+                AnimatedContent(
+                    targetState = bookmarked,
+                    transitionSpec = { cronosIconMorphTransform() },
+                    label = "bmIconMorph",
+                ) { activeBm ->
+                    Icon(
+                        imageVector = if (activeBm) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = if (activeBm) "Remove bookmark" else "Bookmark folder",
+                        tint = bmTint,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
@@ -4831,10 +4881,7 @@ private fun TopBar(
             Column(modifier = if (inlineCenter != null) Modifier else Modifier.weight(1f)) {
                 AnimatedContent(
                     targetState = title,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                            (fadeOut(tween(120)) + slideOutVertically(tween(150)) { -it / 3 })
-                    },
+                    transitionSpec = { cronosCounterTransform(increment = true) },
                     label = "topBarTitle",
                 ) { targetTitle ->
                     Text(
@@ -4919,12 +4966,18 @@ private fun TopBarIconAction(
             .bounceClick(pressedScale = 0.88f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = iconTint,
-            modifier = Modifier.size(20.dp),
-        )
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = { cronosIconMorphTransform() },
+            label = "topBarIconMorph",
+        ) { targetIcon ->
+            Icon(
+                imageVector = targetIcon,
+                contentDescription = description,
+                tint = iconTint,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 

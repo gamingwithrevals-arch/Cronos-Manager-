@@ -1,5 +1,16 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.MotionPrefs
+import com.cronosmanager.app.ui.components.CronosMotion
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.unit.Dp
 import com.cronosmanager.app.ui.components.onAccentColor
 import androidx.compose.ui.graphics.luminance
@@ -198,19 +209,29 @@ fun ThemeScreen(
                             Text(mode.description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                         }
                         Spacer(Modifier.width(12.dp))
+                        val modeBg by animateColorAsState(
+                            targetValue = if (selected) CronosCyan.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f),
+                            animationSpec = CronosMotion.fastTween(),
+                            label = "themeModeBg",
+                        )
+                        val modeRim by animateColorAsState(
+                            targetValue = if (selected) CronosCyan else GlassWhite.copy(alpha = 0.16f),
+                            animationSpec = CronosMotion.fastTween(),
+                            label = "themeModeRim",
+                        )
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
                                 .clip(CircleShape)
-                                .background(if (selected) CronosCyan.copy(alpha = 0.22f) else GlassWhite.copy(alpha = 0.05f))
-                                .border(
-                                    0.8.dp,
-                                    if (selected) CronosCyan else GlassWhite.copy(alpha = 0.16f),
-                                    CircleShape,
-                                ),
+                                .background(modeBg)
+                                .border(0.8.dp, modeRim, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (selected) {
+                            AnimatedVisibility(
+                                visible = selected,
+                                enter = scaleIn(initialScale = 0.55f, animationSpec = CronosMotion.iosMicroSpring()) + fadeIn(CronosMotion.fastTween()),
+                                exit = scaleOut(targetScale = 0.55f, animationSpec = CronosMotion.iosDismissSpring()) + fadeOut(CronosMotion.fastTween()),
+                            ) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -221,9 +242,18 @@ fun ThemeScreen(
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(customThemeSwatches, key = { it }) { argb ->
                                 val picked = argb == currentColor && currentMode == ThemeMode.Custom
+                                val swatchScale by animateFloatAsState(
+                                    targetValue = if (picked && MotionPrefs.enabled) 1.09f else 1f,
+                                    animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
+                                    label = "swatchScale",
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(36.dp)
+                                        .graphicsLayer {
+                                            scaleX = swatchScale
+                                            scaleY = swatchScale
+                                        }
                                         .clip(CircleShape)
                                         .background(Color(argb))
                                         .border(
@@ -236,7 +266,11 @@ fun ThemeScreen(
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    if (picked) {
+                                    AnimatedVisibility(
+                                        visible = picked,
+                                        enter = scaleIn(initialScale = 0.5f, animationSpec = CronosMotion.iosMicroSpring()) + fadeIn(CronosMotion.fastTween()),
+                                        exit = scaleOut(targetScale = 0.5f, animationSpec = CronosMotion.iosDismissSpring()) + fadeOut(CronosMotion.fastTween()),
+                                    ) {
                                         Icon(Icons.Rounded.Check, contentDescription = null, tint = if (Color(argb).luminance() > 0.45f) Color(0xFF0A0D14) else Color.White, modifier = Modifier.size(18.dp))
                                     }
                                 }

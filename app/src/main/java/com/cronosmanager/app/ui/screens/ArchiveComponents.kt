@@ -1,12 +1,14 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.cronosExpandExit
+import com.cronosmanager.app.ui.components.cronosExpandEnter
+import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -564,15 +566,24 @@ fun ArchiveUnifiedSettingsCard(
                     Text(text = moreSummary, style = MaterialTheme.typography.labelSmall, color = CronosCyan)
                 }
             }
+            val moreChevDeg by animateFloatAsState(
+                targetValue = if (showMoreOptions) 180f else 0f,
+                animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
+                label = "archiveMoreChevron",
+            )
             Icon(
-                imageVector = if (showMoreOptions) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                imageVector = Icons.Rounded.ExpandMore,
                 contentDescription = null,
                 tint = TextSecondary,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = moreChevDeg },
             )
         }
 
-        AnimatedVisibility(visible = showMoreOptions) {
+        AnimatedVisibility(
+            visible = showMoreOptions,
+            enter = cronosExpandEnter(),
+            exit = cronosExpandExit(),
+        ) {
             Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {

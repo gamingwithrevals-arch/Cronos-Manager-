@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.cronosExpandExit
+import com.cronosmanager.app.ui.components.cronosExpandEnter
+import com.cronosmanager.app.ui.components.CronosMotion
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -18,10 +21,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +41,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -851,8 +849,8 @@ fun CompressDialog(
 
                 AnimatedVisibility(
                     visible = format != ArchiveFormat.Tar,
-                    enter = fadeIn(tween(170)) + expandVertically(spring(dampingRatio = 0.84f, stiffness = 440f)),
-                    exit = fadeOut(tween(120)) + shrinkVertically(tween(150)),
+                    enter = cronosExpandEnter(),
+                    exit = cronosExpandExit(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(12.dp))
@@ -1032,14 +1030,24 @@ fun CompressDialog(
                             )
                         }
                     }
+                    val advChevDeg by animateFloatAsState(
+                        targetValue = if (showAdvanced) 180f else 0f,
+                        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
+                        label = "compressAdvChevron",
+                    )
                     Icon(
-                        imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        imageVector = Icons.Rounded.ExpandMore,
                         contentDescription = null,
                         tint = TextSecondary,
+                        modifier = Modifier.graphicsLayer { rotationZ = advChevDeg },
                     )
                 }
 
-                AnimatedVisibility(visible = showAdvanced) {
+                AnimatedVisibility(
+                    visible = showAdvanced,
+                    enter = cronosExpandEnter(),
+                    exit = cronosExpandExit(),
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                         if (format.supportsPassword) {
                             OutlinedTextField(
@@ -1149,8 +1157,13 @@ fun CompressDialog(
                     )
                 }
                 Spacer(Modifier.height(6.dp))
+                val smoothFrac by animateFloatAsState(
+                    targetValue = frac,
+                    animationSpec = if (MotionPrefs.enabled) CronosMotion.iosSpatialSpring() else tween(0),
+                    label = "compressProgress",
+                )
                 LinearProgressIndicator(
-                    progress = { frac },
+                    progress = { smoothFrac },
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
                     color = CronosCyan,
                     trackColor = glassTrackColor(0.10f),

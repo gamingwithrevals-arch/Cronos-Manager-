@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.cronosExpandExit
+import com.cronosmanager.app.ui.components.cronosExpandEnter
+import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.material.icons.rounded.SwapHoriz
 import com.cronosmanager.app.data.ArchiveFormat
@@ -14,10 +17,7 @@ import android.view.WindowManager
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
@@ -530,7 +530,7 @@ fun ArchiveViewerScreen(
                     Spacer(Modifier.width(4.dp))
                     val chevronDeg by animateFloatAsState(
                         targetValue = if (expanded) 180f else 0f,
-                        animationSpec = if (MotionPrefs.enabled) spring(dampingRatio = 0.78f, stiffness = 420f) else tween(0),
+                        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
                         label = "chevronRot",
                     )
                     Icon(
@@ -542,8 +542,8 @@ fun ArchiveViewerScreen(
                 }
                 AnimatedVisibility(
                     visible = expanded,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
+                    enter = cronosExpandEnter(),
+                    exit = cronosExpandExit(),
                 ) {
                     Column {
                         if (previewingEntry != null || previewMessage != null) {

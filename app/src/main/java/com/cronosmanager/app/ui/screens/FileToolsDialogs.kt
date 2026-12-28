@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.MotionPrefs
+import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.data.BatchRenamePreview
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassMarkerColor
@@ -134,7 +136,7 @@ fun StorageUsageRing(
     LaunchedEffect(Unit) { started = true }
     val animatedFraction by animateFloatAsState(
         targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosNavSpring() else tween(0),
         label = "storageRing",
     )
     val ringBrush = remember(CronosBlue, CronosCyan) { Brush.sweepGradient(listOf(CronosBlue, CronosCyan, CronosBlue)) }

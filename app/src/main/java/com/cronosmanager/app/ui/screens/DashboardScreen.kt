@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.cronosSearchExpandExit
+import com.cronosmanager.app.ui.components.cronosSearchExpandEnter
+import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import com.cronosmanager.app.lan.LanTransferManager
@@ -8,7 +11,6 @@ import androidx.compose.runtime.collectAsState
 import com.cronosmanager.app.ui.components.glassTrackColor
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.foundation.clickable
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -16,7 +18,6 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
@@ -123,8 +124,6 @@ import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SectionLabel
 import com.cronosmanager.app.ui.components.VolumeSpace
 import com.cronosmanager.app.ui.components.bounceClick
-import com.cronosmanager.app.ui.components.cronosOverlayEnter
-import com.cronosmanager.app.ui.components.cronosOverlayExit
 import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.ui.components.volumeSpace
 import com.cronosmanager.app.ui.theme.CronosBlue
@@ -445,8 +444,8 @@ fun DashboardScreen(
 
         AnimatedVisibility(
             visible = showSearch,
-            enter = cronosOverlayEnter(),
-            exit = cronosOverlayExit(),
+            enter = cronosSearchExpandEnter(),
+            exit = cronosSearchExpandExit(),
         ) {
             DashboardSearchOverlay(
                 rootPath = rootPath,
@@ -800,9 +799,14 @@ private fun DashboardSearchOverlay(
                             }
                             Row(
                                 modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                        placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
+                                        fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                    )
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
+                                    .bounceClick(pressedScale = 0.985f, haptic = false) {
                                         searchHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         if (item.directory) onOpenFolder(item.path)
                                         else onOpenFile(item)
@@ -965,7 +969,7 @@ private fun DashUsageBar(fraction: Float) {
     LaunchedEffect(Unit) { started = true }
     val animatedFraction by animateFloatAsState(
         targetValue = if (started) fraction.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosNavSpring() else tween(0),
         label = "storageBar",
     )
     val barBrush = remember(CronosBlue, CronosCyan) { Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)) }
