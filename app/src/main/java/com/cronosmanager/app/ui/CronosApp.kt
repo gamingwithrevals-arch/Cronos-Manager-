@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui
 
+import com.cronosmanager.app.ui.components.cronosTabExit
+import com.cronosmanager.app.ui.components.cronosTabEnter
 import com.cronosmanager.app.ui.components.ArchivePasswordDialog
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.CronosMotion
@@ -131,10 +133,6 @@ import com.cronosmanager.app.viewmodel.CronosViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.cronosmanager.app.data.CacheCleaner
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.ui.platform.LocalConfiguration
 
 private object Routes {
@@ -360,36 +358,28 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideInHorizontally(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate)) { dir * it / 5 } +
-                            scaleIn(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate), initialScale = 0.975f) +
-                            fadeIn(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedDecelerate))
+                        cronosTabEnter(dir)
                     } else cronosPushEnter()
                 },
                 exitTransition = {
                     if (!animateNav) ExitTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideOutHorizontally(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate)) { -dir * it / 6 } +
-                            scaleOut(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate), targetScale = 0.985f) +
-                            fadeOut(tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate))
+                        cronosTabExit(dir)
                     } else cronosPushExit()
                 },
                 popEnterTransition = {
                     if (!animateNav) EnterTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideInHorizontally(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate)) { dir * it / 5 } +
-                            scaleIn(tween(CronosMotion.Standard, easing = CronosMotion.EmphasizedDecelerate), initialScale = 0.975f) +
-                            fadeIn(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedDecelerate))
+                        cronosTabEnter(dir)
                     } else cronosPopEnter()
                 },
                 popExitTransition = {
                     if (!animateNav) ExitTransition.None
                     else if (isMainTabRoute(initialState.destination.route) && isMainTabRoute(targetState.destination.route)) {
                         val dir = if (mainTabIndex(targetState.destination.route) >= mainTabIndex(initialState.destination.route)) 1 else -1
-                        slideOutHorizontally(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate)) { -dir * it / 6 } +
-                            scaleOut(tween(CronosMotion.Medium, easing = CronosMotion.EmphasizedAccelerate), targetScale = 0.985f) +
-                            fadeOut(tween(CronosMotion.Fast, easing = CronosMotion.EmphasizedAccelerate))
+                        cronosTabExit(dir)
                     } else cronosPopExit()
                 },
             ) {
@@ -476,8 +466,8 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         AnimatedVisibility(
             visible = currentTab != null && sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = if (animateNav) fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 } else EnterTransition.None,
-            exit = if (animateNav) fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 } else ExitTransition.None,
+            enter = if (animateNav) slideInVertically(CronosMotion.iosSheetSpring()) { it } + fadeIn(tween(160)) else EnterTransition.None,
+            exit = if (animateNav) slideOutVertically(CronosMotion.iosDismissSpring()) { it } + fadeOut(tween(120)) else ExitTransition.None,
         ) {
             BottomNav(
                 selected = currentTab ?: lastTab,
