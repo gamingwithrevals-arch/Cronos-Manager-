@@ -500,6 +500,7 @@ fun CronosBottomSheetSurface(
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     var scrimOrigin by remember { mutableStateOf(Offset.Zero) }
     var sheetCutout by remember { mutableStateOf<Rect?>(null) }
+    val cutoutPath = remember { Path() }
     val sheetCornerPx = with(density) { 28.dp.toPx() }
     var dismissing by remember { mutableStateOf(false) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
@@ -699,14 +700,13 @@ fun CronosBottomSheetSurface(
                 if (scrimAlpha > 0.002f) {
                     val hole = sheetCutout
                     if (hasActiveWindowBlur && hole != null && hole.width > 0f && hole.height > 0f) {
-                        val cutoutPath = Path().apply {
-                            addRoundRect(
-                                RoundRect(
-                                    rect = hole,
-                                    cornerRadius = CornerRadius(sheetCornerPx, sheetCornerPx),
-                                ),
-                            )
-                        }
+                        cutoutPath.reset()
+                        cutoutPath.addRoundRect(
+                            RoundRect(
+                                rect = hole,
+                                cornerRadius = CornerRadius(sheetCornerPx, sheetCornerPx),
+                            ),
+                        )
                         clipPath(cutoutPath, clipOp = ClipOp.Difference) {
                             drawRect(Color.Black.copy(alpha = scrimAlpha))
                         }
