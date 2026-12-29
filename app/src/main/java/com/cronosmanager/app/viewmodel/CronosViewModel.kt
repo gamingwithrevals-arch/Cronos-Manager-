@@ -1,5 +1,8 @@
 package com.cronosmanager.app.viewmodel
 
+import com.cronosmanager.app.util.isPotentialMisnamedArchive
+import com.cronosmanager.app.util.isDedicatedZipContainer
+import com.cronosmanager.app.util.hasArchiveSignature
 import java.util.concurrent.atomic.AtomicBoolean
 import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.data.CompressionLevel
@@ -893,7 +896,11 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             if (mode == BrowserMode.Folder) {
                 child.directory
             } else {
-                child.directory || child.archive
+                child.directory ||
+                    child.archive ||
+                    (!isDedicatedZipContainer(child.name) &&
+                        isPotentialMisnamedArchive(child.name) &&
+                        hasArchiveSignature(File(child.path)))
             }
         }
     }
