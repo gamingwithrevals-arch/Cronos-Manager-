@@ -1,5 +1,6 @@
 package com.cronosmanager.app.viewmodel
 
+import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.util.isPotentialMisnamedArchive
 import com.cronosmanager.app.util.isDedicatedZipContainer
 import com.cronosmanager.app.util.hasArchiveSignature
@@ -255,6 +256,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                         _effects.tryEmit(UiEffect.Message(msg))
                     }
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 val msg = error.message?.takeIf { it.isNotBlank() } ?: "This file can't be viewed as an archive."
                 lastCheckFailure = config.archive to msg
@@ -500,6 +503,11 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     appendLog("Conversion complete: ${outFile.absolutePath}")
                 }
+            } catch (error: CancellationException) {
+                if (workDir.isDirectory && workDir.listFiles().isNullOrEmpty()) {
+                    workDir.delete()
+                }
+                throw error
             } catch (error: Exception) {
                 if (workDir.isDirectory && workDir.listFiles().isNullOrEmpty()) {
                     workDir.delete()
@@ -660,6 +668,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     appendLog(error.message)
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 withContext(Dispatchers.Main) {
                     _extraction.update {
@@ -750,6 +760,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                 if (currentCheck != null) startExtraction() else checkArchive(archivePath)
             } catch (error: EngineException) {
                 _effects.tryEmit(UiEffect.Message(error.message))
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _effects.tryEmit(UiEffect.Message(error.message ?: "Could not adopt existing extraction."))
             }
@@ -833,6 +845,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     passed = false,
                     error = error.message,
                 )
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 _test.value = TestState(
                     running = false,
@@ -1013,6 +1027,8 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 onDone(res)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 onError(error.message ?: "Could not salvage this ZIP archive.")
             }
