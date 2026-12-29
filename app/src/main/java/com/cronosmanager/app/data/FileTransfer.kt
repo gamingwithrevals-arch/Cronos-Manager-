@@ -399,7 +399,7 @@ object FileTransfer {
             return TransferSummary(cancelled = true)
         }
 
-        if (dest != null && total > 0L && !sameStoreMove) {
+        if (dest != null && total > 0L && !sameStoreMove && policy != ConflictPolicy.Skip) {
             val usable = runCatching { dest.usableSpace }.getOrDefault(-1L)
             if (usable >= 0L && total > usable) {
                 return TransferSummary(

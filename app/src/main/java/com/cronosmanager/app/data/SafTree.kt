@@ -79,7 +79,9 @@ object SafTree {
         val treeUri = treeUriOf(docUri) ?: return null
         val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return null
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-        if (docId == treeId) return null
+        val normDoc = docId.trimEnd('/')
+        val normTree = treeId?.trimEnd('/')
+        if (docId == treeId || (normTree != null && normTree.isNotEmpty() && normDoc == normTree)) return null
         val trimmed = docId.trimEnd('/')
         val slash = trimmed.lastIndexOf('/')
         val candidateId = when {
@@ -123,7 +125,13 @@ object SafTree {
             return crumbs
         }
 
-        if (treeId.isNotEmpty() && docId.startsWith(treeId)) {
+        val boundaryMatch = treeId.isNotEmpty() &&
+            docId.startsWith(treeId) &&
+            (treeId.endsWith(":") || treeId.endsWith("/") ||
+                docId.length == treeId.length ||
+                docId[treeId.length] == '/' ||
+                docId[treeId.length] == ':')
+        if (boundaryMatch) {
             val remainder = docId.substring(treeId.length)
             val firstSep = when {
                 remainder.startsWith(":") -> ":"
