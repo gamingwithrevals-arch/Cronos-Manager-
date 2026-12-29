@@ -1,5 +1,9 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.util.isPotentialMisnamedArchive
+import com.cronosmanager.app.util.isDedicatedZipContainer
+import com.cronosmanager.app.util.detectArchiveSignature
+import com.cronosmanager.app.util.detectArchiveHeaderBytes
 import androidx.compose.foundation.horizontalScroll
 import com.cronosmanager.app.data.TransferSummary
 import com.cronosmanager.app.data.TransferFailure
@@ -384,6 +388,41 @@ private enum class Category(val label: String, val extensions: Set<String>, val 
     ),
 }
 
+internal enum class FileManagerBackAction {
+    CollapsePasteBar,
+    ExitSelection,
+    CloseSearch,
+    ExitCategoryToHome,
+    ClearCategory,
+    NavigateUp,
+    JumpToRoot,
+    BackToHome,
+}
+
+/**
+ * Pure Back-navigation priority resolver for FileManagerScreen.
+ * Pending Move/Copy clipboards are intentionally preserved across every Back press;
+ * only the explicit PasteBar cancel (X) button clears a queued operation.
+ */
+internal fun resolveFileManagerBackAction(
+    pasteBarExpanded: Boolean,
+    selecting: Boolean,
+    searchActive: Boolean,
+    hasCategory: Boolean,
+    openedFromCategory: Boolean,
+    canGoUp: Boolean,
+    notAtInternalRoot: Boolean,
+): FileManagerBackAction = when {
+    pasteBarExpanded -> FileManagerBackAction.CollapsePasteBar
+    selecting -> FileManagerBackAction.ExitSelection
+    searchActive -> FileManagerBackAction.CloseSearch
+    hasCategory && openedFromCategory -> FileManagerBackAction.ExitCategoryToHome
+    hasCategory -> FileManagerBackAction.ClearCategory
+    canGoUp -> FileManagerBackAction.NavigateUp
+    notAtInternalRoot -> FileManagerBackAction.JumpToRoot
+    else -> FileManagerBackAction.BackToHome
+}
+
 @Stable
 private class PaneState(initialPath: String) {
     var path by mutableStateOf(initialPath)
@@ -671,7 +710,16 @@ private suspend fun loadPane(
                 if (!f.isFile) return@findCategory false
                 if (category == Category.Downloads) return@findCategory true
                 val ext = f.extension.lowercase()
-                if (ext !in category.extensions) return@findCategory false
+                if (ext !in category.extensions) {
+                    if (category == Category.Compress &&
+                        !isDedicatedZipContainer(f.name) &&
+                        isPotentialMisnamedArchive(f.name) &&
+                        hasArchiveSignature(f)
+                    ) {
+                        return@findCategory true
+                    }
+                    return@findCategory false
+                }
                 when (category) {
                     Category.Images -> {
                         // Skip tiny app sticker/icon .webp or .png assets under 2 KB
@@ -1143,6 +1191,8 @@ fun FileManagerScreen(
     val archiveClip by ArchiveClipboard.clip.collectAsState()
     var pastingArchiveClip by remember { mutableStateOf(false) }
     var pasteBarExpanded by remember { mutableStateOf(false) }
+    var preparingTransfer by remember { mutableStateOf(false) }
+    var openFileJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(context) {
         val (loadedBm, loadedVols) = withContext(Dispatchers.IO) {
@@ -1300,6 +1350,7 @@ fun FileManagerScreen(
 
     fun handleOpenFile(item: FileItem) {
         if (item.directory) return
+        openFileJob?.cancel()
         if (!SafStorage.isSaf(item.path) && RarPackingRepair.isInterruptedRarPacking(item.name)) {
             repairRarItem = item
             return
@@ -1308,22 +1359,35 @@ fun FileManagerScreen(
             editingTextItem = item
             return
         }
-        if (!XapkInstaller.isSplitBundle(item.name) && isArchive(item.name)) {
+        val dedicatedContainer = isDedicatedZipContainer(item.name)
+        if (!dedicatedContainer && !XapkInstaller.isSplitBundle(item.name) && isArchive(item.name)) {
             handleOpenArchive(item)
             return
         }
         val binary = isKnownBinary(item.name)
+        val canSniffArchive = !dedicatedContainer && (!binary || isPotentialMisnamedArchive(item.name))
         if (SafStorage.isSaf(item.path)) {
             val uri = Uri.parse(item.path)
-            if (!binary) {
-                scope.launch {
-                    val isText = withContext(Dispatchers.IO) { sniffUriIsText(context, uri, item.size) }
-                    if (isText) {
-                        editingTextItem = item
+            if (canSniffArchive || !binary) {
+                openFileJob = scope.launch {
+                    val detectedArch = if (canSniffArchive) {
+                        withContext(Dispatchers.IO) { detectArchiveSignature(context, uri) }
                     } else {
-                        runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
-                            .onFailure { message = "No app found to open ${item.name}." }
+                        null
                     }
+                    if (detectedArch != null) {
+                        handleOpenArchive(item)
+                        return@launch
+                    }
+                    if (!binary) {
+                        val isText = withContext(Dispatchers.IO) { sniffUriIsText(context, uri, item.size) }
+                        if (isText) {
+                            editingTextItem = item
+                            return@launch
+                        }
+                    }
+                    runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
+                        .onFailure { message = "No app found to open ${item.name}." }
                 }
                 return
             }
@@ -1333,10 +1397,25 @@ fun FileManagerScreen(
         }
         if (needsPrivilegedStage(item.path)) {
             message = "Opening ${item.name}…"
-            scope.launch {
+            openFileJob = scope.launch {
+                if (canSniffArchive) {
+                    val head = withContext(Dispatchers.IO) { PrivilegedFileAccess.read(item.path, 512).getOrNull() }
+                    val detectedPriv = head?.let { detectArchiveHeaderBytes(it, it.size, item.size) }
+                    if (detectedPriv != null) {
+                        handleOpenArchive(item)
+                        return@launch
+                    }
+                }
                 FileOpener.stageForAccess(context, item.path, item.size)
                     .onSuccess { staged ->
                         message = null
+                        if (canSniffArchive) {
+                            val detectedArch = withContext(Dispatchers.IO) { detectArchiveSignature(staged) }
+                            if (detectedArch != null) {
+                                onOpenArchive(staged.absolutePath)
+                                return@onSuccess
+                            }
+                        }
                         if (!binary) {
                             val isText = withContext(Dispatchers.IO) { sniffFileIsText(staged) }
                             if (isText) {
@@ -1354,15 +1433,27 @@ fun FileManagerScreen(
             }
             return
         }
-        if (!binary) {
-            scope.launch {
-                val isText = withContext(Dispatchers.IO) { sniffFileIsText(File(item.path)) }
-                if (isText) {
-                    editingTextItem = item
+        if (canSniffArchive || !binary) {
+            openFileJob = scope.launch {
+                val localFile = File(item.path)
+                val detectedArch = if (canSniffArchive) {
+                    withContext(Dispatchers.IO) { detectArchiveSignature(localFile) }
                 } else {
-                    FileOpener.open(context, item.path).onFailure { err ->
-                        message = err.message ?: "Could not open ${item.name}."
+                    null
+                }
+                if (detectedArch != null) {
+                    handleOpenArchive(item)
+                    return@launch
+                }
+                if (!binary) {
+                    val isText = withContext(Dispatchers.IO) { sniffFileIsText(localFile) }
+                    if (isText) {
+                        editingTextItem = item
+                        return@launch
                     }
+                }
+                FileOpener.open(context, item.path).onFailure { err ->
+                    message = err.message ?: "Could not open ${item.name}."
                 }
             }
             return
@@ -1598,7 +1689,7 @@ fun FileManagerScreen(
     }
 
     fun startTransfer(paths: List<String>, cut: Boolean, dest: String) {
-        if (paths.isEmpty()) return
+        if (paths.isEmpty() || preparingTransfer) return
         if (BackgroundFileOps.isBusy) {
             message = "Wait for the current file operation to finish."
             return
@@ -1643,7 +1734,9 @@ fun FileManagerScreen(
             runTransfer(paths, false, dest, ConflictPolicy.KeepBoth)
             return
         }
+        preparingTransfer = true
         scope.launch {
+            try {
             val scan = withContext(Dispatchers.IO) {
                 val isLocalOnly = !SafStorage.isSaf(dest) &&
                     paths.none { SafStorage.isSaf(it) } &&
@@ -1692,6 +1785,9 @@ fun FileManagerScreen(
                 pendingMovePlan = MoveSpacePlanRequest(paths, dest, pathTitle(context, dest), ConflictPolicy.KeepBoth)
             } else {
                 runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+            }
+            } finally {
+                preparingTransfer = false
             }
         }
     }
@@ -1852,36 +1948,38 @@ fun FileManagerScreen(
     }
 
     BackHandler(enabled = true) {
-        when {
-            sel.selecting -> {
+        when (
+            resolveFileManagerBackAction(
+                pasteBarExpanded = pasteBarExpanded,
+                selecting = sel.selecting,
+                searchActive = searchOpen || query.isNotBlank(),
+                hasCategory = activePane.category != null,
+                openedFromCategory = openedFromCategory,
+                canGoUp = upTarget != null,
+                notAtInternalRoot = activeMount != null || activePane.path != root,
+            )
+        ) {
+            FileManagerBackAction.CollapsePasteBar -> pasteBarExpanded = false
+            FileManagerBackAction.ExitSelection -> {
                 sel.selecting = false
                 sel.selected.clear()
                 sel.sourcePaneIndex = null
             }
-            sel.clipboard != null -> {
-                sel.clipboard = null
-                message = "Cancelled."
-            }
-            archiveClip != null -> {
-                ArchiveClipboard.clear()
-                message = "Cancelled."
-            }
-            searchOpen || query.isNotBlank() -> {
+            FileManagerBackAction.CloseSearch -> {
                 query = ""
                 searchOpen = false
             }
-            activePane.category != null -> {
-                if (openedFromCategory) {
-                    openedFromCategory = false
-                    activePane.category = null
-                    onBackToHome()
-                } else {
-                    activePane.category = null
-                }
+            FileManagerBackAction.ExitCategoryToHome -> {
+                openedFromCategory = false
+                activePane.category = null
+                onBackToHome()
             }
-            upTarget != null -> up(activePane)
-            activeMount != null || activePane.path != root -> jump(null)
-            else -> onBackToHome()
+            FileManagerBackAction.ClearCategory -> {
+                activePane.category = null
+            }
+            FileManagerBackAction.NavigateUp -> up(activePane)
+            FileManagerBackAction.JumpToRoot -> jump(null)
+            FileManagerBackAction.BackToHome -> onBackToHome()
         }
     }
 
@@ -2298,7 +2396,7 @@ fun FileManagerScreen(
                         paths = clip.paths,
                         cut = clip.cut,
                         destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
-                        canPaste = activePane.category == null,
+                        canPaste = activePane.category == null && !preparingTransfer,
                         onPaste = {
                             pasteBarExpanded = false
                             pasteClipboard()
@@ -2576,29 +2674,45 @@ fun FileManagerScreen(
                         }
                     },
                     onExtract = {
-                        val archives = sel.selected.filter { isLocalArchive(it) }
+                        val picked = sel.selected.toList()
                         when {
-                            sel.selected.isEmpty() -> message = "Tap items to select them first."
-                            archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar, pkg) on phone storage to extract."
-                            archives.any { needsPrivilegedStage(it) } -> message = "Tap a protected archive directly or copy it to internal storage first."
+                            picked.isEmpty() -> message = "Tap items to select them first."
                             batch.running || viewModel.extraction.value.running -> message = "Another extraction is running. Wait for it to finish."
-                            archives.size == 1 -> {
-                                val single = archives.first()
-                                sel.selecting = false
-                                sel.selected.clear()
-                                onOpenArchive(single)
-                            }
                             else -> {
-                                sel.selecting = false
-                                sel.selected.clear()
                                 passwordScope.launch {
-                                    val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
-                                    if (locked.isEmpty()) openBatchPlanner(archives, emptyMap())
-                                    else {
-                                        batchArchives = archives
-                                        batchPasswords = emptyPasswords()
-                                        batchPasswordWrong = false
-                                        passwordQueue = locked
+                                    val archives = withContext(Dispatchers.IO) {
+                                        picked.filter { p ->
+                                            if (SafStorage.isSaf(p)) {
+                                                false
+                                            } else {
+                                                val f = File(p)
+                                                if (!f.isFile) false
+                                                else if (isArchive(f.name)) true
+                                                else !isDedicatedZipContainer(f.name) && hasArchiveSignature(f)
+                                            }
+                                        }
+                                    }
+                                    when {
+                                        archives.isEmpty() -> message = "Select archive files (zip, 7z, tar, rar, pkg, or misnamed archives) on phone storage to extract."
+                                        archives.any { needsPrivilegedStage(it) } -> message = "Tap a protected archive directly or copy it to internal storage first."
+                                        archives.size == 1 -> {
+                                            val single = archives.first()
+                                            sel.selecting = false
+                                            sel.selected.clear()
+                                            onOpenArchive(single)
+                                        }
+                                        else -> {
+                                            sel.selecting = false
+                                            sel.selected.clear()
+                                            val locked = withContext(Dispatchers.IO) { ArchiveProtection.protectedArchives(archives) }
+                                            if (locked.isEmpty()) openBatchPlanner(archives, emptyMap())
+                                            else {
+                                                batchArchives = archives
+                                                batchPasswords = emptyPasswords()
+                                                batchPasswordWrong = false
+                                                passwordQueue = locked
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2841,13 +2955,17 @@ fun FileManagerScreen(
         }
         val ext = target.name.substringAfterLast('.', "").lowercase()
         val isLocal = !SafStorage.isSaf(target.path) && !needsPrivilegedStage(target.path)
-        val detectedArchive by produceState(initialValue = isArchive(target.name), target.path) {
+        val detectedArchiveFormat by produceState<String?>(initialValue = null, target.path) {
             value = when {
-                isArchive(target.name) -> true
-                !isLocal -> false
-                else -> withContext(Dispatchers.IO) { hasArchiveSignature(File(target.path)) }
+                isLocal -> withContext(Dispatchers.IO) { detectArchiveSignature(File(target.path), allowSfx = true, allowDeep = true) }
+                SafStorage.isSaf(target.path) -> withContext(Dispatchers.IO) { detectArchiveSignature(context, Uri.parse(target.path)) }
+                needsPrivilegedStage(target.path) -> withContext(Dispatchers.IO) {
+                    PrivilegedFileAccess.read(target.path, 512).getOrNull()?.let { detectArchiveHeaderBytes(it, it.size, target.size) }
+                }
+                else -> null
             }
         }
+        val canOpenAsArchive = isArchive(target.name) || detectedArchiveFormat != null || isPotentialMisnamedArchive(target.name)
         val detectedText by produceState(initialValue = isTextEditable(target.name), target.path) {
             value = when {
                 isTextEditable(target.name) -> true
@@ -2899,8 +3017,9 @@ fun FileManagerScreen(
                         openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_FONT).onFailure { message = it.message } }
                     }
                 }
-                if (detectedArchive) {
-                    ActionSheetRow(Icons.Rounded.Archive, "Archive viewer", CronosBlue) {
+                if (canOpenAsArchive) {
+                    val archLabel = detectedArchiveFormat?.let { "Open as archive ($it)" } ?: "Open as archive"
+                    ActionSheetRow(Icons.Rounded.Archive, archLabel, CronosBlue) {
                         openAsItem = null
                         handleOpenArchive(target)
                     }
@@ -4224,6 +4343,21 @@ private fun PaneView(
         val isBundle = !item.directory && XapkInstaller.isSplitBundle(item.name)
         val isArch = !item.directory && !isBundle && isArchive(item.name)
         val canZip = !SafStorage.isSaf(item.path) && !needsPrivilegedStage(item.path)
+        val sniffedArchiveFmt by produceState<String?>(initialValue = null, item.path) {
+            value = when {
+                item.directory || isBundle || isArch || isDedicatedZipContainer(item.name) -> null
+                SafStorage.isSaf(item.path) -> withContext(Dispatchers.IO) { detectArchiveSignature(context, Uri.parse(item.path)) }
+                needsPrivilegedStage(item.path) -> withContext(Dispatchers.IO) {
+                    PrivilegedFileAccess.read(item.path, 512).getOrNull()?.let { detectArchiveHeaderBytes(it, it.size, item.size) }
+                }
+                else -> withContext(Dispatchers.IO) {
+                    detectArchiveSignature(
+                        File(item.path),
+                        allowSfx = isPotentialMisnamedArchive(item.name) || item.name.endsWith(".exe", ignoreCase = true),
+                    )
+                }
+            }
+        }
         CronosBottomSheet(onDismissRequest = { actionItem = null }, glow = CronosCyan) {
                 Text(
                     text = item.name,
@@ -4258,8 +4392,9 @@ private fun PaneView(
                             onInspectApk(item)
                         }
                     }
-                    if (isArch) {
-                        ActionSheetRow(Icons.Rounded.Archive, "Extract archive", CronosCyan) {
+                    if (isArch || sniffedArchiveFmt != null) {
+                        val extractLabel = sniffedArchiveFmt?.let { "Extract / Open as archive ($it)" } ?: "Extract archive"
+                        ActionSheetRow(Icons.Rounded.Archive, extractLabel, CronosCyan) {
                             actionItem = null
                             onExtractArchive(item)
                         }

@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.Job
+import com.cronosmanager.app.util.isDedicatedZipContainer
+import com.cronosmanager.app.util.detectArchiveSignature
 import com.cronosmanager.app.ui.components.cronosSearchExpandExit
 import com.cronosmanager.app.ui.components.cronosSearchExpandEnter
 import com.cronosmanager.app.ui.components.CronosMotion
@@ -191,6 +194,7 @@ fun DashboardScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showStorageAnalyzer by remember { mutableStateOf(false) }
     val dashboardScope = rememberCoroutineScope()
+    var searchOpenJob by remember { mutableStateOf<Job?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -455,6 +459,7 @@ fun DashboardScreen(
                     onOpenBrowse(null, folder)
                 },
                 onOpenFile = { item ->
+                    searchOpenJob?.cancel()
                     if (SafStorage.isSaf(item.path)) {
                         val uri = Uri.parse(item.path)
                         val parent = SafTree.parentDocumentUri(uri)?.toString()
@@ -464,19 +469,43 @@ fun DashboardScreen(
                             showSearch = false
                             onOpenBrowse(null, parent)
                         } else {
-                            runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
-                                .onFailure {
+                            searchOpenJob = dashboardScope.launch {
+                                val detected = if (!isDedicatedZipContainer(item.name)) {
+                                    withContext(Dispatchers.IO) { detectArchiveSignature(context, uri) }
+                                } else {
+                                    null
+                                }
+                                if (detected != null) {
                                     showSearch = false
                                     onOpenBrowse(null, parent)
+                                } else {
+                                    runCatching { context.startActivity(SafStorage.viewIntent(context, uri, null)) }
+                                        .onFailure {
+                                            showSearch = false
+                                            onOpenBrowse(null, parent)
+                                        }
                                 }
+                            }
                         }
-                    } else if (isArchive(item.name)) {
+                    } else if (!isDedicatedZipContainer(item.name) && isArchive(item.name)) {
                         showSearch = false
                         onOpenArchive(item.path)
                     } else {
-                        FileOpener.open(context, item.path).onFailure {
-                            showSearch = false
-                            onOpenBrowse(null, File(item.path).parent ?: rootPath)
+                        searchOpenJob = dashboardScope.launch {
+                            val detectedArch = if (!isDedicatedZipContainer(item.name)) {
+                                withContext(Dispatchers.IO) { detectArchiveSignature(File(item.path)) }
+                            } else {
+                                null
+                            }
+                            if (detectedArch != null) {
+                                showSearch = false
+                                onOpenArchive(item.path)
+                            } else {
+                                FileOpener.open(context, item.path).onFailure {
+                                    showSearch = false
+                                    onOpenBrowse(null, File(item.path).parent ?: rootPath)
+                                }
+                            }
                         }
                     }
                 },
