@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import com.cronosmanager.app.docs.DocSandbox
 import com.cronosmanager.app.ui.screens.resolveFileManagerBackAction
 import com.cronosmanager.app.ui.screens.FileManagerBackAction
 import java.io.File
@@ -620,5 +621,36 @@ class FileTransferAndOpsTest {
         FileClipboard.clear()
         assertNull(FileClipboard.path)
         assertFalse(FileClipboard.cut)
+    }
+
+    @Test
+    fun docSandboxAllowsCachedPagesAndBlocksTraversalSymlinksAndBadUrls() = withTempDir { root ->
+        val cacheDir = File(root, "doc_view_123").apply { mkdirs() }
+        val siblingDir = File(root, "doc_view_1234").apply { mkdirs() }
+        val page = File(cacheDir, "page_0.html").apply { writeText("<html>ok</html>") }
+        val imgDir = File(cacheDir, "assets").apply { mkdirs() }
+        val img = File(imgDir, "fig1.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val siblingSecret = File(siblingDir, "other.html").apply { writeText("other") }
+        val parentSecret = File(root, "secret.txt").apply { writeText("secret") }
+
+        assertEquals(page.canonicalFile, DocSandbox.resolveAllowedFile(page.toURI().toString(), cacheDir))
+        assertEquals(img.canonicalFile, DocSandbox.resolveAllowedFile(img.toURI().toString(), cacheDir))
+        assertEquals(page.canonicalFile, DocSandbox.resolveAllowedFile("${page.toURI()}#ch1", cacheDir))
+        assertEquals(page.canonicalFile, DocSandbox.resolveAllowedFile("${page.toURI()}#fig[1]|sec", cacheDir))
+
+        assertNull(DocSandbox.resolveAllowedFile("file://${cacheDir.absolutePath}/../secret.txt", cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile("file://${cacheDir.absolutePath}/%2e%2e/secret.txt", cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile(siblingSecret.toURI().toString(), cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile(parentSecret.toURI().toString(), cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile("file://evil.com${page.absolutePath}", cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile("file://${cacheDir.absolutePath}/page_0.html%00.png", cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile("javascript:alert(1)", cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile("http://example.com/a.html", cacheDir))
+        assertNull(DocSandbox.resolveAllowedFile("not a valid :// url", cacheDir))
+
+        val escapeLink = File(cacheDir, "escape.txt").toPath()
+        if (runCatching { Files.createSymbolicLink(escapeLink, parentSecret.toPath()) }.isSuccess) {
+            assertNull(DocSandbox.resolveAllowedFile("file://${cacheDir.absolutePath}/escape.txt", cacheDir))
+        }
     }
 }
