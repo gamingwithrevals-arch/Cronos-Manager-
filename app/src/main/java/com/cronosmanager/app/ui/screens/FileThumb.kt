@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import java.io.ByteArrayOutputStream
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -273,7 +274,20 @@ private fun epubCover(path: String, px: Int): Bitmap? {
             val picked = imageEntries.firstOrNull { it.name.contains("cover", ignoreCase = true) }
                 ?: imageEntries.firstOrNull()
                 ?: return null
-            val bytes = zip.getInputStream(picked).use { it.readBytes() }
+            val maxCoverBytes = 3 * 1024 * 1024
+            val bytes = zip.getInputStream(picked).use { input ->
+                val out = ByteArrayOutputStream(minOf(picked.size.coerceAtLeast(4096L).toInt(), 128 * 1024))
+                val buf = ByteArray(16 * 1024)
+                var totalRead = 0
+                while (totalRead <= maxCoverBytes) {
+                    val n = input.read(buf, 0, minOf(buf.size, maxCoverBytes + 1 - totalRead))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    totalRead += n
+                }
+                if (totalRead > maxCoverBytes) return null
+                out.toByteArray()
+            }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

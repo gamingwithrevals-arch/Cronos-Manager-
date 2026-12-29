@@ -118,7 +118,6 @@ import com.cronosmanager.app.data.SafStorage
 import com.cronosmanager.app.data.SafTree
 import com.cronosmanager.app.data.SortMode
 import com.cronosmanager.app.data.StorageAnalyzerCache
-import com.cronosmanager.app.data.deepAnalyzeStorage
 import com.cronosmanager.app.data.quickAnalyzeStorage
 import com.cronosmanager.app.data.readDeviceStorageSpace
 import com.cronosmanager.app.ui.components.BackCircle
@@ -225,9 +224,8 @@ fun DashboardScreen(
             pausedArchives = runCatching {
                 HalfExtracted.scan(knownPaths = historyPaths, extraRoots = externalRoots)
             }.getOrDefault(emptyList())
-            val rootFile = File(rootPath)
-            runCatching { quickAnalyzeStorage(context, rootFile) }
-            runCatching { deepAnalyzeStorage(context, rootFile) }
+            // Prewarm fast MediaStore summary only; full filesystem deep walk runs on demand in Storage Analyzer.
+            runCatching { quickAnalyzeStorage(context, File(rootPath)) }
         }
     }
 

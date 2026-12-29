@@ -1,5 +1,8 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -124,10 +127,13 @@ fun HexEditorScreen(
     var findAsHex by remember { mutableStateOf(true) }
     var findStatus by remember { mutableStateOf<String?>(null) }
     var showUnsavedSheet by remember { mutableStateOf(false) }
+    var searchJob by remember(item.path) { mutableStateOf<Job?>(null) }
     val listState = rememberLazyListState()
 
     DisposableEffect(item.path) {
         onDispose {
+            searchJob?.cancel()
+            searchJob = null
             runCatching { doc?.close() }
             doc = null
         }
@@ -136,19 +142,49 @@ fun HexEditorScreen(
     LaunchedEffect(item.path) {
         loading = true
         error = null
-        val opened = withContext(Dispatchers.IO) {
-            runCatching {
-                val isSaf = SafStorage.isSaf(item.path)
-                HexDoc.open(
-                    context = context,
-                    path = if (isSaf) null else item.path,
-                    uri = if (isSaf) Uri.parse(item.path) else null,
-                    allowWrite = true,
-                )
+        var openedForCleanup: HexDoc? = null
+        val opened = try {
+            withContext(Dispatchers.IO) {
+                try {
+                    val isSaf = SafStorage.isSaf(item.path)
+                    val created = HexDoc.open(
+                        context = context,
+                        path = if (isSaf) null else item.path,
+                        uri = if (isSaf) Uri.parse(item.path) else null,
+                        allowWrite = true,
+                    )
+                    openedForCleanup = created
+                    if (!isActive) {
+                        openedForCleanup = null
+                        runCatching { created.close() }
+                        throw CancellationException("HexEditor disposed while opening")
+                    }
+                    Result.success(created)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
             }
+        } catch (e: CancellationException) {
+            val leaked = openedForCleanup
+            openedForCleanup = null
+            if (leaked != null) runCatching { leaked.close() }
+            throw e
         }
-        opened.onSuccess { doc = it }
-            .onFailure { error = it.message ?: "Could not open file in Hex Editor." }
+        opened.onSuccess { newDoc ->
+            openedForCleanup = null
+            if (!isActive) {
+                runCatching { newDoc.close() }
+            } else {
+                val prev = doc
+                doc = newDoc
+                if (prev != null && prev !== newDoc) runCatching { prev.close() }
+            }
+        }.onFailure {
+            openedForCleanup = null
+            error = it.message ?: "Could not open file in Hex Editor."
+        }
         loading = false
     }
 
@@ -198,10 +234,11 @@ fun HexEditorScreen(
             forward -> (selectedOffset + 1L).coerceAtMost((d.length - 1L).coerceAtLeast(0L))
             else -> (selectedOffset - 1L).coerceAtLeast(0L)
         }
+        searchJob?.cancel()
         findStatus = "Searching…"
-        scope.launch {
+        searchJob = scope.launch {
             val found = withContext(Dispatchers.IO) {
-                d.find(pattern, start, forward, ignoreCase = !findAsHex) { true }
+                d.find(pattern, start, forward, ignoreCase = !findAsHex) { isActive }
             }
             if (found >= 0L) {
                 selectedOffset = found

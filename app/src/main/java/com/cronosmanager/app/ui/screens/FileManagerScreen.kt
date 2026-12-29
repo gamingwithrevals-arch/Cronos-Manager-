@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 import com.cronosmanager.app.util.isPotentialMisnamedArchive
 import com.cronosmanager.app.util.isDedicatedZipContainer
 import com.cronosmanager.app.util.detectArchiveSignature
@@ -293,8 +295,6 @@ import androidx.compose.ui.composed
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -310,32 +310,56 @@ private object ExtractionHint {
     var applied: String? = null
 }
 
+internal fun clearFolderSizeCache() {
+    FolderSizeCache.clear()
+}
+
 private object FolderSizeCache {
     private data class Entry(val modified: Long, val measuredAt: Long, val bytes: Long)
     private const val TTL_MS = 45_000L
-    private val cache = ConcurrentHashMap<String, Entry>()
-
-    fun cached(path: String, modified: Long): Long? {
-        val hit = cache[path] ?: return null
-        val fresh = hit.modified == modified && (System.currentTimeMillis() - hit.measuredAt) < TTL_MS
-        return if (fresh) hit.bytes else null
+    private const val MAX_ENTRIES = 256
+    private val lock = Any()
+    private val generation = AtomicLong(0L)
+    private val cache = object : LinkedHashMap<String, Entry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
+            size > MAX_ENTRIES
     }
+
+    fun cached(path: String, modified: Long): Long? = synchronized(lock) {
+        val hit = cache[path] ?: return@synchronized null
+        val fresh = hit.modified == modified && (System.currentTimeMillis() - hit.measuredAt) < TTL_MS
+        if (fresh) {
+            hit.bytes
+        } else {
+            cache.remove(path)
+            null
+        }
+    }
+
+    fun currentGeneration(): Long = generation.get()
 
     fun measure(path: String, modified: Long, isCancelled: () -> Boolean = { false }): Long? {
         cached(path, modified)?.let { return it }
         if (isCancelled()) return null
+        val startGen = generation.get()
         val computed = FileTools.measureFolderStreaming(File(path), isCancelled = isCancelled).bytes
         if (isCancelled()) return null
-        cache[path] = Entry(modified, System.currentTimeMillis(), computed)
+        put(path, modified, computed, expectedGeneration = startGen)
         return computed
     }
 
-    fun put(path: String, modified: Long, bytes: Long) {
-        cache[path] = Entry(modified, System.currentTimeMillis(), bytes)
+    fun put(path: String, modified: Long, bytes: Long, expectedGeneration: Long? = null) {
+        synchronized(lock) {
+            if (expectedGeneration != null && generation.get() != expectedGeneration) return
+            cache[path] = Entry(modified, System.currentTimeMillis(), bytes)
+        }
     }
 
     fun clear() {
-        cache.clear()
+        synchronized(lock) {
+            generation.incrementAndGet()
+            cache.clear()
+        }
     }
 }
 
@@ -740,7 +764,9 @@ private suspend fun loadPane(
                     else -> true
                 }
             }.collect { found ->
-                data.entries = FileSort.sort(found, opts.sort, opts.descending)
+                data.entries = withContext(Dispatchers.Default) {
+                    FileSort.sort(found, opts.sort, opts.descending)
+                }
             }
             return
         }
@@ -779,24 +805,29 @@ private suspend fun loadPane(
             (opts.sort == SortMode.Size || (measureFolders && dirCount <= 40))
         if (!wantMeasure) return
 
-        val needsMeasure = initial.any { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
-        if (needsMeasure) {
+        val unmeasuredDirs = initial.filter { it.directory && FolderSizeCache.cached(it.path, it.modified) == null }
+        if (unmeasuredDirs.isNotEmpty()) {
             data.measuringSizes = true
             val sized = withContext(Dispatchers.IO) {
-                val sem = Semaphore(3)
-                val measured = coroutineScope {
-                    initial.map { item ->
-                        if (!item.directory || FolderSizeCache.cached(item.path, item.modified) != null) {
-                            async { item }
-                        } else {
-                            async(Dispatchers.IO) {
-                                sem.withPermit {
-                                    if (!isActive) {
-                                        item
-                                    } else {
-                                        val measuredBytes = FolderSizeCache.measure(item.path, item.modified) { !isActive }
-                                        if (measuredBytes != null) item.copy(size = measuredBytes) else item
+                val results = ConcurrentHashMap<String, Long>(unmeasuredDirs.size)
+                val nextIdx = AtomicInteger(0)
+                val workerCount = minOf(3, unmeasuredDirs.size)
+                coroutineScope {
+                    (0 until workerCount).map {
+                        async(Dispatchers.IO) {
+                            while (isActive) {
+                                val idx = nextIdx.getAndIncrement()
+                                if (idx >= unmeasuredDirs.size) break
+                                val dirItem = unmeasuredDirs[idx]
+                                try {
+                                    val measuredBytes = FolderSizeCache.measure(dirItem.path, dirItem.modified) { !isActive }
+                                    if (measuredBytes != null) {
+                                        results[dirItem.path] = measuredBytes
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    // Keep partial results if one subfolder is unreadable
                                 }
                             }
                         }
@@ -804,10 +835,16 @@ private suspend fun loadPane(
                 }
                 if (!isActive) {
                     null
-                } else if (opts.sort == SortMode.Size) {
-                    FileSort.sort(measured, opts.sort, opts.descending)
                 } else {
-                    measured
+                    val measured = initial.map { item ->
+                        if (!item.directory) item
+                        else results[item.path]?.let { item.copy(size = it) } ?: item
+                    }
+                    if (opts.sort == SortMode.Size) {
+                        FileSort.sort(measured, opts.sort, opts.descending)
+                    } else {
+                        measured
+                    }
                 }
             }
             if (sized != null && data.loadedKey == targetKey) {
@@ -2397,6 +2434,7 @@ fun FileManagerScreen(
                         cut = clip.cut,
                         destination = if (activePane.category == null) pathTitle(context, activePane.path) else "Open a folder to paste into",
                         canPaste = activePane.category == null && !preparingTransfer,
+                        expanded = pasteBarExpanded,
                         onPaste = {
                             pasteBarExpanded = false
                             pasteClipboard()
@@ -2432,7 +2470,9 @@ fun FileManagerScreen(
                             "Open a folder to paste into"
                         },
                         canPaste = activePane.category == null && !pastingArchiveClip,
+                        expanded = pasteBarExpanded,
                         onPaste = {
+                            pasteBarExpanded = false
                             val destPath = activePane.path
                             pastingArchiveClip = true
                             message = "Extracting ${aClip.entries.size} item(s) from ${aClip.archiveName}…"
@@ -5341,14 +5381,13 @@ private fun PasteBar(
     cut: Boolean,
     destination: String,
     canPaste: Boolean,
+    expanded: Boolean,
     onPaste: () -> Unit,
     onRemovePath: (String) -> Unit,
     onCancel: () -> Unit,
     onExpandedChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
-    var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(expanded) { onExpandedChange(expanded) }
     DisposableEffect(Unit) {
         onDispose { onExpandedChange(false) }
     }
@@ -5386,7 +5425,7 @@ private fun PasteBar(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .bounceClick(pressedScale = 0.97f) { expanded = !expanded }
+                    .bounceClick(pressedScale = 0.97f) { onExpandedChange(!expanded) }
                     .padding(vertical = 2.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6327,6 +6366,7 @@ private fun InfoDialog(
             // Phase 2: Cancellable live-streaming recursive size & file/folder counts for directories
             if (item.directory) {
                 scanningState.value = true
+                val measureGen = FolderSizeCache.currentGeneration()
                 val measured = withContext(Dispatchers.IO) {
                     when {
                         isSaf -> SafTree.measureFolder(
@@ -6349,7 +6389,7 @@ private fun InfoDialog(
                 }
                 if (!cancelled()) {
                     liveMeasureFlow.value = measured
-                    FolderSizeCache.put(item.path, quick?.modified ?: item.modified, measured.bytes)
+                    FolderSizeCache.put(item.path, quick?.modified ?: item.modified, measured.bytes, expectedGeneration = measureGen)
                 }
             }
         } finally {
@@ -6815,6 +6855,7 @@ private fun MultiDetailsSheet(
                                 scanning = true,
                             )
                         }
+                        val entryGen = FolderSizeCache.currentGeneration()
                         val measured = when {
                             isSaf -> SafTree.measureFolder(
                                 context = context,
@@ -6838,7 +6879,7 @@ private fun MultiDetailsSheet(
                             doneFiles += measured.files
                             doneFolders += measured.folders
                             sizes[entry.path] = measured.bytes
-                            FolderSizeCache.put(entry.path, entry.modified, measured.bytes)
+                            FolderSizeCache.put(entry.path, entry.modified, measured.bytes, expectedGeneration = entryGen)
                             snapshotFlow.value = MultiMeasureSnapshot(
                                 totalBytes = doneBytes,
                                 totalFiles = doneFiles,

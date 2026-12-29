@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import java.io.FileInputStream
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import androidx.compose.runtime.DisposableEffect
@@ -298,8 +299,8 @@ private fun readTextSlice(
     forcedEncoding: TextEncoding?,
 ): Result<TextLoadResult> = runCatching {
     val totalSize = fileSizeOf(context, item)
-    val isLarge = totalSize > EDITOR_MAX_BYTES
-    val totalChunks = if (isLarge) {
+    var isLarge = totalSize > EDITOR_MAX_BYTES
+    var totalChunks = if (isLarge) {
         ((totalSize + LARGE_CHUNK_BYTES - 1L) / LARGE_CHUNK_BYTES).toInt().coerceAtLeast(1)
     } else {
         1
@@ -318,7 +319,27 @@ private fun readTextSlice(
             }
         } else {
             if (!isLarge) {
-                file.readBytes()
+                val maxEditable = EDITOR_MAX_BYTES.toInt()
+                val cap = maxEditable + 1
+                val raw = FileInputStream(file).use { input ->
+                    val out = ByteArrayOutputStream(minOf(cap, 64 * 1024))
+                    val buf = ByteArray(16 * 1024)
+                    var totalRead = 0
+                    while (totalRead < cap) {
+                        val n = input.read(buf, 0, minOf(buf.size, cap - totalRead))
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        totalRead += n
+                    }
+                    out.toByteArray()
+                }
+                if (raw.size > maxEditable) {
+                    isLarge = true
+                    totalChunks = 1
+                    raw.copyOf(minOf(raw.size, LARGE_CHUNK_BYTES))
+                } else {
+                    raw
+                }
             } else {
                 RandomAccessFile(file, "r").use { raf ->
                     val remaining = (raf.length() - offset).coerceAtLeast(0L)
@@ -334,7 +355,25 @@ private fun readTextSlice(
         val uri = Uri.parse(item.path)
         context.contentResolver.openInputStream(uri)?.use { input ->
             if (!isLarge) {
-                input.readBytes()
+                val maxEditable = EDITOR_MAX_BYTES.toInt()
+                val cap = maxEditable + 1
+                val out = ByteArrayOutputStream(minOf(cap, 64 * 1024))
+                val buf = ByteArray(16 * 1024)
+                var totalRead = 0
+                while (totalRead < cap) {
+                    val n = input.read(buf, 0, minOf(buf.size, cap - totalRead))
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    totalRead += n
+                }
+                val raw = out.toByteArray()
+                if (raw.size > maxEditable) {
+                    isLarge = true
+                    totalChunks = 1
+                    raw.copyOf(minOf(raw.size, LARGE_CHUNK_BYTES))
+                } else {
+                    raw
+                }
             } else {
                 var skipped = 0L
                 while (skipped < offset) {
@@ -363,7 +402,7 @@ private fun readTextSlice(
     val encoding = forcedEncoding ?: detectEncoding(bytes)
     val binary = encoding != TextEncoding.Utf16Le && encoding != TextEncoding.Utf16Be && looksBinaryBytes(bytes)
     val decoded = decodeWithEncoding(bytes, encoding)
-    val actualTotal = if (!isLarge && totalSize <= 0L) bytes.size.toLong() else totalSize
+    val actualTotal = if (totalSize <= 0L) bytes.size.toLong() else totalSize
     TextLoadResult(
         text = decoded,
         totalBytes = actualTotal,

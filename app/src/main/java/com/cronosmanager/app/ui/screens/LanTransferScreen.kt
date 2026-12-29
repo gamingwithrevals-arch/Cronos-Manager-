@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import androidx.activity.compose.BackHandler
 import com.cronosmanager.app.ui.components.glassTrackColor
@@ -188,8 +190,10 @@ private const val KEY_READ_ONLY = "share_read_only"
 
 private val TileShape = RoundedCornerShape(18.dp)
 
+private val lanCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
 private fun closeRemoteAsync(open: FtpRemote) {
-    CoroutineScope(Dispatchers.IO).launch { runCatching { open.close() } }
+    lanCleanupScope.launch { runCatching { open.close() } }
 }
 
 @Composable
@@ -343,6 +347,8 @@ fun LanTransferScreen(onBack: () -> Unit) {
         scope.launch {
             try {
                 work()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 note = e.message ?: "Something went wrong."
                 noteIsError = true

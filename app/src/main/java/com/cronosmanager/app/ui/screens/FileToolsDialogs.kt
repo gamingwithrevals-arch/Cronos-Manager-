@@ -492,7 +492,7 @@ fun StorageAnalyzerDialog(
         StorageAnalyzerCache.getValidReport(rootPath, hasUsageStatsPermission(context))
     }
     var space by remember(rootPath) {
-        mutableStateOf(initialSpace ?: readDeviceStorageSpace(context, rootPath))
+        mutableStateOf(initialSpace ?: DeviceStorageSpace(total = 0L, used = 0L, free = 0L))
     }
     var report by remember(rootPath) { mutableStateOf(initialCached) }
     var indexedFiles by remember(rootPath) {

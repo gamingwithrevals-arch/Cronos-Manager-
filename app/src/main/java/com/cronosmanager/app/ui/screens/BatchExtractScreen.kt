@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassMarkerColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
@@ -255,6 +256,8 @@ fun BatchExtractScreen(
                     } else {
                         BatchItemAudit(path = path, name = name, error = err.message)
                     }
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (err: Exception) {
                     BatchItemAudit(path = path, name = name, error = err.message ?: "Could not inspect archive.")
                 }
