@@ -440,4 +440,87 @@ class FileTransferAndOpsTest {
         assertFalse(File(dest, "b.bin").exists())
         assertTrue(dest.listFiles().orEmpty().none { it.name.endsWith(".cronos-part") })
     }
+
+    @Test
+    fun safBreadcrumbsBuildFullScrollableSegmentsAcrossProviders() {
+        val machlator = SafTree.buildSafBreadcrumbIds(
+            treeId = "/data/user/0/com.machlator/files",
+            docId = "/data/user/0/com.machlator/files/com.cdprojektred.cyberpunk2077/Library/Application Support/Cyberpunk 2077/saves",
+            rootLabel = "Machlator",
+        )
+        assertEquals(
+            listOf(
+                "Machlator" to "/data/user/0/com.machlator/files",
+                "com.cdprojektred.cyberpunk2077" to "/data/user/0/com.machlator/files/com.cdprojektred.cyberpunk2077",
+                "Library" to "/data/user/0/com.machlator/files/com.cdprojektred.cyberpunk2077/Library",
+                "Application Support" to "/data/user/0/com.machlator/files/com.cdprojektred.cyberpunk2077/Library/Application Support",
+                "Cyberpunk 2077" to "/data/user/0/com.machlator/files/com.cdprojektred.cyberpunk2077/Library/Application Support/Cyberpunk 2077",
+                "saves" to "/data/user/0/com.machlator/files/com.cdprojektred.cyberpunk2077/Library/Application Support/Cyberpunk 2077/saves",
+            ),
+            machlator,
+        )
+
+        val primary = SafTree.buildSafBreadcrumbIds(
+            treeId = "primary:",
+            docId = "primary:Games/CP2077/archive",
+            rootLabel = "Internal",
+        )
+        assertEquals(
+            listOf(
+                "Internal" to "primary:",
+                "Games" to "primary:Games",
+                "CP2077" to "primary:Games/CP2077",
+                "archive" to "primary:Games/CP2077/archive",
+            ),
+            primary,
+        )
+
+        val subtree = SafTree.buildSafBreadcrumbIds(
+            treeId = "primary:Android/data/com.winlator",
+            docId = "primary:Android/data/com.winlator/files/imagefs/home",
+            rootLabel = "Winlator",
+        )
+        assertEquals(
+            listOf(
+                "Winlator" to "primary:Android/data/com.winlator",
+                "files" to "primary:Android/data/com.winlator/files",
+                "imagefs" to "primary:Android/data/com.winlator/files/imagefs",
+                "home" to "primary:Android/data/com.winlator/files/imagefs/home",
+            ),
+            subtree,
+        )
+
+        val slashRoot = SafTree.buildSafBreadcrumbIds(
+            treeId = "/",
+            docId = "/container/drive_c/Program Files",
+            rootLabel = "App",
+        )
+        assertEquals(
+            listOf(
+                "App" to "/",
+                "container" to "/container",
+                "drive_c" to "/container/drive_c",
+                "Program Files" to "/container/drive_c/Program Files",
+            ),
+            slashRoot,
+        )
+
+        val nonPrefixed = SafTree.buildSafBreadcrumbIds(
+            treeId = "root",
+            docId = "com.cdprojektred.cyberpunk2077/Library/Preferences",
+            rootLabel = "Machlator",
+        )
+        assertEquals(
+            listOf(
+                "Machlator" to "root",
+                "com.cdprojektred.cyberpunk2077" to "com.cdprojektred.cyberpunk2077",
+                "Library" to "com.cdprojektred.cyberpunk2077/Library",
+                "Preferences" to "com.cdprojektred.cyberpunk2077/Library/Preferences",
+            ),
+            nonPrefixed,
+        )
+
+        val atRoot = SafTree.buildSafBreadcrumbIds("primary:", "primary:", "SD Card")
+        assertEquals(listOf("SD Card" to "primary:"), atRoot)
+    }
 }
