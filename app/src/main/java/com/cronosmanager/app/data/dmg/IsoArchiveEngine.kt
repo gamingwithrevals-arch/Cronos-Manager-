@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data.dmg
 
+import com.cronosmanager.app.util.isIso9660File
+import com.cronosmanager.app.util.isArchive
 import com.cronosmanager.app.data.FileOperations
 import android.os.StatFs
 import com.cronosmanager.app.data.ArchiveConfig
@@ -43,7 +45,13 @@ object IsoArchiveEngine {
         val entries: List<IsoEntry>,
     )
 
-    fun isIso(path: String): Boolean = path.lowercase().endsWith(".iso")
+    fun isIso(path: String): Boolean {
+        val low = path.lowercase()
+        if (low.endsWith(".iso")) return true
+        val f = File(path)
+        if (isArchive(f.name)) return false
+        return isIso9660File(f)
+    }
 
     fun cancel() {
         stopFlag.set(true)

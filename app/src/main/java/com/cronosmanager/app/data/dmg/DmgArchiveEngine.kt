@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data.dmg
 
+import com.cronosmanager.app.util.isUdifDmgFile
+import com.cronosmanager.app.util.isArchive
 import com.cronosmanager.app.data.FileOperations
 import android.os.StatFs
 import com.cronosmanager.app.data.ArchiveConfig
@@ -66,7 +68,13 @@ object DmgArchiveEngine {
         }
     }
 
-    fun isDmg(path: String): Boolean = path.lowercase().endsWith(".dmg")
+    fun isDmg(path: String): Boolean {
+        val low = path.lowercase()
+        if (low.endsWith(".dmg")) return true
+        val f = File(path)
+        if (isArchive(f.name)) return false
+        return isUdifDmgFile(f)
+    }
 
     private inline fun <T> runDmg(block: () -> T): T = try {
         block()

@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data.dmg
 
+import com.cronosmanager.app.util.isXarArchiveFile
+import com.cronosmanager.app.util.isArchive
 import com.cronosmanager.app.data.FileOperations
 import android.os.StatFs
 import com.cronosmanager.app.data.ArchiveConfig
@@ -46,17 +48,9 @@ object XarPkgEngine {
 
     fun isMacXarPkg(path: String): Boolean {
         val low = path.lowercase()
-        if (!low.endsWith(".pkg") && !low.endsWith(".xar")) return false
         val f = File(path)
-        if (!f.isFile || f.length() < 28L) return false
-        return runCatching {
-            val magic = ByteArray(4)
-            RandomAccessFile(f, "r").use { it.readFully(magic) }
-            magic[0] == 'x'.code.toByte() &&
-                magic[1] == 'a'.code.toByte() &&
-                magic[2] == 'r'.code.toByte() &&
-                magic[3] == '!'.code.toByte()
-        }.getOrDefault(false)
+        if (!low.endsWith(".pkg") && !low.endsWith(".xar") && isArchive(f.name)) return false
+        return isXarArchiveFile(f)
     }
 
     fun cancel() {
