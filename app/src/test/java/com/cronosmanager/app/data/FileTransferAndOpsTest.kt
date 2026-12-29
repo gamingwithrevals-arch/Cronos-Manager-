@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data
 
+import com.cronosmanager.app.ui.screens.resolveFileManagerBackAction
+import com.cronosmanager.app.ui.screens.FileManagerBackAction
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
@@ -522,5 +524,101 @@ class FileTransferAndOpsTest {
 
         val atRoot = SafTree.buildSafBreadcrumbIds("primary:", "primary:", "SD Card")
         assertEquals(listOf("SD Card" to "primary:"), atRoot)
+    }
+
+    @Test
+    fun backNavigationPriorityPreservesPendingMoveAndCopyOperations() {
+        // 1. Expanded Paste Bar preview collapses first without cancelling Move/Copy
+        assertEquals(
+            FileManagerBackAction.CollapsePasteBar,
+            resolveFileManagerBackAction(
+                pasteBarExpanded = true,
+                selecting = false,
+                searchActive = false,
+                hasCategory = false,
+                openedFromCategory = false,
+                canGoUp = true,
+                notAtInternalRoot = true,
+            ),
+        )
+
+        // 2. Pressing Back again inside a nested subfolder navigates to parent (never cancels queue)
+        assertEquals(
+            FileManagerBackAction.NavigateUp,
+            resolveFileManagerBackAction(
+                pasteBarExpanded = false,
+                selecting = false,
+                searchActive = false,
+                hasCategory = false,
+                openedFromCategory = false,
+                canGoUp = true,
+                notAtInternalRoot = true,
+            ),
+        )
+
+        // 3. Selection mode & Search exit cleanly before directory up navigation
+        assertEquals(
+            FileManagerBackAction.ExitSelection,
+            resolveFileManagerBackAction(
+                pasteBarExpanded = false,
+                selecting = true,
+                searchActive = true,
+                hasCategory = false,
+                openedFromCategory = false,
+                canGoUp = true,
+                notAtInternalRoot = true,
+            ),
+        )
+        assertEquals(
+            FileManagerBackAction.CloseSearch,
+            resolveFileManagerBackAction(
+                pasteBarExpanded = false,
+                selecting = false,
+                searchActive = true,
+                hasCategory = false,
+                openedFromCategory = false,
+                canGoUp = true,
+                notAtInternalRoot = true,
+            ),
+        )
+
+        // 4. At non-internal mount root (SAF/SD/USB) -> jumps back to Internal root cleanly
+        assertEquals(
+            FileManagerBackAction.JumpToRoot,
+            resolveFileManagerBackAction(
+                pasteBarExpanded = false,
+                selecting = false,
+                searchActive = false,
+                hasCategory = false,
+                openedFromCategory = false,
+                canGoUp = false,
+                notAtInternalRoot = true,
+            ),
+        )
+
+        // 5. At Internal root -> returns to Home while FileClipboardStore remains preserved
+        assertEquals(
+            FileManagerBackAction.BackToHome,
+            resolveFileManagerBackAction(
+                pasteBarExpanded = false,
+                selecting = false,
+                searchActive = false,
+                hasCategory = false,
+                openedFromCategory = false,
+                canGoUp = false,
+                notAtInternalRoot = false,
+            ),
+        )
+
+        // 6. Verify FileClipboard preserves Copy vs Move distinction until explicit clear()
+        FileClipboard.path = "/storage/emulated/0/Download/Skyrim"
+        FileClipboard.cut = true
+        assertTrue(FileClipboard.cut)
+        assertEquals("/storage/emulated/0/Download/Skyrim", FileClipboard.path)
+        FileClipboard.cut = false
+        assertFalse(FileClipboard.cut)
+        FileClipboard.clear()
+        assertNull(FileClipboard.path)
+        assertFalse(FileClipboard.cut)
     }
 }
