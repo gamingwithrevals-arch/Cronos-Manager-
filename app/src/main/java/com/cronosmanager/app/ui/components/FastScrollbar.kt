@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.components
 
+import kotlin.math.abs
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -101,6 +102,7 @@ fun FastScrollbar(
             ScrollbarMetrics(
                 itemCount = count,
                 avgItemPx = avgItemPx,
+                viewportPx = viewportPx,
                 maxScrollPx = maxScrollPx,
                 fraction = fraction,
                 visibleRatio = visibleRatio,
@@ -123,7 +125,8 @@ fun FastScrollbar(
 
     val latestMetrics by rememberUpdatedState(metrics)
 
-    // Conflated channel processes every scroll cleanly without cancelling in-flight scrollToItem calls
+    // Conflated channel processes every drag smoothly: uses continuous scrollBy for nearby drags
+    // (preserving LazyColumn prefetch & zero animator resets) and O(1) scrollToItem for long jumps.
     LaunchedEffect(listState, dragChannel) {
         for (requestedFraction in dragChannel) {
             val m = latestMetrics
@@ -131,13 +134,35 @@ fun FastScrollbar(
             if (count <= 0) continue
             val clamped = requestedFraction.coerceIn(0f, 1f)
             when {
-                clamped <= 0.002f -> listState.scrollToItem(0, 0)
-                clamped >= 0.995f -> listState.scrollToItem((count - 1).coerceAtLeast(0), 100_000)
+                clamped <= 0.002f -> {
+                    if (listState.canScrollBackward) {
+                        listState.scrollToItem(0, 0)
+                    }
+                }
+                clamped >= 0.995f -> {
+                    if (listState.canScrollForward) {
+                        listState.scrollToItem((count - 1).coerceAtLeast(0), 0)
+                        listState.scroll {
+                            scrollBy(m.viewportPx + m.avgItemPx * 2f)
+                        }
+                    }
+                }
                 else -> {
                     val targetPx = clamped * m.maxScrollPx
-                    val targetIndex = (targetPx / m.avgItemPx).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
-                    val targetOffset = (targetPx - targetIndex * m.avgItemPx).roundToInt().coerceAtLeast(0)
-                    listState.scrollToItem(targetIndex, targetOffset)
+                    val currentPx = listState.firstVisibleItemIndex * m.avgItemPx +
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    val deltaPx = targetPx - currentPx
+                    if (abs(deltaPx) <= m.viewportPx * 1.5f) {
+                        if (abs(deltaPx) >= 1f) {
+                            listState.scroll {
+                                scrollBy(deltaPx)
+                            }
+                        }
+                    } else {
+                        val targetIndex = (targetPx / m.avgItemPx).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
+                        val targetOffset = (targetPx - targetIndex * m.avgItemPx).roundToInt().coerceAtLeast(0)
+                        listState.scrollToItem(targetIndex, targetOffset)
+                    }
                 }
             }
         }
@@ -271,6 +296,7 @@ fun FastScrollbar(
 private data class ScrollbarMetrics(
     val itemCount: Int,
     val avgItemPx: Float,
+    val viewportPx: Float,
     val maxScrollPx: Float,
     val fraction: Float,
     val visibleRatio: Float,
