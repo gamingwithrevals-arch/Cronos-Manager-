@@ -99,7 +99,93 @@ object SafTree {
         if (srcTree != null && destTree != null && srcTree != destTree) return false
         val srcId = runCatching { DocumentsContract.getDocumentId(srcDocUri) }.getOrNull()?.trimEnd('/') ?: return false
         val destId = runCatching { DocumentsContract.getDocumentId(destDirUri) }.getOrNull()?.trimEnd('/') ?: return false
-        return destId == srcId || destId.startsWith("$srcId/")
+        return destId == srcId ||
+            destId.startsWith("$srcId/") ||
+            (srcId.endsWith(":") && destId.startsWith(srcId))
+    }
+
+    /**
+     * Pure helper that decomposes a SAF `(treeId, docId)` pair into ordered `(label, docId)`
+     * breadcrumb entries, handling `primary:`, subtree mounts (`primary:Android/data/pkg`),
+     * slash-rooted providers (`/` or `/data/...`), colon-prefixed providers, and non-prefixed IDs.
+     */
+    fun buildSafBreadcrumbIds(
+        treeId: String,
+        docId: String,
+        rootLabel: String,
+    ): List<Pair<String, String>> {
+        val label = rootLabel.ifBlank { "Storage" }
+        val crumbs = ArrayList<Pair<String, String>>()
+        crumbs.add(label to treeId)
+        val trimmedTree = treeId.trimEnd('/')
+        val trimmedDoc = docId.trimEnd('/')
+        if (docId.isBlank() || docId == treeId || (trimmedDoc == trimmedTree && trimmedDoc.isNotEmpty())) {
+            return crumbs
+        }
+
+        if (treeId.isNotEmpty() && docId.startsWith(treeId)) {
+            val remainder = docId.substring(treeId.length)
+            val firstSep = when {
+                remainder.startsWith(":") -> ":"
+                remainder.startsWith("/") -> "/"
+                treeId.endsWith(":") || treeId.endsWith("/") -> ""
+                else -> "/"
+            }
+            val segments = remainder.trimStart('/', ':').split('/').filter { it.isNotEmpty() }
+            var acc = ""
+            segments.forEachIndexed { idx, seg ->
+                acc = if (idx == 0) "$treeId$firstSep$seg" else "$acc/$seg"
+                crumbs.add(seg to acc)
+            }
+            return crumbs
+        }
+
+        if (trimmedTree.isNotEmpty() && trimmedDoc.startsWith("$trimmedTree/")) {
+            val segments = trimmedDoc.removePrefix("$trimmedTree/").split('/').filter { it.isNotEmpty() }
+            var acc = trimmedTree
+            for (seg in segments) {
+                acc = "$acc/$seg"
+                crumbs.add(seg to acc)
+            }
+            return crumbs
+        }
+
+        val leadingSlash = docId.startsWith("/")
+        val colonPrefix = if (!leadingSlash && docId.contains(':')) docId.substringBefore(':') + ":" else ""
+        val body = when {
+            leadingSlash -> docId.trimStart('/')
+            colonPrefix.isNotEmpty() -> docId.removePrefix(colonPrefix).trimStart('/')
+            else -> docId
+        }
+        val segments = body.split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) {
+            crumbs.add(docId to docId)
+            return crumbs
+        }
+        var acc = ""
+        segments.forEachIndexed { idx, seg ->
+            acc = when {
+                idx == 0 && leadingSlash -> "/$seg"
+                idx == 0 && colonPrefix.isNotEmpty() -> "$colonPrefix$seg"
+                idx == 0 -> seg
+                else -> "$acc/$seg"
+            }
+            crumbs.add(seg to acc)
+        }
+        return crumbs
+    }
+
+    /** Builds ordered `(label, documentUri)` breadcrumbs for any SAF tree document URI. */
+    fun buildBreadcrumbs(docUri: Uri, rootLabel: String): List<Pair<String, Uri>> {
+        val treeUri = treeUriOf(docUri) ?: return emptyList()
+        val treeId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return emptyList()
+        val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull().orEmpty()
+        return buildSafBreadcrumbIds(treeId, docId, rootLabel).mapNotNull { (segLabel, segDocId) ->
+            val segUri = runCatching {
+                DocumentsContract.buildDocumentUriUsingTree(treeUri, segDocId)
+            }.getOrNull() ?: return@mapNotNull null
+            segLabel to segUri
+        }
     }
 
     fun isSameParent(srcDocUri: Uri, destDirUri: Uri): Boolean {
