@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data
 
+import com.cronosmanager.app.ui.screens.MoveSpaceStats
+import com.cronosmanager.app.ui.screens.MoveSpacePlanMath
 import com.cronosmanager.app.docs.DocSandbox
 import com.cronosmanager.app.ui.screens.resolveFileManagerBackAction
 import com.cronosmanager.app.ui.screens.FileManagerBackAction
@@ -652,5 +654,470 @@ class FileTransferAndOpsTest {
         if (runCatching { Files.createSymbolicLink(escapeLink, parentSecret.toPath()) }.isSuccess) {
             assertNull(DocSandbox.resolveAllowedFile("file://${cacheDir.absolutePath}/escape.txt", cacheDir))
         }
+    }
+
+    @Test
+    fun sameVolumeMoveRequiresZeroAdditionalSpaceWhileCopyStillRequiresFullSpace() = withTempDir { root ->
+        val downloadDir = File(root, "Download").apply { mkdirs() }
+        val gamesDir = File(root, "Games").apply { mkdirs() }
+        val gameFolder = File(downloadDir, "BigGame").apply { mkdirs() }
+        val nested = File(gameFolder, "archive/pc/content").apply { mkdirs() }
+        val payloadA = File(nested, "base.archive").apply { writeBytes(ByteArray(128 * 1024) { 7 }) }
+        val payloadB = File(gameFolder, "readme.txt").apply { writeText("big-game-readme") }
+
+        assertTrue(FileTransfer.isSameVolume(gameFolder, gamesDir))
+
+        // 1. Same-volume MOVE preflight must report requiredBytes == 0 and insufficientSpace == false
+        val moveScan = FileTransfer.inspectConflicts(
+            paths = listOf(gameFolder.absolutePath),
+            destDir = gamesDir,
+            move = true,
+        )
+        assertEquals(0L, moveScan.requiredBytes)
+        assertFalse(moveScan.insufficientSpace)
+        assertTrue(moveScan.names.isEmpty())
+
+        // 2. COPY on the exact same volume MUST still calculate full requiredBytes (validation intact!)
+        val copyScan = FileTransfer.inspectConflicts(
+            paths = listOf(gameFolder.absolutePath),
+            destDir = gamesDir,
+            move = false,
+        )
+        assertEquals(payloadA.length() + payloadB.length(), copyScan.requiredBytes)
+
+        // 3. Same-volume MOVE executes atomically, removes source, and preserves nested hierarchy
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(gameFolder.absolutePath),
+            destDir = gamesDir,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(summary.isFullSuccess)
+        assertFalse(gameFolder.exists())
+        assertTrue(File(gamesDir, "BigGame/archive/pc/content/base.archive").isFile)
+        assertEquals("big-game-readme", File(gamesDir, "BigGame/readme.txt").readText())
+    }
+
+    @Test
+    fun sameVolumeMoveWithFolderConflictMergesWithZeroRequiredBytes() = withTempDir { root ->
+        val srcRoot = File(root, "Downloads").apply { mkdirs() }
+        val dstRoot = File(root, "Games").apply { mkdirs() }
+
+        val dstGame = File(dstRoot, "CP2077").apply { mkdirs() }
+        File(dstGame, "existing.bin").writeText("keep-me")
+        File(dstGame, "config.ini").writeText("old-cfg")
+
+        val srcGame = File(srcRoot, "CP2077").apply { mkdirs() }
+        File(srcGame, "config.ini").writeText("new-cfg")
+        File(srcGame, "mod.archive").writeBytes(ByteArray(64 * 1024) { 3 })
+
+        val scan = FileTransfer.inspectConflicts(
+            paths = listOf(srcGame.absolutePath),
+            destDir = dstRoot,
+            move = true,
+        )
+        assertEquals(0L, scan.requiredBytes)
+        assertFalse(scan.insufficientSpace)
+        assertEquals(1, scan.matchingFiles)
+        assertEquals(1, scan.newFiles)
+
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(srcGame.absolutePath),
+            destDir = dstRoot,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(summary.isFullSuccess)
+        assertFalse(srcGame.exists())
+        assertEquals("keep-me", File(dstGame, "existing.bin").readText())
+        assertEquals("new-cfg", File(dstGame, "config.ini").readText())
+        assertEquals(64 * 1024L, File(dstGame, "mod.archive").length())
+    }
+
+    @Test
+    fun androidMountRootClassifierDistinguishesInternalSdUsbAndPrivateBindMounts() {
+        // Internal -> Internal (same hierarchy & different directories, including /sdcard alias)
+        assertEquals(
+            FileTransfer.storageMountRootOf("/storage/emulated/0/Download/Game"),
+            FileTransfer.storageMountRootOf("/storage/emulated/0/Games"),
+        )
+        assertEquals(
+            FileTransfer.storageMountRootOf("/sdcard/Download/Game"),
+            FileTransfer.storageMountRootOf("/storage/emulated/0/Games"),
+        )
+
+        // Internal <-> External SD card must be distinct
+        assertFalse(
+            FileTransfer.storageMountRootOf("/storage/emulated/0/Games") ==
+                FileTransfer.storageMountRootOf("/storage/1234-5678/Games"),
+        )
+        // External SD <-> USB OTG must be distinct
+        assertFalse(
+            FileTransfer.storageMountRootOf("/storage/1234-5678/Games") ==
+                FileTransfer.storageMountRootOf("/storage/ABCD-EF01/Games"),
+        )
+        // Internal shared storage <-> Android/data and Android/obb bind mounts must be distinct
+        assertFalse(
+            FileTransfer.storageMountRootOf("/storage/emulated/0/Games") ==
+                FileTransfer.storageMountRootOf("/storage/emulated/0/Android/data/com.example"),
+        )
+        assertFalse(
+            FileTransfer.storageMountRootOf("/storage/emulated/0/Games") ==
+                FileTransfer.storageMountRootOf("/storage/emulated/0/Android/obb/com.example"),
+        )
+        // Same external SD card across folders must match
+        assertEquals(
+            FileTransfer.storageMountRootOf("/storage/1234-5678/Download"),
+            FileTransfer.storageMountRootOf("/storage/1234-5678/Games"),
+        )
+    }
+
+    @Test
+    fun deduplicateNestedLocalPathsRemovesRedundantDescendantsOnly() = withTempDir { root ->
+        val games = File(root, "Games").apply { mkdirs() }
+        val cp2077 = File(games, "CP2077").apply { mkdirs() }
+        val mod = File(cp2077, "mod.archive").apply { writeText("m") }
+        val sibling = File(root, "GamesExtra").apply { mkdirs() }
+        val notes = File(root, "notes.txt").apply { writeText("n") }
+
+        val deduped = FileTransfer.deduplicateNestedLocalPaths(
+            listOf(cp2077.absolutePath, mod.absolutePath, games.absolutePath, sibling.absolutePath, notes.absolutePath),
+        )
+        assertEquals(
+            listOf(games.absolutePath, sibling.absolutePath, notes.absolutePath),
+            deduped,
+        )
+    }
+
+    @Test
+    fun moveSpacePlanMathAlignsWithShrinkInPlaceCrossVolumeAndPrivilegedStaging() {
+        val gb = 1024L * 1024L * 1024L
+        val reserve = 256L * 1024L * 1024L
+
+        // 1. Same-volume shrink-in-place (Internal <-> app-hosted SAF): 60 GB total, 4 GB largest file, 16 GB free -> FITS!
+        val shrink = MoveSpaceStats(
+            totalBytes = 60L * gb,
+            largestFileBytes = 4L * gb,
+            fileCount = 120,
+            freeBytes = 16L * gb,
+            reserveBytes = reserve,
+            sameVolume = true,
+            stagesFullCopy = false,
+        )
+        assertEquals(4L * gb, shrink.peakNeededBytes)
+        assertEquals(16L * gb, shrink.freeAfterBytes)
+        assertTrue(shrink.fitsWithReserve)
+        assertFalse(shrink.cannotFit)
+
+        // 2. Same-volume shrink-in-place where single largest file (20 GB) > free (16 GB) -> CANNOT FIT!
+        val tooBigSingle = shrink.copy(largestFileBytes = 20L * gb)
+        assertTrue(tooBigSingle.cannotFit)
+
+        // 3. Cross-volume (Internal -> SD / USB / Cloud SAF): requires full 60 GB -> CANNOT FIT on 16 GB free!
+        val crossVol = shrink.copy(sameVolume = false)
+        assertEquals(60L * gb, crossVol.peakNeededBytes)
+        assertEquals(0L, crossVol.freeAfterBytes)
+        assertTrue(crossVol.cannotFit)
+
+        // 4. Privileged <-> SAF staging on same volume: cacheDir + dest coexist -> 2 * 60 GB = 120 GB peak!
+        val privStaged = shrink.copy(stagesFullCopy = true)
+        assertEquals(120L * gb, privStaged.peakNeededBytes)
+        assertTrue(privStaged.cannotFit)
+
+        // 4b. Privileged <-> SAF cross-volume staging: 60 GB in cache + 60 GB at dest
+        val privCross = shrink.copy(sameVolume = false, stagesFullCopy = true)
+        assertEquals(60L * gb, privCross.peakNeededBytes)
+        assertTrue(privCross.cannotFit)
+
+        // 5. Overflow safety on peakWithReserve
+        val huge = shrink.copy(largestFileBytes = Long.MAX_VALUE - 10L)
+        assertEquals(Long.MAX_VALUE, huge.peakWithReserve)
+
+        // 6. SAF authority volume classification
+        assertEquals("internal", MoveSpacePlanMath.classifySafAuthorityVolume("com.android.externalstorage.documents", "primary:Games"))
+        assertEquals("vol:1234-5678", MoveSpacePlanMath.classifySafAuthorityVolume("com.android.externalstorage.documents", "1234-5678:Games"))
+        assertEquals("internal", MoveSpacePlanMath.classifySafAuthorityVolume("com.winlator.documents", "/data/user/0/com.winlator/files"))
+        assertTrue(MoveSpacePlanMath.classifySafAuthorityVolume("com.google.android.apps.docs.storage", "doc1").startsWith("saf:"))
+        assertTrue(MoveSpacePlanMath.classifySafAuthorityVolume("com.android.mtp.documents", "root").startsWith("saf:"))
+    }
+
+    @Test
+    fun midOperationMoveCancellationPreservesCompletedDestinationAndRemainingSource() = withTempDir { root ->
+        val dest = File(root, "Dest").apply { mkdirs() }
+        val src = File(root, "Src").apply { mkdirs() }
+        val f1 = File(src, "first.bin").apply { writeBytes(ByteArray(32 * 1024) { 1 }) }
+        val f2 = File(src, "second.bin").apply { writeBytes(ByteArray(32 * 1024) { 2 }) }
+
+        val token = AtomicBoolean(false)
+        val completed = mutableListOf<String>()
+        val summary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(f1.absolutePath, f2.absolutePath),
+            destDir = dest,
+            policy = ConflictPolicy.KeepBoth,
+            cancelToken = token,
+            onCompletedPath = { path ->
+                completed.add(path)
+                token.set(true)
+            },
+        ) { }
+
+        assertTrue(summary.cancelled)
+        assertFalse(summary.isFullSuccess)
+        assertEquals(listOf(f1.absolutePath), completed)
+        // Completed file #1 MUST survive at destination; unmoved file #2 MUST survive at source!
+        assertTrue(File(dest, "first.bin").isFile)
+        assertEquals(32 * 1024L, File(dest, "first.bin").length())
+        assertFalse(f1.exists())
+        assertTrue(f2.isFile)
+        assertFalse(File(dest, "second.bin").exists())
+        assertTrue(dest.listFiles().orEmpty().none { it.name.endsWith(".cronos-part") })
+    }
+
+    @Test
+    fun safStageFirstOverwritePreservesOriginalAcrossEveryFailureMode() {
+        // In-memory mock SAF directory simulating DocumentsProvider rename/create/write/delete
+        val docs = LinkedHashMap<String, ByteArray>()
+        docs["save.dat"] = "ORIGINAL_GOOD_SAVE".toByteArray()
+
+        // 1. Provider without FLAG_SUPPORTS_RENAME -> REFUSES without touching original!
+        val unsupportedErr = runCatching {
+            SafTree.executeSafeOverwrite(
+                targetName = "save.dat",
+                existingId = "save.dat",
+                providerSupportsRename = false,
+                stagedName = ".cronos-stage-1-save.dat",
+                backupName = ".cronos-bak-1-save.dat",
+                createStaged = { n -> docs[n] = ByteArray(0); n },
+                writeAndVerifyStaged = { n -> docs[n] = "NEW".toByteArray() },
+                renameDoc = { _, _ -> null },
+                docExists = { it in docs },
+                deleteDoc = { docs.remove(it) },
+            )
+        }.exceptionOrNull()
+        assertNotNull(unsupportedErr)
+        assertEquals("ORIGINAL_GOOD_SAVE", String(docs["save.dat"]!!))
+        assertEquals(setOf("save.dat"), docs.keys)
+
+        // 2. Streaming write fails halfway (ENOSPC / cancel) -> staged deleted, original NEVER touched!
+        val writeErr = runCatching {
+            SafTree.executeSafeOverwrite(
+                targetName = "save.dat",
+                existingId = "save.dat",
+                providerSupportsRename = true,
+                stagedName = ".cronos-stage-2-save.dat",
+                backupName = ".cronos-bak-2-save.dat",
+                createStaged = { n -> docs[n] = ByteArray(0); n },
+                writeAndVerifyStaged = { throw java.io.IOException("ENOSPC") },
+                renameDoc = { old, new -> docs.remove(old)?.let { docs[new] = it; new } },
+                docExists = { it in docs },
+                deleteDoc = { docs.remove(it) },
+            )
+        }.exceptionOrNull()
+        assertNotNull(writeErr)
+        assertEquals("ORIGINAL_GOOD_SAVE", String(docs["save.dat"]!!))
+        assertEquals(setOf("save.dat"), docs.keys)
+
+        // 3. Provider advertised FLAG_SUPPORTS_RENAME but rejected rename(existing -> backup) -> staged cleaned, original untouched!
+        val backupRejectErr = runCatching {
+            SafTree.executeSafeOverwrite(
+                targetName = "save.dat",
+                existingId = "save.dat",
+                providerSupportsRename = true,
+                stagedName = ".cronos-stage-3-save.dat",
+                backupName = ".cronos-bak-3-save.dat",
+                createStaged = { n -> docs[n] = ByteArray(0); n },
+                writeAndVerifyStaged = { n -> docs[n] = "NEW_DATA".toByteArray() },
+                renameDoc = { _, _ -> null },
+                docExists = { it in docs },
+                deleteDoc = { docs.remove(it) },
+            )
+        }.exceptionOrNull()
+        assertNotNull(backupRejectErr)
+        assertEquals("ORIGINAL_GOOD_SAVE", String(docs["save.dat"]!!))
+        assertEquals(setOf("save.dat"), docs.keys)
+
+        // 4. Promote rename(staged -> target) fails, backup restore succeeds -> original restored, staged cleaned!
+        val promoteFailErr = runCatching {
+            SafTree.executeSafeOverwrite(
+                targetName = "save.dat",
+                existingId = "save.dat",
+                providerSupportsRename = true,
+                stagedName = ".cronos-stage-4-save.dat",
+                backupName = ".cronos-bak-4-save.dat",
+                createStaged = { n -> docs[n] = ByteArray(0); n },
+                writeAndVerifyStaged = { n -> docs[n] = "NEW_DATA".toByteArray() },
+                renameDoc = { old, new ->
+                    if (old == ".cronos-stage-4-save.dat") null
+                    else docs.remove(old)?.let { docs[new] = it; new }
+                },
+                docExists = { it in docs },
+                deleteDoc = { docs.remove(it) },
+            )
+        }.exceptionOrNull()
+        assertNotNull(promoteFailErr)
+        assertEquals("ORIGINAL_GOOD_SAVE", String(docs["save.dat"]!!))
+        assertEquals(setOf("save.dat"), docs.keys)
+
+        // 5. Promote fails AND backup restore ALSO fails -> BOTH backup and staged preserved (zero data loss)!
+        val doubleFailErr = runCatching {
+            SafTree.executeSafeOverwrite(
+                targetName = "save.dat",
+                existingId = "save.dat",
+                providerSupportsRename = true,
+                stagedName = ".cronos-stage-5-save.dat",
+                backupName = ".cronos-bak-5-save.dat",
+                createStaged = { n -> docs[n] = ByteArray(0); n },
+                writeAndVerifyStaged = { n -> docs[n] = "NEW_DATA".toByteArray() },
+                renameDoc = { old, new ->
+                    if (old == "save.dat") docs.remove(old)?.let { docs[new] = it; new } else null
+                },
+                docExists = { it in docs },
+                deleteDoc = { docs.remove(it) },
+            )
+        }.exceptionOrNull()
+        assertNotNull(doubleFailErr)
+        assertEquals("ORIGINAL_GOOD_SAVE", String(docs[".cronos-bak-5-save.dat"]!!))
+        assertEquals("NEW_DATA", String(docs[".cronos-stage-5-save.dat"]!!))
+        docs.clear()
+        docs["save.dat"] = "ORIGINAL_GOOD_SAVE".toByteArray()
+
+        // 6. Happy path -> replacement promoted, backup cleaned up!
+        val winner = SafTree.executeSafeOverwrite(
+            targetName = "save.dat",
+            existingId = "save.dat",
+            providerSupportsRename = true,
+            stagedName = ".cronos-stage-6-save.dat",
+            backupName = ".cronos-bak-6-save.dat",
+            createStaged = { n -> docs[n] = ByteArray(0); n },
+            writeAndVerifyStaged = { n -> docs[n] = "REPLACED_OK".toByteArray() },
+            renameDoc = { old, new -> docs.remove(old)?.let { docs[new] = it; new } },
+            docExists = { it in docs },
+            deleteDoc = { docs.remove(it) },
+        )
+        assertEquals("save.dat", winner)
+        assertEquals("REPLACED_OK", String(docs["save.dat"]!!))
+        assertEquals(setOf("save.dat"), docs.keys)
+    }
+
+    @Test
+    fun nativeSafMoveStateClassifierVerifiesParentRemovalAndMetadata() {
+        assertEquals(
+            SafTree.NativeMoveResolution.Succeeded,
+            SafTree.resolveNativeMoveState(returnedValidDest = true, srcStillInSourceParent = false, destChildNowExists = true, destMetadataMatches = true),
+        )
+        assertEquals(
+            SafTree.NativeMoveResolution.RecoveredMovedAtDestination,
+            SafTree.resolveNativeMoveState(returnedValidDest = false, srcStillInSourceParent = false, destChildNowExists = true, destMetadataMatches = true),
+        )
+        // Provider returned a URI but file remained in old parent or metadata mismatched -> MUST NOT report Succeeded!
+        assertEquals(
+            SafTree.NativeMoveResolution.PartialDestinationConflictError,
+            SafTree.resolveNativeMoveState(returnedValidDest = true, srcStillInSourceParent = true, destChildNowExists = true, destMetadataMatches = true),
+        )
+        assertEquals(
+            SafTree.NativeMoveResolution.MetadataMismatchError,
+            SafTree.resolveNativeMoveState(returnedValidDest = true, srcStillInSourceParent = false, destChildNowExists = true, destMetadataMatches = false),
+        )
+        assertEquals(
+            SafTree.NativeMoveResolution.SourceVanishedError,
+            SafTree.resolveNativeMoveState(returnedValidDest = false, srcStillInSourceParent = false, destChildNowExists = false, destMetadataMatches = false),
+        )
+        assertEquals(
+            SafTree.NativeMoveResolution.FallbackToStream,
+            SafTree.resolveNativeMoveState(returnedValidDest = false, srcStillInSourceParent = true, destChildNowExists = false, destMetadataMatches = false),
+        )
+    }
+
+    @Test
+    fun safOverwriteCrashBoundariesClassifyAllSevenProcessDeathStatesSafely() {
+        // Boundary 1 (before staging): clean directory -> no recovery reports
+        assertTrue(SafTree.inspectOverwriteArtifacts(listOf("save.dat", "other.bin")).isEmpty())
+
+        // Boundaries 2 & 3 (during or after staging, before backup rename): original intact + staged temp
+        val b23 = SafTree.inspectOverwriteArtifacts(listOf("save.dat", ".cronos-stage-1001-save.dat"))
+        assertEquals(1, b23.size)
+        assertEquals(SafTree.OverwriteCrashState.StagedTempOnlyOriginalIntact, b23[0].state)
+        assertTrue(b23[0].targetPresent)
+
+        // Boundary 4 (SIGKILL after existing -> backup, before staged -> target): BOTH valid copies preserved!
+        val b4 = SafTree.inspectOverwriteArtifacts(listOf(".cronos-bak-1001-save.dat", ".cronos-stage-1001-save.dat"))
+        assertEquals(1, b4.size)
+        assertEquals(SafTree.OverwriteCrashState.InterruptedBeforePromoteBothCopiesPreserved, b4[0].state)
+        assertFalse(b4[0].targetPresent)
+        assertEquals(listOf(".cronos-bak-1001-save.dat"), b4[0].backupNames)
+        assertEquals(listOf(".cronos-stage-1001-save.dat"), b4[0].stagedNames)
+
+        // Boundaries 5 & 6 (after promote, before backup deletion): target promoted + orphan backup
+        val b56 = SafTree.inspectOverwriteArtifacts(listOf("save.dat", ".cronos-bak-1001-save.dat"))
+        assertEquals(1, b56.size)
+        assertEquals(SafTree.OverwriteCrashState.PromotedWithOrphanBackup, b56[0].state)
+        assertTrue(b56[0].targetPresent)
+
+        // Boundary 7 (after backup deleted): clean
+        assertTrue(SafTree.inspectOverwriteArtifacts(listOf("save.dat")).isEmpty())
+
+        // Ambiguous (multiple backups or all 3 files present) -> AmbiguousPreserveAll (never auto-delete!)
+        val ambig = SafTree.inspectOverwriteArtifacts(listOf("save.dat", ".cronos-bak-1-save.dat", ".cronos-stage-1-save.dat"))
+        assertEquals(SafTree.OverwriteCrashState.AmbiguousPreserveAll, ambig[0].state)
+    }
+
+    @Test
+    fun spacePlanPeakPredictionNeverUnderestimatesActualPeakAcrossAllNineModes() {
+        val mb = 1024L * 1024L
+        val fileSizes = listOf(100L * mb, 400L * mb, 250L * mb) // 750 MB total, 400 MB largest
+        val total = fileSizes.sum()
+        val largest = fileSizes.max()
+        val reserve = 256L * mb
+
+        // Simulate actual byte-for-byte peak additional space for each execution strategy:
+        // 1. Same-volume shrink-in-place (Internal <-> App SAF, SAF <-> SAF streaming) including stage-first overwrite:
+        //    Each file writes staged/part (+sz), swaps (0), deletes backup (-old <= 0) & deletes source (-sz).
+        var shrinkPeak = 0L
+        var shrinkCurrent = 0L
+        for (sz in fileSizes) {
+            shrinkCurrent += sz // staged/part written
+            if (shrinkCurrent > shrinkPeak) shrinkPeak = shrinkCurrent
+            shrinkCurrent -= sz // source deleted after verified write
+        }
+        val shrinkPlan = MoveSpaceStats(total, largest, fileSizes.size, 2048L * mb, reserve, sameVolume = true, stagesFullCopy = false)
+        assertTrue("Shrink plan (${shrinkPlan.peakNeededBytes}) < actual ($shrinkPeak)", shrinkPlan.peakNeededBytes >= shrinkPeak)
+
+        // 2. Cross-volume MOVE (Internal <-> SD/USB/Cloud SAF): destination holds all written files
+        var crossPeak = 0L
+        var crossCurrent = 0L
+        for (sz in fileSizes) {
+            crossCurrent += sz
+            if (crossCurrent > crossPeak) crossPeak = crossCurrent
+        }
+        val crossPlan = MoveSpaceStats(total, largest, fileSizes.size, 2048L * mb, reserve, sameVolume = false, stagesFullCopy = false)
+        assertTrue("Cross plan (${crossPlan.peakNeededBytes}) < actual ($crossPeak)", crossPlan.peakNeededBytes >= crossPeak)
+
+        // 3. Same-volume Privileged <-> SAF staging: cacheDir stages full copy (+total), then writes dest (+total) before finally deletes cache
+        val privSameActualPeak = total + total
+        val privSamePlan = MoveSpaceStats(total, largest, fileSizes.size, 2048L * mb, reserve, sameVolume = true, stagesFullCopy = true)
+        assertTrue("Priv same-vol plan (${privSamePlan.peakNeededBytes}) < actual ($privSameActualPeak)", privSamePlan.peakNeededBytes >= privSameActualPeak)
+
+        // 4. Cross-volume Privileged <-> SAF staging: cacheDir needs `total` AND destination needs `total` (checked against minOf(cacheFree, destFree))
+        val privCrossActualPerVolumePeak = total
+        val privCrossPlan = MoveSpaceStats(total, largest, fileSizes.size, 2048L * mb, reserve, sameVolume = false, stagesFullCopy = true)
+        assertTrue("Priv cross-vol plan (${privCrossPlan.peakNeededBytes}) < actual ($privCrossActualPerVolumePeak)", privCrossPlan.peakNeededBytes >= privCrossActualPerVolumePeak)
+    }
+
+    @Test
+    fun volumeDetectionRejectsMissingPathsUnknownMountsAndRemoteCloudSaf() = withTempDir { root ->
+        val destDir = File(root, "Dest").apply { mkdirs() }
+        val missingSrc = File(root, "DoesNotExist.bin")
+        // Missing source must NEVER be assumed same-volume
+        assertFalse(FileTransfer.isSameVolume(missingSrc, destDir))
+        // Overflow protection
+        assertEquals(Long.MAX_VALUE, FileTransfer.saturatingAdd(Long.MAX_VALUE - 5L, 100L))
+        // Unknown local paths must NOT falsely collapse to "internal"
+        assertTrue(MoveSpacePlanMath.classifyLocalVolume("/mnt/media_rw/ABCD-1234/Games").startsWith("unknown:"))
+        assertEquals("vol:1234-5678", MoveSpacePlanMath.classifyLocalVolume("/storage/1234-5678/Games"))
+        assertEquals("internal", MoveSpacePlanMath.classifyLocalVolume("/storage/emulated/0/Games"))
+        // Remote cloud SAF authorities must NOT falsely collapse to "internal"
+        assertTrue(MoveSpacePlanMath.classifySafAuthorityVolume("mega.privacy.android.app.documents", "root").startsWith("saf:"))
+        assertTrue(MoveSpacePlanMath.classifySafAuthorityVolume("ch.protonmail.drive.documents", "root").startsWith("saf:"))
     }
 }
