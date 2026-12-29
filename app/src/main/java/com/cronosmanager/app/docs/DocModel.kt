@@ -1,5 +1,7 @@
 package com.cronosmanager.app.docs
 
+import java.nio.file.Files
+import java.net.URI
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipEntry
@@ -152,4 +154,41 @@ internal fun normalizeZipPath(p: String): String {
         }
     }
     return out.joinToString("/")
+}
+
+/**
+ * Strict file:// sandbox validator for DocumentViewerActivity's WebView.
+ * Validates scheme, authority, percent-encoded traversal, NUL bytes, backslashes,
+ * canonical containment, and symlink escape chains.
+ */
+object DocSandbox {
+    fun resolveAllowedFile(rawUrl: String, allowedDir: File): File? {
+        if (rawUrl.isBlank() || rawUrl.contains('\u0000')) return null
+        val baseUrl = rawUrl.substringBefore('#').substringBefore('?')
+        val lowerBase = baseUrl.lowercase()
+        if (baseUrl.isBlank() || "%00" in lowerBase || "%5c" in lowerBase || '\\' in baseUrl) return null
+        val parsed = runCatching { URI(baseUrl) }.getOrNull() ?: return null
+        if (!parsed.scheme.equals("file", ignoreCase = true)) return null
+        val host = parsed.host
+        if (!host.isNullOrEmpty() && !host.equals("localhost", ignoreCase = true)) return null
+        val decodedPath = parsed.path ?: return null
+        if (decodedPath.isBlank() || '\u0000' in decodedPath || '\\' in decodedPath) return null
+
+        val rootCanon = runCatching { allowedDir.canonicalFile }.getOrNull() ?: return null
+        val rawFile = File(decodedPath)
+        val targetCanon = runCatching { rawFile.canonicalFile }.getOrNull() ?: return null
+        val rootPath = rootCanon.path
+        val prefix = if (rootPath.endsWith(File.separator)) rootPath else rootPath + File.separator
+        if (!targetCanon.path.startsWith(prefix)) return null
+
+        var cursor: File? = rawFile.absoluteFile
+        while (cursor != null) {
+            val curCanon = runCatching { cursor.canonicalFile }.getOrNull()
+            if (curCanon == rootCanon) break
+            if (Files.isSymbolicLink(cursor.toPath())) return null
+            cursor = cursor.parentFile
+        }
+        if (!targetCanon.isFile) return null
+        return targetCanon
+    }
 }
