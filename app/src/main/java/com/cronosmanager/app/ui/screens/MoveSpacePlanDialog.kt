@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.FileTransfer
+import com.cronosmanager.app.data.PrivilegedFileAccess
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -73,23 +75,80 @@ data class MoveSpacePlanRequest(
     val policy: ConflictPolicy,
 )
 
-private data class MoveSpaceStats(
+internal data class MoveSpaceStats(
     val totalBytes: Long,
     val largestFileBytes: Long,
     val fileCount: Int,
     val freeBytes: Long?,
     val reserveBytes: Long,
     val sameVolume: Boolean,
+    val stagesFullCopy: Boolean = false,
 ) {
-    val peakNeededBytes: Long get() = if (sameVolume) largestFileBytes else totalBytes
-    val freeAfterBytes: Long? get() = freeBytes?.let { free ->
-        if (sameVolume) free else (free - totalBytes).coerceAtLeast(0L)
-    }
-    val peakWithReserve: Long get() = peakNeededBytes + reserveBytes
+    /**
+     * Estimated peak additional free space required to match actual execution:
+     * - Same-volume Privileged <-> SAF staging: `cacheDir` holds staged copy while destination copy is written -> `2 * totalBytes`.
+     * - Cross-volume Privileged <-> SAF staging: `totalBytes` in `cacheDir` AND `totalBytes` on destination (`freeBytes` = min of both).
+     * - Same-volume shrink-in-place (Internal <-> app-hosted SAF): 1 file at a time -> `largestFileBytes`.
+     * - Cross-volume (Internal <-> SD/USB/Cloud SAF): destination must hold `totalBytes`.
+     */
+    val peakNeededBytes: Long
+        get() = when {
+            stagesFullCopy && sameVolume -> FileTransfer.saturatingAdd(totalBytes, totalBytes)
+            stagesFullCopy -> totalBytes
+            sameVolume -> largestFileBytes
+            else -> totalBytes
+        }
+
+    val freeAfterBytes: Long?
+        get() = freeBytes?.let { free ->
+            if (sameVolume) free else (free - totalBytes).coerceAtLeast(0L)
+        }
+
+    val peakWithReserve: Long
+        get() = if (Long.MAX_VALUE - peakNeededBytes < reserveBytes) {
+            Long.MAX_VALUE
+        } else {
+            peakNeededBytes + reserveBytes
+        }
+
     val fitsWithReserve: Boolean get() = freeBytes?.let { peakWithReserve <= it } == true
     val fitsTight: Boolean get() = freeBytes?.let { peakNeededBytes <= it && !fitsWithReserve } == true
     val cannotFit: Boolean get() = freeBytes?.let { peakNeededBytes > it } == true
     val capacityUnknown: Boolean get() = freeBytes == null
+}
+
+internal object MoveSpacePlanMath {
+    private val REMOTE_AUTHORITY_TOKENS = listOf(
+        "mtp", "usb", "smb", "cifs", "ftp", "sftp", "ssh", "webdav", "dav", "cloud",
+        "docs.storage", "gdrive", "skydrive", "onedrive", "dropbox", "nextcloud", "owncloud",
+        "box.android", "mega", "proton", "pcloud", "terabox", "yandex", "rclone", "s3", "remote", "network",
+    )
+
+    fun classifyLocalVolume(canonicalPath: String): String {
+        val root = FileTransfer.storageMountRootOf(canonicalPath) ?: return "unknown:$canonicalPath"
+        return when {
+            root.startsWith("/storage/emulated/") || root == "/data" -> "internal"
+            root.startsWith("/storage/") -> "vol:${root.removePrefix("/storage/")}"
+            else -> "unknown:$root"
+        }
+    }
+
+    fun classifySafAuthorityVolume(authority: String, docId: String?): String {
+        val authLower = authority.lowercase()
+        if (authority == "com.android.externalstorage.documents") {
+            val rootVol = docId?.substringBefore(':')?.takeIf { it.isNotBlank() }
+            return when {
+                rootVol.equals("primary", ignoreCase = true) -> "internal"
+                rootVol != null -> "vol:$rootVol"
+                else -> "saf:external"
+            }
+        }
+        if (authLower.isBlank() || REMOTE_AUTHORITY_TOKENS.any { it in authLower }) {
+            return "saf:${authLower.ifBlank { "unknown" }}"
+        }
+        // Local app-hosted DocumentsProviders (Winlator, Machlator, Bannerlator, Termux, etc.) reside on internal storage.
+        return "internal"
+    }
 }
 
 @Composable
@@ -278,20 +337,26 @@ fun MoveSpacePlanDialog(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = when {
+                    current.cannotFit && current.stagesFullCopy ->
+                        "Estimated peak staging space (${formatBytes(current.peakNeededBytes)}) exceeds available space (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space before moving."
                     current.cannotFit && current.sameVolume ->
                         "Largest single file (${formatBytes(current.largestFileBytes)}) exceeds available space (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space before moving."
                     current.cannotFit ->
-                        "Total size (${formatBytes(current.totalBytes)}) exceeds free space on the destination drive (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space on the destination first."
+                        "Estimated size (${formatBytes(current.totalBytes)}) exceeds free space on the destination drive (${current.freeBytes?.let(::formatBytes) ?: "Unknown"}). Free up space on the destination first."
                     current.capacityUnknown ->
-                        "This storage provider does not report free space. Moving may fail if the destination is full. Each source file is removed after its copy succeeds."
+                        "This storage provider does not report free space. Moving may fail if the destination is full. Each source file is removed only after its copy succeeds."
+                    current.fitsTight && current.stagesFullCopy ->
+                        "Protected storage staging is estimated to dip into your safety reserve."
                     current.fitsTight && current.sameVolume ->
-                        "Fits, but temporarily dips into your safety reserve while moving the largest file."
+                        "Estimated to fit, but temporarily dips into your safety reserve while moving the largest file."
                     current.fitsTight ->
-                        "Fits on the destination drive, but leaves less than ${formatBytes(current.reserveBytes)} free afterward."
+                        "Estimated to fit on the destination drive, but leaves less than ${formatBytes(current.reserveBytes)} free afterward."
+                    current.stagesFullCopy ->
+                        "Protected storage requires staging before moving (estimated peak ${formatBytes(current.peakNeededBytes)}). Originals are removed only after transfer finishes."
                     current.sameVolume ->
-                        "Safe to move. Transfers file-by-file on the same storage and frees space after each file."
+                        "Estimated to fit. Transfers file-by-file on the same storage and frees space after each verified file."
                     else ->
-                        "Safe to move to this storage drive. Source files are removed only after each copy finishes."
+                        "Estimated to fit on this storage drive. Source files are removed only after each verified copy finishes."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (current.cannotFit) Danger else TextSecondary,
@@ -396,17 +461,34 @@ private suspend fun calculateMoveSpaceStats(
         coroutineContext.ensureActive()
         if (SafStorage.isSaf(src)) {
             val (t, m, c) = scanSafStats(context, Uri.parse(src), depth = 0)
-            totalBytes += t
+            totalBytes = FileTransfer.saturatingAdd(totalBytes, t)
             if (m > largestFile) largestFile = m
             fileCount += c
         } else {
             val f = File(src)
+            if (PrivilegedFileAccess.supports(src) && !f.canRead()) {
+                val quick = PrivilegedFileAccess.quickDetails(src)
+                    ?: throw IllegalStateException("Could not inspect protected item ${f.name} to estimate space.")
+                if (quick.directory) {
+                    val m = PrivilegedFileAccess.measureFolder(src)
+                        ?: throw IllegalStateException("Could not measure protected folder ${f.name} to estimate space.")
+                    totalBytes = FileTransfer.saturatingAdd(totalBytes, m.bytes.coerceAtLeast(0L))
+                    if (m.bytes > largestFile) largestFile = m.bytes.coerceAtLeast(0L)
+                    fileCount += m.files.coerceAtLeast(1)
+                } else {
+                    val len = quick.size.coerceAtLeast(0L)
+                    totalBytes = FileTransfer.saturatingAdd(totalBytes, len)
+                    if (len > largestFile) largestFile = len
+                    fileCount++
+                }
+                continue
+            }
             if (Files.isSymbolicLink(f.toPath())) {
                 throw IllegalStateException("Symbolic links are not supported for file transfers.")
             }
             if (f.isFile && !Files.isSymbolicLink(f.toPath())) {
                 val len = f.length().coerceAtLeast(0L)
-                totalBytes += len
+                totalBytes = FileTransfer.saturatingAdd(totalBytes, len)
                 if (len > largestFile) largestFile = len
                 fileCount++
             } else if (f.isDirectory) {
@@ -426,7 +508,7 @@ private suspend fun calculateMoveSpaceStats(
                             child.isDirectory -> directories.addLast(child)
                             child.isFile -> {
                                 val len = child.length().coerceAtLeast(0L)
-                                totalBytes += len
+                                totalBytes = FileTransfer.saturatingAdd(totalBytes, len)
                                 if (len > largestFile) largestFile = len
                                 fileCount++
                             }
@@ -440,10 +522,28 @@ private suspend fun calculateMoveSpaceStats(
         }
     }
 
-    val freeBytes = resolveDestinationFreeBytes(context, request.dest)
-    val reserveBytes = DEFAULT_KEEP_FREE
     val destVol = storageVolumeKey(request.dest)
-    val sameVolume = request.paths.all { src -> storageVolumeKey(src) == destVol }
+    val sameVolume = !destVol.startsWith("unknown:") &&
+        !destVol.startsWith("saf:") &&
+        request.paths.all { src -> storageVolumeKey(src) == destVol }
+    val destIsSaf = SafStorage.isSaf(request.dest)
+    val destPrivStage = !destIsSaf && PrivilegedFileAccess.supports(request.dest) && !File(request.dest).canWrite()
+    val srcPrivStage = destIsSaf && request.paths.any { src ->
+        !SafStorage.isSaf(src) && PrivilegedFileAccess.supports(src) && !File(src).canRead()
+    }
+    val stagesFullCopy = destPrivStage || srcPrivStage
+    val destFree = resolveDestinationFreeBytes(context, request.dest, destVol)
+    val freeBytes = if (stagesFullCopy) {
+        val cacheFree = runCatching { StatFs(context.cacheDir.absolutePath).availableBytes }.getOrNull()
+        when {
+            cacheFree != null && destFree != null -> minOf(cacheFree, destFree)
+            cacheFree != null -> cacheFree
+            else -> destFree
+        }
+    } else {
+        destFree
+    }
+    val reserveBytes = DEFAULT_KEEP_FREE
 
     return MoveSpaceStats(
         totalBytes = totalBytes,
@@ -452,24 +552,14 @@ private suspend fun calculateMoveSpaceStats(
         freeBytes = freeBytes,
         reserveBytes = reserveBytes,
         sameVolume = sameVolume,
+        stagesFullCopy = stagesFullCopy,
     )
 }
 
 private fun storageVolumeKey(location: String): String {
-    val internalRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
     fun classifyPath(path: String): String {
-        val clean = path.trimEnd('/')
-        if (clean == internalRoot || clean.startsWith("$internalRoot/") ||
-            clean == "/sdcard" || clean.startsWith("/sdcard/") ||
-            clean == "/storage/emulated/0" || clean.startsWith("/storage/emulated/0/")
-        ) {
-            return "internal"
-        }
-        if (clean.startsWith("/storage/")) {
-            val vol = clean.removePrefix("/storage/").substringBefore('/')
-            if (vol.isNotBlank()) return "vol:$vol"
-        }
-        return "internal"
+        val canonical = runCatching { File(path).canonicalPath }.getOrDefault(path)
+        return MoveSpacePlanMath.classifyLocalVolume(canonical)
     }
     if (!SafStorage.isSaf(location)) return classifyPath(location)
     val uri = Uri.parse(location)
@@ -477,22 +567,9 @@ private fun storageVolumeKey(location: String): String {
         ?: SafTree.treeUriOf(uri)?.let { PinnedStorage.resolveTreePath(it) }
     if (resolved != null) return classifyPath(resolved)
     val authority = uri.authority.orEmpty()
-    // App-hosted SAF providers (e.g. Winlator, Bannerlator, Termux) reside on internal storage,
-    // whereas external document providers (SD/USB/cloud) are distinct storage targets.
-    return if (authority == "com.android.externalstorage.documents") {
-        val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
-            ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-        val rootVol = docId?.substringBefore(':')?.takeIf { it.isNotBlank() }
-        when {
-            rootVol.equals("primary", ignoreCase = true) -> "internal"
-            rootVol != null -> "vol:$rootVol"
-            else -> "saf:external"
-        }
-    } else if (authority.contains("mtp", ignoreCase = true) || authority.contains("usb", ignoreCase = true)) {
-        "saf:$authority"
-    } else {
-        "internal"
-    }
+    val docId = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+    return MoveSpacePlanMath.classifySafAuthorityVolume(authority, docId)
 }
 
 private suspend fun scanSafStats(context: Context, docUri: Uri, depth: Int): Triple<Long, Long, Int> {
@@ -533,12 +610,12 @@ private suspend fun scanSafStats(context: Context, docUri: Uri, depth: Int): Tri
         currentCoroutineContext().ensureActive()
         if (child.directory) {
             val (t, m, c) = scanSafStats(context, Uri.parse(child.path), depth + 1)
-            total += t
+            total = FileTransfer.saturatingAdd(total, t)
             if (m > maxFile) maxFile = m
             count += c
         } else {
             val len = child.size.coerceAtLeast(0L)
-            total += len
+            total = FileTransfer.saturatingAdd(total, len)
             if (len > maxFile) maxFile = len
             count++
         }
@@ -546,7 +623,7 @@ private suspend fun scanSafStats(context: Context, docUri: Uri, depth: Int): Tri
     return Triple(total, maxFile, count)
 }
 
-private fun resolveDestinationFreeBytes(context: Context, dest: String): Long? {
+private fun resolveDestinationFreeBytes(context: Context, dest: String, destVol: String): Long? {
     if (!SafStorage.isSaf(dest)) {
         return runCatching { StatFs(dest).availableBytes }.getOrNull()
     }
@@ -578,6 +655,17 @@ private fun resolveDestinationFreeBytes(context: Context, dest: String): Long? {
         }.getOrNull()
         if (providerAvailable != null) return providerAvailable
     }
-    // App-hosted SAF folders (e.g. Winlator, Bannerlator, Termux) live on internal storage
-    return runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes }.getOrNull()
+    // Only fall back to local StatFs when volume identity is verified local (never lie with internal space for cloud/remote!)
+    if (destVol.startsWith("vol:")) {
+        val uuid = destVol.removePrefix("vol:")
+        val volDir = File("/storage/$uuid")
+        if (volDir.isDirectory) {
+            return runCatching { StatFs(volDir.absolutePath).availableBytes }.getOrNull()
+        }
+        return null
+    }
+    if (destVol == "internal") {
+        return runCatching { StatFs(Environment.getExternalStorageDirectory().absolutePath).availableBytes }.getOrNull()
+    }
+    return null
 }

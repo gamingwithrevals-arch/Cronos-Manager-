@@ -914,10 +914,11 @@ private fun copyOne(
     dest: String,
     policy: ConflictPolicy,
     move: Boolean,
+    cancelToken: AtomicBoolean? = null,
     onBytes: (Long) -> Unit = {},
     onFile: (String) -> Unit = {},
 ): Result<Unit> = runCatching {
-    if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+    if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
     val destMounted = SafStorage.isSaf(dest)
     if (!SafStorage.isSaf(src)) {
         if (destMounted) {
@@ -926,10 +927,10 @@ private fun copyOne(
                 val staging = File(context.cacheDir, "priv-transfer-${System.nanoTime()}").apply { mkdirs() }
                 try {
                     onFile(localSrc.name)
-                    PrivilegedFileAccess.transfer(TransferKind.Copy, src, staging.absolutePath, ConflictPolicy.Replace).getOrThrow()
+                    PrivilegedFileAccess.transfer(TransferKind.Copy, src, staging.absolutePath, ConflictPolicy.Replace, cancelToken = cancelToken).getOrThrow()
                     val staged = File(staging, localSrc.name)
                     SafTree.copyToTree(context, staged, Uri.parse(dest), policy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
-                    if (move) PrivilegedFileAccess.delete(src).getOrThrow()
+                    if (move && policy != ConflictPolicy.Skip) PrivilegedFileAccess.delete(src, cancelToken = cancelToken).getOrThrow()
                 } finally {
                     staging.deleteRecursively()
                 }
@@ -938,7 +939,7 @@ private fun copyOne(
             }
         } else {
             val kind = if (move) TransferKind.Move else TransferKind.Copy
-            FileTransfer.run(kind, listOf(src), File(dest), policy) { _ -> }.getOrThrow()
+            FileTransfer.run(kind, listOf(src), File(dest), policy, cancelToken = cancelToken) { _ -> }.getOrThrow()
         }
     } else {
         val srcUri = Uri.parse(src)
@@ -969,18 +970,28 @@ private fun copyOne(
                 onFile = onFile,
             )
             if (directResult.isFailure) {
-                val err = directResult.exceptionOrNull()
-                if (err is InterruptedException || FileTransfer.isCancelled()) throw (err ?: InterruptedException("Cancelled"))
-                // Fallback to cache staging only if a picky SAF provider rejects direct streaming
+                val err = directResult.exceptionOrNull() ?: IllegalStateException("SAF transfer failed.")
+                val errMsg = err.message?.lowercase().orEmpty()
+                val nonRetryable = err is InterruptedException ||
+                    err is CancellationException ||
+                    err is SecurityException ||
+                    err is IllegalArgumentException ||
+                    err is IllegalStateException ||
+                    "no space" in errMsg ||
+                    "enospc" in errMsg ||
+                    FileTransfer.isCancelled(cancelToken)
+                // Never fall back to whole-folder cache staging on MOVE, folders, or real errors;
+                // only retry single-file COPY through app cache if provider rejects concurrent dual-open.
+                if (nonRetryable || move || info.second) throw err
+                val fileBytes = SafTree.sizeOf(context, srcUri)
+                val cacheFree = runCatching { context.cacheDir.usableSpace }.getOrDefault(-1L)
+                if (cacheFree >= 0L && fileBytes > 0L && fileBytes > cacheFree) throw err
                 val staging = File(context.cacheDir, "mount-transfer-${System.nanoTime()}").apply { mkdirs() }
                 try {
                     val staged = SafTree.copyFromTree(
-                        context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
+                        context, tree, docId, info.first, false, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
                     ).getOrThrow()
                     SafTree.copyToTree(context, staged, destUri, effectivePolicy, move = false, onBytes = onBytes, onFile = onFile).getOrThrow()
-                    if (move && effectivePolicy != ConflictPolicy.Skip) {
-                        SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
-                    }
                 } finally {
                     staging.deleteRecursively()
                 }
@@ -993,7 +1004,7 @@ private fun copyOne(
                     val staged = SafTree.copyFromTree(
                         context, tree, docId, info.first, info.second, staging, ConflictPolicy.Replace, move = false, onBytes = onBytes, onFile = onFile,
                     ).getOrThrow()
-                    PrivilegedFileAccess.transfer(TransferKind.Copy, staged.absolutePath, dest, policy).getOrThrow()
+                    PrivilegedFileAccess.transfer(TransferKind.Copy, staged.absolutePath, dest, policy, cancelToken = cancelToken).getOrThrow()
                     if (move && policy != ConflictPolicy.Skip) {
                         SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
                     }
@@ -1014,6 +1025,7 @@ private fun deleteAll(
     context: Context,
     paths: List<String>,
     cancelToken: AtomicBoolean,
+    onDeletedPath: (String) -> Unit,
     onProgress: (TransferProgress) -> Unit,
 ): Result<Int> =
     runCatching {
@@ -1027,6 +1039,7 @@ private fun deleteAll(
                 destDir = null,
                 policy = ConflictPolicy.KeepBoth,
                 cancelToken = cancelToken,
+                onCompletedPath = onDeletedPath,
             ) { p -> onProgress(p) }.getOrThrow()
         }
         mounted.forEachIndexed { index, path ->
@@ -1036,6 +1049,7 @@ private fun deleteAll(
             onProgress(TransferProgress("Deleting", label, 0L, 0L, index, mounted.size))
             SafTree.delete(context, uri, SafTree.parentDocumentUri(uri)).getOrThrow()
             deletedCount++
+            onDeletedPath(path)
             onProgress(TransferProgress("Deleting", label, 0L, 0L, index + 1, mounted.size))
         }
         deletedCount
@@ -1085,11 +1099,19 @@ private fun performTransferDetailed(
             return !isDir
         }
 
+        val destUriForNative = if (cut && destMounted) Uri.parse(dest) else null
         var totalBytes = 0L
         for (src in paths) {
             if (FileTransfer.isCancelled(cancelToken)) throw InterruptedException("Cancelled")
             val name = displayNameOf(context, src)
             if (isTopLevelSkippedFile(src, name)) continue
+            if (destUriForNative != null &&
+                SafStorage.isSaf(src) &&
+                name.lowercase() !in existingNames &&
+                SafTree.canNativeMove(context, Uri.parse(src), destUriForNative)
+            ) {
+                continue
+            }
             val itemBytes = if (SafStorage.isSaf(src)) {
                 SafTree.sizeOf(context, Uri.parse(src))
             } else {
@@ -1116,6 +1138,7 @@ private fun performTransferDetailed(
                 dest = dest,
                 policy = policy,
                 move = cut,
+                cancelToken = cancelToken,
                 onBytes = { delta ->
                     transferredBytes += delta
                     val now = System.currentTimeMillis()
@@ -1725,8 +1748,8 @@ fun FileManagerScreen(
         )
     }
 
-    fun startTransfer(paths: List<String>, cut: Boolean, dest: String) {
-        if (paths.isEmpty() || preparingTransfer) return
+    fun startTransfer(rawPaths: List<String>, cut: Boolean, dest: String) {
+        if (rawPaths.isEmpty() || preparingTransfer) return
         if (BackgroundFileOps.isBusy) {
             message = "Wait for the current file operation to finish."
             return
@@ -1735,7 +1758,24 @@ fun FileManagerScreen(
             message = "Choose a folder inside internal storage, mounted storage, or an elevated folder."
             return
         }
-        // Prevent copying/moving any folder into itself or its own subfolder up front
+        // Deduplicate overlapping ancestor/descendant paths so a subfolder isn't ripped out before its parent moves
+        val localRaw = rawPaths.filter { !SafStorage.isSaf(it) }
+        val safRaw = rawPaths.filter { SafStorage.isSaf(it) }
+        val dedupLocal = FileTransfer.deduplicateNestedLocalPaths(localRaw)
+        val dedupSaf = if (safRaw.size <= 1) {
+            safRaw
+        } else {
+            val safUris = safRaw.map { it to Uri.parse(it) }
+            safUris.filter { (raw, uri) ->
+                safUris.none { (otherRaw, otherUri) ->
+                    otherRaw != raw && SafTree.isSameOrDescendant(otherUri, uri)
+                }
+            }.map { it.first }
+        }
+        val paths = dedupLocal + dedupSaf
+        if (paths.isEmpty()) return
+
+        // Prevent copying/moving any folder into itself or its own subfolder (resolving /sdcard symlinks too)
         if (SafStorage.isSaf(dest)) {
             val destUri = Uri.parse(dest)
             val selfCopy = paths.any { SafStorage.isSaf(it) && SafTree.isSameOrDescendant(Uri.parse(it), destUri) }
@@ -1744,12 +1784,14 @@ fun FileManagerScreen(
                 return
             }
         } else {
-            val destNorm = File(dest).absoluteFile.toPath().normalize()
+            val destNorm = runCatching { File(dest).canonicalFile.toPath() }
+                .getOrElse { File(dest).absoluteFile.toPath().normalize() }
             val selfCopy = paths.any { p ->
                 if (SafStorage.isSaf(p)) false
                 else {
                     val srcFile = File(p)
-                    val srcNorm = srcFile.absoluteFile.toPath().normalize()
+                    val srcNorm = runCatching { srcFile.canonicalFile.toPath() }
+                        .getOrElse { srcFile.absoluteFile.toPath().normalize() }
                     (srcFile.isDirectory || PrivilegedFileAccess.supports(p)) && (destNorm == srcNorm || destNorm.startsWith(srcNorm))
                 }
             }
@@ -1819,7 +1861,17 @@ fun FileManagerScreen(
             } else if (scan.insufficientSpace) {
                 message = "Not enough free space here (need ${formatBytes(scan.requiredBytes)}, have ${formatBytes(scan.availableBytes)})."
             } else if (cut && (paths.any { SafStorage.isSaf(it) } || SafStorage.isSaf(dest))) {
-                pendingMovePlan = MoveSpacePlanRequest(paths, dest, pathTitle(context, dest), ConflictPolicy.KeepBoth)
+                val allNativeSafMove = SafStorage.isSaf(dest) &&
+                    paths.all { SafStorage.isSaf(it) } &&
+                    withContext(Dispatchers.IO) {
+                        val destUri = Uri.parse(dest)
+                        paths.all { SafTree.canNativeMove(context, Uri.parse(it), destUri) }
+                    }
+                if (allNativeSafMove) {
+                    runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
+                } else {
+                    pendingMovePlan = MoveSpacePlanRequest(paths, dest, pathTitle(context, dest), ConflictPolicy.KeepBoth)
+                }
             } else {
                 runTransfer(paths, cut, dest, ConflictPolicy.KeepBoth)
             }
@@ -1885,20 +1937,31 @@ fun FileManagerScreen(
             return
         }
         val cancelToken = FileTransfer.beginOperation()
-        val deletedSet = paths.toSet()
+        val actuallyDeleted = java.util.Collections.synchronizedSet(HashSet<String>())
         val initial = TransferProgress("Deleting", "", 0L, 0L, 0, paths.size)
         BackgroundFileOps.launch(
             context = context,
             initial = initial,
-            work = { onProgress -> deleteAll(context, paths, cancelToken, onProgress) },
+            work = { onProgress ->
+                deleteAll(
+                    context = context,
+                    paths = paths,
+                    cancelToken = cancelToken,
+                    onDeletedPath = { actuallyDeleted.add(it) },
+                    onProgress = onProgress,
+                )
+            },
             successMessage = { count -> "Deleted ${pluralItems(count)}." },
             cancelledMessage = "Delete cancelled.",
             onFinished = {
-                sel.selected.removeAll(deletedSet)
-                if (sel.selected.isEmpty()) sel.sourcePaneIndex = null
-                sel.clipboard?.let { clip ->
-                    val remaining = clip.paths.filterNot { it in deletedSet }
-                    sel.clipboard = if (remaining.isEmpty()) null else clip.copy(paths = remaining)
+                val removed = actuallyDeleted.toSet()
+                if (removed.isNotEmpty()) {
+                    sel.selected.removeAll(removed)
+                    if (sel.selected.isEmpty()) sel.sourcePaneIndex = null
+                    sel.clipboard?.let { clip ->
+                        val remaining = clip.paths.filterNot { it in removed }
+                        sel.clipboard = if (remaining.isEmpty()) null else clip.copy(paths = remaining)
+                    }
                 }
             },
         )
