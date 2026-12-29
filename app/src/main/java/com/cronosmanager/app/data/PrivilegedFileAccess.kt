@@ -476,12 +476,18 @@ object PrivilegedFileAccess {
             dest=${'$'}2
             action=${'$'}3
             policy=${'$'}4
+            while [ "${'$'}src" != "/" ] && [ "${'$'}{src%/}" != "${'$'}src" ]; do src=${'$'}{src%/}; done
+            while [ "${'$'}dest" != "/" ] && [ "${'$'}{dest%/}" != "${'$'}dest" ]; do dest=${'$'}{dest%/}; done
             name=${'$'}{src##*/}
+            if [ -z "${'$'}name" ] || [ "${'$'}name" = "/" ] || [ "${'$'}name" = "." ] || [ "${'$'}name" = ".." ]; then
+                echo "Invalid source path." >&2
+                exit 2
+            fi
             target="${'$'}dest/${'$'}name"
             merge_skip() {
                 s=${'$'}1
                 d=${'$'}2
-                mkdir -p "${'$'}d" || return 1
+                mkdir -p -- "${'$'}d" || return 1
                 for entry in "${'$'}s"/* "${'$'}s"/.[!.]* "${'$'}s"/..?*; do
                     [ -e "${'$'}entry" ] || [ -L "${'$'}entry" ] || continue
                     base=${'$'}{entry##*/}
@@ -491,23 +497,89 @@ object PrivilegedFileAccess {
                             ( merge_skip "${'$'}entry" "${'$'}dst" ) || return 1
                         elif [ ! -e "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
                             if [ "${'$'}action" = move ]; then
-                                mv "${'$'}entry" "${'$'}dst" || return 1
+                                mv -- "${'$'}entry" "${'$'}dst" || return 1
                             else
-                                cp -R "${'$'}entry" "${'$'}dst" || return 1
+                                cp -R -P -- "${'$'}entry" "${'$'}dst" || return 1
                             fi
                         fi
                     else
                         if [ ! -e "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
                             if [ "${'$'}action" = move ]; then
-                                mv "${'$'}entry" "${'$'}dst" || return 1
+                                mv -- "${'$'}entry" "${'$'}dst" || return 1
                             else
-                                cp -R "${'$'}entry" "${'$'}dst" || return 1
+                                cp -R -P -- "${'$'}entry" "${'$'}dst" || return 1
                             fi
                         fi
                     fi
                 done
                 if [ "${'$'}action" = move ]; then
-                    rmdir "${'$'}s" 2>/dev/null || true
+                    rmdir -- "${'$'}s" 2>/dev/null || true
+                fi
+                return 0
+            }
+            merge_replace() {
+                s=${'$'}1
+                d=${'$'}2
+                mkdir -p -- "${'$'}d" || return 1
+                for entry in "${'$'}s"/* "${'$'}s"/.[!.]* "${'$'}s"/..?*; do
+                    [ -e "${'$'}entry" ] || [ -L "${'$'}entry" ] || continue
+                    base=${'$'}{entry##*/}
+                    dst="${'$'}d/${'$'}base"
+                    if [ -d "${'$'}entry" ] && [ ! -L "${'$'}entry" ]; then
+                        if [ -d "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
+                            ( merge_replace "${'$'}entry" "${'$'}dst" ) || return ${'$'}?
+                        elif [ -e "${'$'}dst" ] || [ -L "${'$'}dst" ]; then
+                            echo "Cannot replace file with a folder — choose Keep both to rename." >&2
+                            return 6
+                        else
+                            if [ "${'$'}action" = move ]; then
+                                mv -- "${'$'}entry" "${'$'}dst" || return 1
+                            else
+                                cp -R -P -- "${'$'}entry" "${'$'}dst" || return 1
+                            fi
+                        fi
+                    else
+                        if [ -d "${'$'}dst" ] && [ ! -L "${'$'}dst" ]; then
+                            echo "Cannot replace folder with a file — choose Keep both to rename." >&2
+                            return 6
+                        elif [ -e "${'$'}dst" ] || [ -L "${'$'}dst" ]; then
+                            etmp="${'$'}d/.cronos-tmp-${'$'}${'$'}-${'$'}base"
+                            ebak="${'$'}d/.cronos-bak-${'$'}${'$'}-${'$'}base"
+                            rm -rf -- "${'$'}etmp" "${'$'}ebak"
+                            if [ "${'$'}action" = move ]; then
+                                mv -- "${'$'}entry" "${'$'}etmp" || { rm -rf -- "${'$'}etmp"; return 3; }
+                            else
+                                cp -R -P -- "${'$'}entry" "${'$'}etmp" || { rm -rf -- "${'$'}etmp"; return 3; }
+                            fi
+                            if ! mv -- "${'$'}dst" "${'$'}ebak"; then
+                                if [ "${'$'}action" = move ] && [ ! -e "${'$'}entry" ] && [ ! -L "${'$'}entry" ]; then
+                                    mv -- "${'$'}etmp" "${'$'}entry" || true
+                                else
+                                    rm -rf -- "${'$'}etmp"
+                                fi
+                                return 4
+                            fi
+                            if ! mv -- "${'$'}etmp" "${'$'}dst"; then
+                                mv -- "${'$'}ebak" "${'$'}dst" || true
+                                if [ "${'$'}action" = move ] && [ ! -e "${'$'}entry" ] && [ ! -L "${'$'}entry" ]; then
+                                    mv -- "${'$'}etmp" "${'$'}entry" || true
+                                else
+                                    rm -rf -- "${'$'}etmp"
+                                fi
+                                return 5
+                            fi
+                            rm -rf -- "${'$'}ebak"
+                        else
+                            if [ "${'$'}action" = move ]; then
+                                mv -- "${'$'}entry" "${'$'}dst" || return 1
+                            else
+                                cp -R -P -- "${'$'}entry" "${'$'}dst" || return 1
+                            fi
+                        fi
+                    fi
+                done
+                if [ "${'$'}action" = move ]; then
+                    rmdir -- "${'$'}s" 2>/dev/null || true
                 fi
                 return 0
             }
@@ -527,9 +599,9 @@ object PrivilegedFileAccess {
                         ;;
                     replace|merge)
                         if [ -d "${'$'}src" ] && [ -d "${'$'}target" ]; then
-                            cp -R "${'$'}src"/. "${'$'}target"/ || exit 3
-                            if [ "${'$'}action" = move ]; then rm -rf "${'$'}src" || exit 4; fi
-                            exit 0
+                            merge_replace "${'$'}src" "${'$'}target"
+                            rc=${'$'}?
+                            exit ${'$'}rc
                         fi
                         if [ -d "${'$'}src" ] && [ ! -d "${'$'}target" ]; then
                             echo "Cannot replace file with a folder — choose Keep both to rename." >&2
@@ -541,22 +613,30 @@ object PrivilegedFileAccess {
                         fi
                         tmp="${'$'}dest/.cronos-tmp-${'$'}${'$'}-${'$'}name"
                         bak="${'$'}dest/.cronos-bak-${'$'}${'$'}-${'$'}name"
-                        rm -rf "${'$'}tmp" "${'$'}bak"
+                        rm -rf -- "${'$'}tmp" "${'$'}bak"
                         if [ "${'$'}action" = move ]; then
-                            mv "${'$'}src" "${'$'}tmp" || { rm -rf "${'$'}tmp"; exit 3; }
+                            mv -- "${'$'}src" "${'$'}tmp" || { rm -rf -- "${'$'}tmp"; exit 3; }
                         else
-                            cp -R "${'$'}src" "${'$'}tmp" || { rm -rf "${'$'}tmp"; exit 3; }
+                            cp -R -P -- "${'$'}src" "${'$'}tmp" || { rm -rf -- "${'$'}tmp"; exit 3; }
                         fi
-                        if ! mv "${'$'}target" "${'$'}bak"; then
-                            if [ "${'$'}action" = move ] && [ ! -e "${'$'}src" ]; then mv "${'$'}tmp" "${'$'}src"; else rm -rf "${'$'}tmp"; fi
+                        if ! mv -- "${'$'}target" "${'$'}bak"; then
+                            if [ "${'$'}action" = move ] && [ ! -e "${'$'}src" ] && [ ! -L "${'$'}src" ]; then
+                                mv -- "${'$'}tmp" "${'$'}src" || true
+                            else
+                                rm -rf -- "${'$'}tmp"
+                            fi
                             exit 4
                         fi
-                        if ! mv "${'$'}tmp" "${'$'}target"; then
-                            mv "${'$'}bak" "${'$'}target"
-                            if [ "${'$'}action" = move ] && [ ! -e "${'$'}src" ]; then mv "${'$'}tmp" "${'$'}src"; else rm -rf "${'$'}tmp"; fi
+                        if ! mv -- "${'$'}tmp" "${'$'}target"; then
+                            mv -- "${'$'}bak" "${'$'}target" || true
+                            if [ "${'$'}action" = move ] && [ ! -e "${'$'}src" ] && [ ! -L "${'$'}src" ]; then
+                                mv -- "${'$'}tmp" "${'$'}src" || true
+                            else
+                                rm -rf -- "${'$'}tmp"
+                            fi
                             exit 5
                         fi
-                        rm -rf "${'$'}bak"
+                        rm -rf -- "${'$'}bak"
                         exit 0
                         ;;
                     keep)
@@ -578,8 +658,8 @@ object PrivilegedFileAccess {
                         ;;
                 esac
             fi
-            if [ "${'$'}action" = move ]; then mv "${'$'}src" "${'$'}target"
-            else cp -R "${'$'}src" "${'$'}target"; fi
+            if [ "${'$'}action" = move ]; then mv -- "${'$'}src" "${'$'}target"
+            else cp -R -P -- "${'$'}src" "${'$'}target"; fi
         """.trimIndent()
         return runScript(
             script,

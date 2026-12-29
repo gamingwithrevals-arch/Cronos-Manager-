@@ -1,5 +1,7 @@
 package com.cronosmanager.app.data
 
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -73,6 +75,221 @@ object SafTree {
             )
         }.getOrNull() ?: return false
         return cursor.use { it.moveToFirst() }
+    }
+
+    /** True when the SAF provider explicitly advertises `FLAG_SUPPORTS_MOVE` for [docUri]. */
+    fun supportsMove(context: Context, docUri: Uri): Boolean {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return false
+        return cursor.use { c ->
+            if (!c.moveToFirst() || c.isNull(0)) return@use false
+            val flags = runCatching { c.getInt(0) }.getOrDefault(0)
+            (flags and DocumentsContract.Document.FLAG_SUPPORTS_MOVE) != 0
+        }
+    }
+
+    /** True when the SAF provider explicitly advertises `FLAG_SUPPORTS_RENAME` for [docUri]. */
+    fun supportsRename(context: Context, docUri: Uri): Boolean {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_FLAGS),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return false
+        return cursor.use { c ->
+            if (!c.moveToFirst() || c.isNull(0)) return@use false
+            val flags = runCatching { c.getInt(0) }.getOrDefault(0)
+            (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME) != 0
+        }
+    }
+
+    /**
+     * True when [srcDocUri] can be atomically relocated into [destParentDocUri] via
+     * `DocumentsContract.moveDocument` (same provider authority, same SAF tree, valid parent,
+     * distinct parent, destination is a directory, not moving into self/descendant, and provider
+     * advertises `FLAG_SUPPORTS_MOVE`).
+     */
+    fun canNativeMove(context: Context, srcDocUri: Uri, destParentDocUri: Uri): Boolean {
+        val auth = srcDocUri.authority?.takeIf { it.isNotBlank() } ?: return false
+        if (auth != destParentDocUri.authority) return false
+        val srcTree = treeUriOf(srcDocUri) ?: return false
+        val destTree = treeUriOf(destParentDocUri) ?: return false
+        if (srcTree != destTree) return false
+        if (parentDocumentUri(srcDocUri) == null) return false
+        if (isSameParent(srcDocUri, destParentDocUri)) return false
+        if (isSameOrDescendant(srcDocUri, destParentDocUri)) return false
+        if (!isDirectory(context, destParentDocUri)) return false
+        return supportsMove(context, srcDocUri)
+    }
+
+    internal enum class NativeMoveResolution {
+        Succeeded,
+        RecoveredMovedAtDestination,
+        FallbackToStream,
+        SourceVanishedError,
+        PartialDestinationConflictError,
+        MetadataMismatchError,
+    }
+
+    /**
+     * Pure post-call state classifier after `DocumentsContract.moveDocument`:
+     * requires destination parent membership, source removal from old parent, and metadata
+     * (directory type + file byte size) agreement — never trusts `exists(movedUri)` alone.
+     */
+    internal fun resolveNativeMoveState(
+        returnedValidDest: Boolean,
+        srcStillInSourceParent: Boolean,
+        destChildNowExists: Boolean,
+        destMetadataMatches: Boolean = true,
+    ): NativeMoveResolution = when {
+        returnedValidDest && !srcStillInSourceParent && destMetadataMatches -> NativeMoveResolution.Succeeded
+        !srcStillInSourceParent && destChildNowExists && destMetadataMatches -> NativeMoveResolution.RecoveredMovedAtDestination
+        destChildNowExists && !destMetadataMatches -> NativeMoveResolution.MetadataMismatchError
+        !srcStillInSourceParent && !destChildNowExists -> NativeMoveResolution.SourceVanishedError
+        srcStillInSourceParent && destChildNowExists -> NativeMoveResolution.PartialDestinationConflictError
+        else -> NativeMoveResolution.FallbackToStream
+    }
+
+    internal enum class OverwriteCrashState {
+        Clean,
+        StagedTempOnlyOriginalIntact,
+        InterruptedBeforePromoteBothCopiesPreserved,
+        PromotedWithOrphanBackup,
+        OrphanBackupTargetMissing,
+        AmbiguousPreserveAll,
+    }
+
+    internal data class OverwriteRecoveryReport(
+        val targetName: String,
+        val state: OverwriteCrashState,
+        val targetPresent: Boolean,
+        val stagedNames: List<String>,
+        val backupNames: List<String>,
+    )
+
+    /**
+     * Non-destructive crash-state classifier for `.cronos-stage-<stamp>-<name>` and
+     * `.cronos-bak-<stamp>-<name>` artifacts left behind by process death (`SIGKILL`).
+     * Never deletes or overwrites any file automatically; preserves all copies when ambiguous.
+     */
+    internal fun inspectOverwriteArtifacts(entryNames: Collection<String>): List<OverwriteRecoveryReport> {
+        val nameSet = entryNames.toSet()
+        val stagedByTarget = LinkedHashMap<String, MutableList<String>>()
+        val backupByTarget = LinkedHashMap<String, MutableList<String>>()
+
+        fun extractTarget(name: String, prefix: String): String? {
+            if (!name.startsWith(prefix)) return null
+            val rest = name.removePrefix(prefix)
+            val dash = rest.indexOf('-')
+            if (dash <= 0 || dash >= rest.lastIndex) return null
+            val stamp = rest.substring(0, dash)
+            if (!stamp.all { it.isDigit() }) return null
+            return rest.substring(dash + 1).takeIf { it.isNotEmpty() }
+        }
+
+        for (entry in entryNames) {
+            extractTarget(entry, ".cronos-stage-")?.let { target ->
+                stagedByTarget.getOrPut(target) { ArrayList() }.add(entry)
+            }
+            extractTarget(entry, ".cronos-bak-")?.let { target ->
+                backupByTarget.getOrPut(target) { ArrayList() }.add(entry)
+            }
+        }
+
+        val affectedTargets = (stagedByTarget.keys + backupByTarget.keys).distinct()
+        return affectedTargets.map { target ->
+            val targetPresent = target in nameSet
+            val staged = stagedByTarget[target].orEmpty().sorted()
+            val backups = backupByTarget[target].orEmpty().sorted()
+            val state = when {
+                staged.size > 1 || backups.size > 1 -> OverwriteCrashState.AmbiguousPreserveAll
+                targetPresent && staged.isNotEmpty() && backups.isNotEmpty() -> OverwriteCrashState.AmbiguousPreserveAll
+                targetPresent && staged.size == 1 && backups.isEmpty() -> OverwriteCrashState.StagedTempOnlyOriginalIntact
+                !targetPresent && staged.size == 1 && backups.size == 1 -> OverwriteCrashState.InterruptedBeforePromoteBothCopiesPreserved
+                targetPresent && staged.isEmpty() && backups.size == 1 -> OverwriteCrashState.PromotedWithOrphanBackup
+                !targetPresent && staged.isEmpty() && backups.size == 1 -> OverwriteCrashState.OrphanBackupTargetMissing
+                else -> OverwriteCrashState.AmbiguousPreserveAll
+            }
+            OverwriteRecoveryReport(
+                targetName = target,
+                state = state,
+                targetPresent = targetPresent,
+                stagedNames = staged,
+                backupNames = backups,
+            )
+        }
+    }
+
+    /**
+     * Stage-first safe overwrite engine for SAF (and unit-testable with mock providers).
+     * Never truncates or deletes [existingId] before the replacement is 100% written & verified.
+     * Refuses the overwrite cleanly if the provider cannot safely rename documents.
+     */
+    internal fun <T : Any> executeSafeOverwrite(
+        targetName: String,
+        existingId: T,
+        providerSupportsRename: Boolean,
+        stagedName: String,
+        backupName: String,
+        createStaged: (String) -> T,
+        writeAndVerifyStaged: (T) -> Unit,
+        renameDoc: (T, String) -> T?,
+        docExists: (T) -> Boolean,
+        deleteDoc: (T) -> Unit,
+    ): T {
+        if (!providerSupportsRename) {
+            throw IllegalStateException(
+                "This storage provider does not support safe replacement of '$targetName' without risking the existing file. Choose Keep both, or remove it first.",
+            )
+        }
+        val staged = createStaged(stagedName)
+        try {
+            writeAndVerifyStaged(staged)
+            if (!docExists(staged)) {
+                throw IOException("Staged replacement for '$targetName' could not be verified.")
+            }
+        } catch (e: Throwable) {
+            runCatching { deleteDoc(staged) }
+            throw e
+        }
+
+        // Replacement is 100% verified on storage; now move existing aside into a recoverable backup.
+        val backup = runCatching { renameDoc(existingId, backupName) }.getOrNull()
+        if (backup == null) {
+            runCatching { deleteDoc(staged) }
+            throw IllegalStateException(
+                "This storage provider rejected safe replacement of '$targetName'. The original file was preserved.",
+            )
+        }
+
+        val promoted = runCatching { renameDoc(staged, targetName) }.getOrNull()
+        if (promoted == null || !docExists(promoted)) {
+            val restored = runCatching { renameDoc(backup, targetName) }.getOrNull()
+            if (restored != null && docExists(restored)) {
+                runCatching { deleteDoc(staged) }
+                throw IllegalStateException(
+                    "Could not finalize replacement for '$targetName'. The original file was restored.",
+                )
+            }
+            // Restore also failed: preserve BOTH backup and staged copies so zero data is ever lost.
+            throw IllegalStateException(
+                "Could not finalize '$targetName'; original is preserved at '$backupName' and replacement at '$stagedName'.",
+            )
+        }
+
+        // Promoted replacement is verified live; best-effort cleanup of backup.
+        runCatching { deleteDoc(backup) }
+        return promoted
     }
 
     fun parentDocumentUri(docUri: Uri): Uri? {
@@ -598,8 +815,13 @@ object SafTree {
                 onFile = onFile,
             )
         } catch (e: Throwable) {
-            for ((doc, parent) in createdDocs.asReversed()) {
-                runCatching { delete(context, doc, parent, checkCancel = false) }
+            // Only roll back created destination documents for COPY. During a shrink-in-place MOVE,
+            // already-transferred files have had their source deleted and MUST be preserved;
+            // any single in-flight incomplete file was already deleted in its inner catch block.
+            if (!move) {
+                for ((doc, parent) in createdDocs.asReversed()) {
+                    runCatching { delete(context, doc, parent, checkCancel = false) }
+                }
             }
             throw e
         }
@@ -639,8 +861,11 @@ object SafTree {
                 onFile = onFile,
             )
         } catch (e: Throwable) {
-            for ((doc, parent) in createdDocs.asReversed()) {
-                runCatching { delete(context, doc, parent, checkCancel = false) }
+            // Preserve all already-moved files on MOVE cancel/error; only COPY rolls back createdDocs.
+            if (!move) {
+                for ((doc, parent) in createdDocs.asReversed()) {
+                    runCatching { delete(context, doc, parent, checkCancel = false) }
+                }
             }
             throw e
         }
@@ -666,6 +891,79 @@ object SafTree {
         val srcDocUri = DocumentsContract.buildDocumentUriUsingTree(srcTreeUri, srcDocId)
         val existing = cachedChildren?.let { findChild(it, name) }
         var targetName = name
+
+        // Same-provider, same-tree SAF move with no destination conflict: try native relocation
+        // and verify actual destination parent membership, source removal, type, and byte size.
+        if (move && existing == null && srcParentDocUri != null && canNativeMove(context, srcDocUri, destParentDocUri)) {
+            val expectedSize = if (!isDirectory) queryDocumentSize(context, srcDocUri) else null
+            val movedUri: Uri? = try {
+                DocumentsContract.moveDocument(context.contentResolver, srcDocUri, srcParentDocUri, destParentDocUri)
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SecurityException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
+
+            val destNow = findChild(existingChildrenMap(context, destParentDocUri), name)
+            val srcChildInOldParent = findChild(existingChildrenMap(context, srcParentDocUri), name)
+            val srcStillInOldParent = srcChildInOldParent != null
+            val candidateUri: Uri? = when {
+                movedUri != null && destNow != null && (movedUri.toString() == destNow.path || isSameParent(movedUri, destParentDocUri)) -> movedUri
+                movedUri != null && isSameParent(movedUri, destParentDocUri) && exists(context, movedUri) -> movedUri
+                destNow != null -> Uri.parse(destNow.path)
+                else -> null
+            }
+            val destChildExists = destNow != null || candidateUri != null
+            val destMetadataMatches = if (candidateUri == null) {
+                false
+            } else {
+                val typeOk = if (destNow != null) destNow.directory == isDirectory else isDirectory(context, candidateUri) == isDirectory
+                val sizeOk = if (isDirectory || expectedSize == null) {
+                    true
+                } else {
+                    val actualSize = queryDocumentSize(context, candidateUri) ?: destNow?.size
+                    actualSize == expectedSize
+                }
+                typeOk && sizeOk
+            }
+            val returnedValidDest = movedUri != null &&
+                candidateUri != null &&
+                (destNow != null || isSameParent(movedUri, destParentDocUri))
+
+            when (
+                resolveNativeMoveState(
+                    returnedValidDest = returnedValidDest,
+                    srcStillInSourceParent = srcStillInOldParent,
+                    destChildNowExists = destChildExists,
+                    destMetadataMatches = destMetadataMatches,
+                )
+            ) {
+                NativeMoveResolution.Succeeded, NativeMoveResolution.RecoveredMovedAtDestination -> {
+                    val verifiedUri = candidateUri
+                        ?: throw IOException("Native SAF move completed ambiguously for '$name'.")
+                    onFile(name)
+                    cachedChildren?.put(targetName, FileItem(targetName, verifiedUri.toString(), isDirectory, expectedSize ?: 0L, 0L, false))
+                    return verifiedUri
+                }
+                NativeMoveResolution.MetadataMismatchError -> {
+                    throw IOException("Native SAF move verification failed for '$name' (destination type or size mismatch).")
+                }
+                NativeMoveResolution.SourceVanishedError -> {
+                    throw IOException("Native SAF move failed and source '$name' is no longer accessible.")
+                }
+                NativeMoveResolution.PartialDestinationConflictError -> {
+                    throw IOException("Native SAF move failed while both source and destination '$name' exist; refusing to overwrite or duplicate.")
+                }
+                NativeMoveResolution.FallbackToStream -> {
+                    // Verified source is still in its original parent and destination has no conflicting child.
+                }
+            }
+        }
 
         if (existing != null) {
             val existingUri = Uri.parse(existing.path)
@@ -725,7 +1023,7 @@ object SafTree {
                 val fallback = findChild(existingChildrenMap(context, destParentDocUri), targetName)
                 if (fallback != null && fallback.directory) Uri.parse(fallback.path) else throw err
             }
-            if (createdNewFolder) createdDocs.add(folder to destParentDocUri)
+            if (createdNewFolder && !move) createdDocs.add(folder to destParentDocUri)
             cachedChildren?.put(targetName, FileItem(targetName, folder.toString(), true, 0L, 0L, false))
             val subCache = if (createdNewFolder) HashMap<String, FileItem>() else existingChildrenMap(context, folder).toMutableMap()
             val children = list(context, srcTreeUri, srcDocId).getOrThrow()
@@ -740,7 +1038,7 @@ object SafTree {
         } else {
             onFile(name)
             val target = createFile(context, destParentDocUri, targetName).getOrThrow()
-            createdDocs.add(target to destParentDocUri)
+            if (!move) createdDocs.add(target to destParentDocUri)
             try {
                 writeDocToDoc(context, srcDocUri, target, buffer, onBytes)
             } catch (e: Throwable) {
@@ -753,6 +1051,22 @@ object SafTree {
         }
     }
 
+    private fun queryDocumentSize(context: Context, docUri: Uri): Long? {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_SIZE),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return null
+        return cursor.use { c ->
+            if (!c.moveToFirst() || c.isNull(0)) null
+            else runCatching { c.getLong(0) }.getOrNull()?.takeIf { it >= 0L }
+        }
+    }
+
     private fun overwriteDocFromDoc(
         context: Context,
         srcDocUri: Uri,
@@ -762,19 +1076,19 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): Uri {
-        val deleted = delete(context, existingUri, destParentDocUri).isSuccess
-        if (deleted) {
-            val fresh = createFile(context, destParentDocUri, targetName).getOrThrow()
-            try {
-                writeDocToDoc(context, srcDocUri, fresh, buffer, onBytes)
-            } catch (e: Throwable) {
-                runCatching { delete(context, fresh, destParentDocUri, checkCancel = false) }
-                throw e
-            }
-            return fresh
-        }
-        writeDocToDoc(context, srcDocUri, existingUri, buffer, onBytes)
-        return existingUri
+        val stamp = System.nanoTime()
+        return executeSafeOverwrite(
+            targetName = targetName,
+            existingId = existingUri,
+            providerSupportsRename = supportsRename(context, existingUri),
+            stagedName = ".cronos-stage-$stamp-$targetName",
+            backupName = ".cronos-bak-$stamp-$targetName",
+            createStaged = { name -> createFile(context, destParentDocUri, name).getOrThrow() },
+            writeAndVerifyStaged = { staged -> writeDocToDoc(context, srcDocUri, staged, buffer, onBytes) },
+            renameDoc = { uri, newName -> DocumentsContract.renameDocument(context.contentResolver, uri, newName) },
+            docExists = { uri -> exists(context, uri) },
+            deleteDoc = { uri -> delete(context, uri, destParentDocUri, checkCancel = false) },
+        )
     }
 
     private fun writeDocToDoc(
@@ -784,12 +1098,16 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ) {
-        openInput(context, srcDocUri).getOrThrow().use { input ->
+        val expectedSize = queryDocumentSize(context, srcDocUri)
+        val written = openInput(context, srcDocUri).getOrThrow().use { input ->
             openOutput(context, targetUri).getOrThrow().use { rawOut ->
                 BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
                     pump(input, output, buffer, onBytes)
                 }
             }
+        }
+        if (expectedSize != null && written != expectedSize) {
+            throw IOException("Incomplete SAF transfer (wrote $written of $expectedSize bytes).")
         }
     }
 
@@ -875,7 +1193,7 @@ object SafTree {
                 val fallback = findChild(existingChildrenMap(context, parentDocUri), targetName)
                 if (fallback != null && fallback.directory) Uri.parse(fallback.path) else throw err
             }
-            if (createdNewFolder) createdDocs.add(folder to parentDocUri)
+            if (createdNewFolder && !move) createdDocs.add(folder to parentDocUri)
             cachedChildren?.put(targetName, FileItem(targetName, folder.toString(), true, 0L, 0L, false))
             // Newly created folder starts empty — zero SAF IPC queries needed for its children!
             val subCache = if (createdNewFolder) HashMap<String, FileItem>() else existingChildrenMap(context, folder).toMutableMap()
@@ -889,7 +1207,7 @@ object SafTree {
         } else {
             onFile(source.name)
             val target = createFile(context, parentDocUri, targetName).getOrThrow()
-            createdDocs.add(target to parentDocUri)
+            if (!move) createdDocs.add(target to parentDocUri)
             try {
                 writeLocalToDoc(context, source, target, buffer, onBytes)
             } catch (e: Throwable) {
@@ -911,19 +1229,22 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): Uri {
-        val deleted = delete(context, existingUri, parentDocUri).isSuccess
-        if (deleted) {
-            val fresh = createFile(context, parentDocUri, targetName).getOrThrow()
-            try {
-                writeLocalToDoc(context, source, fresh, buffer, onBytes)
-            } catch (e: Throwable) {
-                runCatching { delete(context, fresh, parentDocUri, checkCancel = false) }
-                throw e
-            }
-            return fresh
+        if (!source.isFile || !source.canRead()) {
+            throw IOException("Cannot read source file ${source.name}.")
         }
-        writeLocalToDoc(context, source, existingUri, buffer, onBytes)
-        return existingUri
+        val stamp = System.nanoTime()
+        return executeSafeOverwrite(
+            targetName = targetName,
+            existingId = existingUri,
+            providerSupportsRename = supportsRename(context, existingUri),
+            stagedName = ".cronos-stage-$stamp-$targetName",
+            backupName = ".cronos-bak-$stamp-$targetName",
+            createStaged = { name -> createFile(context, parentDocUri, name).getOrThrow() },
+            writeAndVerifyStaged = { staged -> writeLocalToDoc(context, source, staged, buffer, onBytes) },
+            renameDoc = { uri, newName -> DocumentsContract.renameDocument(context.contentResolver, uri, newName) },
+            docExists = { uri -> exists(context, uri) },
+            deleteDoc = { uri -> delete(context, uri, parentDocUri, checkCancel = false) },
+        )
     }
 
     fun copyFromTree(
@@ -957,8 +1278,11 @@ object SafTree {
                 onFile = onFile,
             )
         } catch (e: Throwable) {
-            for (f in createdLocal.asReversed()) {
-                runCatching { f.deleteRecursively() }
+            // Preserve all already-moved destination files on MOVE cancel/error; only COPY rolls back.
+            if (!move) {
+                for (f in createdLocal.asReversed()) {
+                    runCatching { f.deleteRecursively() }
+                }
             }
             throw e
         }
@@ -1011,7 +1335,7 @@ object SafTree {
             if (!target.isDirectory && !target.mkdirs()) {
                 throw IllegalStateException("Could not create ${target.name} on the phone.")
             }
-            if (!existedBefore) createdLocal.add(target)
+            if (!existedBefore && !move) createdLocal.add(target)
             val children = list(context, treeUri, docId).getOrThrow()
             for (child in children) {
                 val childId = child.documentId ?: continue
@@ -1022,32 +1346,44 @@ object SafTree {
             }
         } else {
             onFile(name)
+            val expectedSize = queryDocumentSize(context, docUri)
             val part = File(target.parentFile, "${target.name}.${System.nanoTime()}.cronos-part")
             try {
-                openInput(context, docUri).getOrThrow().use { input ->
-                    BufferedOutputStream(FileOutputStream(part), WRITE_BUFFER_SIZE).use { output ->
-                        pump(input, output, buffer, onBytes)
+                val written = openInput(context, docUri).getOrThrow().use { input ->
+                    FileOutputStream(part).use { rawOut ->
+                        val count = BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
+                            pump(input, output, buffer, onBytes)
+                        }
+                        runCatching { rawOut.fd.sync() }
+                        count
                     }
+                }
+                val partLen = part.length()
+                if (partLen != written || (expectedSize != null && written != expectedSize)) {
+                    throw IOException("Incomplete download for $name (wrote $partLen bytes).")
                 }
                 if (target.exists()) {
                     val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
-                    val backedUp = target.renameTo(backup)
-                    if (!backedUp && !target.deleteRecursively()) {
-                        throw IllegalStateException("Could not replace ${target.name}.")
+                    if (!target.renameTo(backup)) {
+                        throw IllegalStateException("Could not safely replace ${target.name}; original file was preserved.")
                     }
                     if (!part.renameTo(target)) {
-                        if (backedUp) backup.renameTo(target)
-                        throw IllegalStateException("Could not finalize ${target.name}.")
+                        if (!backup.renameTo(target)) {
+                            throw IllegalStateException(
+                                "Could not finalize ${target.name}; original is preserved at ${backup.name}.",
+                            )
+                        }
+                        throw IllegalStateException("Could not finalize ${target.name}. The original was restored.")
                     }
-                    if (backedUp) runCatching { backup.deleteRecursively() }
+                    runCatching { backup.deleteRecursively() }
                 } else {
                     if (!part.renameTo(target)) {
                         throw IllegalStateException("Could not finalize ${target.name}.")
                     }
-                    createdLocal.add(target)
+                    if (!move) createdLocal.add(target)
                 }
             } catch (e: Throwable) {
-                part.delete()
+                runCatching { part.delete() }
                 throw e
             }
             if (move) delete(context, docUri, parentDocUri).getOrThrow()
@@ -1056,12 +1392,16 @@ object SafTree {
     }
 
     private fun writeLocalToDoc(context: Context, source: File, targetUri: Uri, buffer: ByteArray, onBytes: (Long) -> Unit) {
-        FileInputStream(source).use { input ->
+        val expectedSize = source.length().coerceAtLeast(0L)
+        val written = FileInputStream(source).use { input ->
             openOutput(context, targetUri).getOrThrow().use { rawOut ->
                 BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
                     pump(input, output, buffer, onBytes)
                 }
             }
+        }
+        if (written != expectedSize) {
+            throw IOException("Incomplete write for ${source.name} (wrote $written of $expectedSize bytes).")
         }
     }
 
@@ -1088,15 +1428,18 @@ object SafTree {
         }
     }
 
-    private fun pump(input: InputStream, output: OutputStream, buffer: ByteArray, onBytes: (Long) -> Unit) {
+    private fun pump(input: InputStream, output: OutputStream, buffer: ByteArray, onBytes: (Long) -> Unit): Long {
+        var total = 0L
         while (true) {
             if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
             val n = input.read(buffer)
             if (n < 0) break
             output.write(buffer, 0, n)
+            total += n.toLong()
             onBytes(n.toLong())
         }
         output.flush()
+        return total
     }
 
     private fun requireName(name: String) {

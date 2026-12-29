@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import java.nio.file.LinkOption
 import kotlinx.coroutines.CancellationException
 import java.io.BufferedOutputStream
 import java.io.File
@@ -162,21 +163,18 @@ object FileTransfer {
         val sampleMatches = ArrayList<String>(4)
         val sampleIncompatible = ArrayList<String>(4)
 
-        val sameStoreForAll = move && destDir.isDirectory &&
-            paths.all { p -> isSameFileStore(File(p), destDir) }
-
-        fun addSizeIfNeeded(f: File) {
-            if (!sameStoreForAll && f.isFile && !Files.isSymbolicLink(f.toPath())) {
-                requiredBytes += f.length().coerceAtLeast(0L)
+        fun addSizeIfNeeded(f: File, countBytes: Boolean) {
+            if (countBytes && f.isFile && !Files.isSymbolicLink(f.toPath())) {
+                requiredBytes = saturatingAdd(requiredBytes, f.length().coerceAtLeast(0L))
             }
         }
 
-        fun countNewTree(node: File) {
+        fun countNewTree(node: File, countBytes: Boolean) {
             if (capped) return
             if (Files.isSymbolicLink(node.toPath())) return
             if (node.isFile) {
                 newFiles++
-                addSizeIfNeeded(node)
+                addSizeIfNeeded(node, countBytes)
                 return
             }
             if (!node.isDirectory) return
@@ -188,12 +186,12 @@ object FileTransfer {
                 }
                 if (sub.isFile && !Files.isSymbolicLink(sub.toPath())) {
                     newFiles++
-                    addSizeIfNeeded(sub)
+                    addSizeIfNeeded(sub, countBytes)
                 }
             }
         }
 
-        fun scanDirPair(srcDir: File, dstDir: File, relPrefix: String) {
+        fun scanDirPair(srcDir: File, dstDir: File, relPrefix: String, countBytes: Boolean) {
             if (capped) return
             if (Files.isSymbolicLink(srcDir.toPath()) || Files.isSymbolicLink(dstDir.toPath())) {
                 allFolderOnFolder = false
@@ -213,12 +211,12 @@ object FileTransfer {
                 val matchedDstName = dstNames[child.name.lowercase()]
                 val dstChild = matchedDstName?.let { File(dstDir, it) }
                 if (dstChild == null || (!dstChild.exists() && !Files.isSymbolicLink(dstChild.toPath()))) {
-                    countNewTree(child)
+                    countNewTree(child, countBytes)
                 } else if (child.isDirectory && dstChild.isDirectory) {
-                    scanDirPair(child, dstChild, relPath)
+                    scanDirPair(child, dstChild, relPath, countBytes)
                 } else if (child.isFile && dstChild.isFile) {
                     matchingFiles++
-                    addSizeIfNeeded(child)
+                    addSizeIfNeeded(child, countBytes)
                     if (sampleMatches.size < 3) sampleMatches.add(relPath)
                 } else {
                     allFolderOnFolder = false
@@ -231,21 +229,28 @@ object FileTransfer {
         val destTopNames = destDir.list()?.associateBy { it.lowercase() }.orEmpty()
         for (rawPath in paths) {
             val src = File(rawPath)
+            val itemSameVol = move && destDir.isDirectory && isSameVolume(src, destDir)
+            val countBytes = !itemSameVol
             val matchedTop = destTopNames[src.name.lowercase()]
             val dst = matchedTop?.let { File(destDir, it) } ?: File(destDir, src.name)
             val collides = dst.exists() || Files.isSymbolicLink(dst.toPath())
             if (!collides) {
-                countNewTree(src)
+                // Non-conflicting same-volume moves relocate via O(1) rename with 0 additional bytes needed.
+                if (countBytes) {
+                    countNewTree(src, countBytes = true)
+                } else if (src.isFile) {
+                    newFiles++
+                }
                 continue
             }
             topConflicts.add(src.name)
             if (src.isDirectory && dst.isDirectory) {
                 hasFolders = true
-                scanDirPair(src, dst, src.name)
+                scanDirPair(src, dst, src.name, countBytes)
             } else if (src.isFile && dst.isFile) {
                 allFolderOnFolder = false
                 matchingFiles++
-                addSizeIfNeeded(src)
+                addSizeIfNeeded(src, countBytes)
                 if (sampleMatches.size < 3) sampleMatches.add(src.name)
             } else {
                 allFolderOnFolder = false
@@ -362,10 +367,10 @@ object FileTransfer {
                     failedItems = listOf(TransferFailure(dest.absolutePath, dest.name, "No write permission for ${dest.name}.")),
                 )
             }
-            val d = dest.absoluteFile.toPath().normalize()
+            val d = runCatching { dest.canonicalFile.toPath() }.getOrElse { dest.absoluteFile.toPath().normalize() }
             for (src in requestedSources) {
                 if (src.isDirectory) {
-                    val s = src.absoluteFile.toPath().normalize()
+                    val s = runCatching { src.canonicalFile.toPath() }.getOrElse { src.absoluteFile.toPath().normalize() }
                     if (d == s || d.startsWith(s)) {
                         return TransferSummary(
                             failedItems = listOf(TransferFailure(src.absolutePath, src.name, "A folder cannot be copied or moved into itself.")),
@@ -375,22 +380,27 @@ object FileTransfer {
             }
         }
 
-        val sameStoreMove = kind == TransferKind.Move &&
-            dest != null &&
-            requestedSources.all { src -> isSameFileStore(src, dest) }
+        val sameVolMovePaths = if (kind == TransferKind.Move && dest != null) {
+            requestedSources
+                .filter { src -> isSameVolume(src, dest) }
+                .mapTo(HashSet()) { it.absolutePath }
+        } else {
+            emptySet()
+        }
 
         val sourceSizes = HashMap<String, Long>(requestedSources.size)
         val total = try {
-            when {
-                kind == TransferKind.Delete || sameStoreMove -> 0L
+            when (kind) {
+                TransferKind.Delete -> 0L
                 else -> {
                     var sum = 0L
                     for (src in requestedSources) {
                         checkCancel(token)
+                        if (src.absolutePath in sameVolMovePaths) continue
                         if (src.exists() && !Files.isSymbolicLink(src.toPath())) {
                             val sz = sizeOfCancellable(src, token)
                             sourceSizes[src.absolutePath] = sz
-                            sum += sz
+                            sum = saturatingAdd(sum, sz)
                         }
                     }
                     sum
@@ -400,7 +410,7 @@ object FileTransfer {
             return TransferSummary(cancelled = true)
         }
 
-        if (dest != null && total > 0L && !sameStoreMove && policy != ConflictPolicy.Skip) {
+        if (dest != null && total > 0L && policy != ConflictPolicy.Skip) {
             val usable = runCatching { dest.usableSpace }.getOrDefault(-1L)
             if (usable >= 0L && total > usable) {
                 return TransferSummary(
@@ -651,6 +661,7 @@ object FileTransfer {
                             if (knownSize != null) tally.bytes += knownSize
                             tally.replacedFiles++
                         } else {
+                            if (move) ensureCopyFallbackSpace(src, dest, token)
                             copyFileAtomic(src, staged, tally, buffer, token, step, countAsReplaced = true, allowOverwrite = false)
                         }
                         swapReplace(staged, existing)
@@ -674,6 +685,7 @@ object FileTransfer {
                         tally.addedFiles += countFilesFast(target)
                         return true
                     }
+                    if (move) ensureCopyFallbackSpace(src, dest, token)
                     copyWithRollback(src, target, tally, buffer, token, step, overwrite = false, keepBoth = true, failures = failures)
                     if (move && failures.isEmpty()) {
                         deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
@@ -688,6 +700,7 @@ object FileTransfer {
             tally.addedFiles += countFilesFast(freshTarget)
             return true
         }
+        if (move) ensureCopyFallbackSpace(src, dest, token)
         copyWithRollback(src, freshTarget, tally, buffer, token, step, overwrite = true, keepBoth = false, failures = failures)
         if (move && failures.isEmpty()) {
             deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
@@ -747,6 +760,7 @@ object FileTransfer {
                     tally.addedFiles += countFilesFast(dstChild)
                     step(child.name)
                 } else {
+                    ensureCopyFallbackSpace(child, dst, token)
                     val childFailures = ArrayList<TransferFailure>()
                     copyWithRollback(child, dstChild, tally, buffer, token, step, overwrite = true, keepBoth = false, failures = childFailures)
                     if (childFailures.isEmpty()) {
@@ -775,6 +789,7 @@ object FileTransfer {
                         tally.replacedFiles++
                         step(child.name)
                     } else {
+                        ensureCopyFallbackSpace(child, dst, token)
                         copyFileAtomic(child, staged, tally, buffer, token, step, countAsReplaced = true, allowOverwrite = false)
                     }
                     swapReplace(staged, dstChild)
@@ -917,11 +932,14 @@ object FileTransfer {
         step(src.name)
         val part = File(parent, "${dst.name}.${System.nanoTime()}.cronos-part")
         try {
+            var expectedLen = 0L
+            var writtenLen = 0L
             FileInputStream(src).use { input ->
                 FileOutputStream(part).use { rawOut ->
                     val inCh = input.channel
                     val outCh = rawOut.channel
                     val totalLen = inCh.size()
+                    expectedLen = totalLen
                     var pos = 0L
                     var zeroCount = 0
                     var fallback = false
@@ -943,6 +961,7 @@ object FileTransfer {
                         } else {
                             zeroCount = 0
                             pos += sent
+                            writtenLen += sent
                             tally.bytes += sent
                             step(src.name)
                         }
@@ -956,13 +975,19 @@ object FileTransfer {
                                 val n = input.read(buffer)
                                 if (n < 0) break
                                 bufOut.write(buffer, 0, n)
+                                writtenLen += n
                                 tally.bytes += n
                                 step(src.name)
                             }
                             bufOut.flush()
                         }
                     }
+                    runCatching { rawOut.fd.sync() }
                 }
+            }
+            val actualLen = part.length()
+            if (writtenLen != expectedLen || actualLen != expectedLen) {
+                throw IOException("Incomplete write for ${src.name} (wrote $actualLen of $expectedLen bytes).")
             }
             var finalTarget = dst
             if (finalTarget.exists() || Files.isSymbolicLink(finalTarget.toPath())) {
@@ -1043,9 +1068,117 @@ object FileTransfer {
         step(f.name)
     }
 
-    private fun isSameFileStore(src: File, destDir: File): Boolean = runCatching {
-        Files.getFileStore(src.toPath()) == Files.getFileStore(destDir.toPath())
-    }.getOrDefault(false)
+    private fun ensureCopyFallbackSpace(src: File, destDir: File, token: AtomicBoolean) {
+        val usable = runCatching { destDir.usableSpace }.getOrDefault(-1L)
+        if (usable < 0L) return
+        val needed = sizeOfCancellable(src, token)
+        if (needed > usable) {
+            throw FatalDestinationException(
+                "Instant move was rejected by storage, and there is not enough free space for a copy fallback.",
+            )
+        }
+    }
+
+    /**
+     * Authoritative same-volume check for local moves:
+     * 1. Compares POSIX kernel `st_dev` via `Files.getAttribute(..., "unix:dev")` (uses `stat`/`lstat`
+     *    directly — never reads `/proc/mounts`, which fails under Android 11+ SELinux/FUSE).
+     * 2. Falls back to `Files.getFileStore` on non-POSIX filesystems (e.g. Windows JVM).
+     * 3. Falls back to canonical Android storage-mount-root comparison only if both fail.
+     */
+    internal fun saturatingAdd(a: Long, b: Long): Long {
+        if (a <= 0L) return b.coerceAtLeast(0L)
+        if (b <= 0L) return a
+        return if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
+    }
+
+    internal fun isSameVolume(src: File, destDir: File): Boolean {
+        val srcPath = src.toPath()
+        val srcIsLink = runCatching { Files.isSymbolicLink(srcPath) }.getOrDefault(false)
+        if ((!src.exists() && !srcIsLink) || !destDir.isDirectory) return false
+
+        val srcDev = runCatching {
+            val attr = if (srcIsLink) {
+                Files.getAttribute(srcPath, "unix:dev", LinkOption.NOFOLLOW_LINKS)
+            } else {
+                Files.getAttribute(srcPath, "unix:dev")
+            }
+            (attr as? Number)?.toLong()
+        }.getOrNull()
+        val destDev = runCatching {
+            (Files.getAttribute(destDir.toPath(), "unix:dev") as? Number)?.toLong()
+        }.getOrNull()
+        if (srcDev != null && destDev != null) {
+            return srcDev == destDev
+        }
+
+        val storeMatch = runCatching {
+            Files.getFileStore(srcPath) == Files.getFileStore(destDir.toPath())
+        }.getOrNull()
+        if (storeMatch != null) return storeMatch
+
+        val srcCanon = runCatching { src.canonicalPath }.getOrNull() ?: return false
+        val destCanon = runCatching { destDir.canonicalPath }.getOrNull() ?: return false
+        val srcRoot = storageMountRootOf(srcCanon) ?: return false
+        val destRoot = storageMountRootOf(destCanon) ?: return false
+        return srcRoot == destRoot
+    }
+
+    /**
+     * Classifies canonical Android filesystem paths into distinct mount roots.
+     * Keeps `/storage/emulated/<user>/Android/data` and `/obb` separate from shared internal
+     * storage and keeps each `/storage/<volume-id>` (SD card / USB OTG) distinct.
+     */
+    internal fun storageMountRootOf(canonicalPath: String): String? {
+        val norm = canonicalPath.trimEnd('/')
+        if (norm.isEmpty()) return null
+        if (norm == "/sdcard" || norm.startsWith("/sdcard/")) {
+            val suffix = norm.removePrefix("/sdcard")
+            return storageMountRootOf("/storage/emulated/0$suffix")
+        }
+        if (norm.startsWith("/storage/emulated/")) {
+            val rest = norm.removePrefix("/storage/emulated/")
+            val userId = rest.substringBefore('/')
+            if (userId.isEmpty()) return null
+            val base = "/storage/emulated/$userId"
+            return when {
+                norm == "$base/Android/data" || norm.startsWith("$base/Android/data/") -> "$base/Android/data"
+                norm == "$base/Android/obb" || norm.startsWith("$base/Android/obb/") -> "$base/Android/obb"
+                else -> base
+            }
+        }
+        if (norm.startsWith("/storage/")) {
+            val vol = norm.removePrefix("/storage/").substringBefore('/')
+            if (vol.isNotEmpty() && vol != "self") return "/storage/$vol"
+        }
+        if (norm == "/data" || norm.startsWith("/data/")) return "/data"
+        return null
+    }
+
+    /**
+     * Drops any selected local path whose ancestor directory is also in [paths], preventing
+     * overlapping copy/move operations from ripping a subfolder out of a parent before moving it.
+     */
+    internal fun deduplicateNestedLocalPaths(paths: List<String>): List<String> {
+        if (paths.size <= 1) return paths
+        val resolved = paths.map { raw ->
+            val norm = runCatching { File(raw).canonicalFile.toPath() }
+                .getOrElse { File(raw).absoluteFile.toPath().normalize() }
+            raw to norm
+        }
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<String>(paths.size)
+        for ((raw, norm) in resolved) {
+            val coveredByAncestor = resolved.any { (otherRaw, otherNorm) ->
+                otherNorm != norm && norm.startsWith(otherNorm) && File(otherRaw).isDirectory
+            }
+            val key = norm.toString()
+            if (!coveredByAncestor && seen.add(key)) {
+                result.add(raw)
+            }
+        }
+        return result
+    }
 
     private fun sizeOfCancellable(f: File, token: AtomicBoolean): Long {
         checkCancel(token)
@@ -1056,7 +1189,7 @@ object FileTransfer {
         for (item in f.walkTopDown().onEnter { dir -> !Files.isSymbolicLink(dir.toPath()) }) {
             if ((++visited and 0xFF) == 0) checkCancel(token)
             if (item.isFile && !Files.isSymbolicLink(item.toPath())) {
-                sum += item.length().coerceAtLeast(0L)
+                sum = saturatingAdd(sum, item.length().coerceAtLeast(0L))
             }
         }
         return sum
