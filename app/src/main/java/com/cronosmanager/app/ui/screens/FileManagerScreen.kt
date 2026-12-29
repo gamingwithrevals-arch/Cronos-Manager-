@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import com.cronosmanager.app.data.TransferSummary
 import com.cronosmanager.app.data.TransferFailure
 import com.cronosmanager.app.data.ConflictScan
@@ -503,11 +504,17 @@ private fun upTargetOf(pane: PaneState): String? {
     val path = pane.path
     if (SafStorage.isSaf(path)) {
         val uri = Uri.parse(path)
+        SafTree.parentDocumentUri(uri)?.toString()?.let { return it }
         val previous = pane.history.lastOrNull()
-        if (previous != null && SafStorage.isSaf(previous) && treeIdOf(Uri.parse(previous)) == treeIdOf(uri)) {
+        if (previous != null &&
+            previous != path &&
+            SafStorage.isSaf(previous) &&
+            treeIdOf(Uri.parse(previous)) == treeIdOf(uri) &&
+            !SafTree.isSameOrDescendant(uri, Uri.parse(previous))
+        ) {
             return previous
         }
-        return SafTree.parentDocumentUri(uri)?.toString()
+        return null
     }
     if (path == internalRoot()) return null
     if (!insideRoot(path) && !PrivilegedFileAccess.canUseElevatedAccess()) return null
@@ -517,7 +524,9 @@ private fun upTargetOf(pane: PaneState): String? {
 private fun PaneState.openFolder(target: String) {
     val prev = path
     val normTarget = target.trimEnd('/')
+    var jumpedUp = false
     if (!SafStorage.isSaf(prev) && !SafStorage.isSaf(target) && prev.startsWith("$normTarget/")) {
+        jumpedUp = true
         val childName = prev.removePrefix("$normTarget/").substringBefore('/')
         if (childName.isNotEmpty()) {
             lastExitedPath = "$normTarget/$childName"
@@ -525,10 +534,44 @@ private fun PaneState.openFolder(target: String) {
         } else {
             lastExitedPath = null
         }
+    } else if (SafStorage.isSaf(prev) && SafStorage.isSaf(target) && prev != target) {
+        val prevUri = Uri.parse(prev)
+        val targetUri = Uri.parse(target)
+        if (SafTree.isSameOrDescendant(targetUri, prevUri)) {
+            jumpedUp = true
+            val existingIdx = history.lastIndexOf(target)
+            if (existingIdx >= 0) {
+                while (history.size > existingIdx) {
+                    history.removeAt(history.lastIndex)
+                }
+            }
+            var cursor: Uri? = prevUri
+            var childUnderTarget: String? = null
+            var hops = 0
+            while (hops < 32) {
+                val curUri = cursor ?: break
+                val parent = SafTree.parentDocumentUri(curUri)
+                if (parent?.toString() == target) {
+                    childUnderTarget = curUri.toString()
+                    break
+                }
+                cursor = parent
+                hops++
+            }
+            val foundChild = childUnderTarget
+            if (foundChild != null) {
+                lastExitedPath = foundChild
+                lastExitedSeq++
+            } else {
+                lastExitedPath = null
+            }
+        } else {
+            lastExitedPath = null
+        }
     } else {
         lastExitedPath = null
     }
-    if (prev.isNotBlank() && prev != target) history.add(prev)
+    if (!jumpedUp && prev.isNotBlank() && prev != target) history.add(prev)
     category = null
     path = target
 }
@@ -1994,6 +2037,12 @@ fun FileManagerScreen(
                         root = root,
                         categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
                         fallbackTitle = pathTitle(context, activePane.path),
+                        removableVolumes = removableVolumes,
+                        mountLabels = mountLabels,
+                        removableVolumes = removableVolumes,
+                        mountLabels = mountLabels,
+                        removableVolumes = removableVolumes,
+                        mountLabels = mountLabels,
                         canGoUp = upTarget != null,
                         onUp = { up(activePane) },
                         onNavigate = { target -> navigate(activePane, target) },
@@ -3892,9 +3941,9 @@ private fun PaneView(
                                 Row(
                                     modifier = Modifier
                                         .animateItem(
-                                            fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                            fadeInSpec = null,
                                             placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
-                                            fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                            fadeOutSpec = null,
                                         )
                                         .fillMaxWidth()
                                         .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -4099,9 +4148,9 @@ private fun PaneView(
                                 item = item,
                                 selecting = sel.selecting,
                                 modifier = Modifier.animateItem(
-                                    fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                    fadeInSpec = null,
                                     placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
-                                    fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                    fadeOutSpec = null,
                                 ),
                                 checked = item.path in selectedSet,
                                 isNew = item.path in highlightSet,
@@ -4444,9 +4493,9 @@ private fun SearchPanel(
                     Row(
                         modifier = Modifier
                             .animateItem(
-                                fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                fadeInSpec = null,
                                 placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
-                                fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                fadeOutSpec = null,
                             )
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
@@ -4692,14 +4741,41 @@ private fun SearchBar(
 
 private data class PathCrumb(val label: String, val path: String)
 
-private fun buildBreadcrumbs(path: String, root: String): List<PathCrumb> {
-    if (SafStorage.isSaf(path)) return emptyList()
+private fun buildBreadcrumbs(
+    context: Context,
+    path: String,
+    root: String,
+    removableVolumes: List<ExternalVolumeInfo>,
+    mountLabels: Map<Uri, String>,
+): List<PathCrumb> {
+    if (SafStorage.isSaf(path)) {
+        val uri = Uri.parse(path)
+        val tree = treeUriOf(uri) ?: return emptyList()
+        val rootLabel = mountLabels[tree] ?: mountLabelOf(context, tree)
+        return SafTree.buildBreadcrumbs(uri, rootLabel).map { (segLabel, segUri) ->
+            PathCrumb(segLabel, segUri.toString())
+        }
+    }
     val crumbs = ArrayList<PathCrumb>()
+    val matchedVol = removableVolumes.firstOrNull { vol ->
+        path == vol.path || path.startsWith("${vol.path}/")
+    }
     if (path == root || path.startsWith("$root/")) {
         crumbs.add(PathCrumb("Internal", root))
         val rel = path.removePrefix(root).trim('/')
         if (rel.isNotEmpty()) {
             var acc = root
+            for (seg in rel.split('/')) {
+                if (seg.isEmpty()) continue
+                acc = "$acc/$seg"
+                crumbs.add(PathCrumb(seg, acc))
+            }
+        }
+    } else if (matchedVol != null) {
+        crumbs.add(PathCrumb(matchedVol.label, matchedVol.path))
+        val rel = path.removePrefix(matchedVol.path).trim('/')
+        if (rel.isNotEmpty()) {
+            var acc = matchedVol.path
             for (seg in rel.split('/')) {
                 if (seg.isEmpty()) continue
                 acc = "$acc/$seg"
@@ -4730,12 +4806,15 @@ private fun BreadcrumbBar(
     canGoUp: Boolean,
     onUp: () -> Unit,
     onNavigate: (String) -> Unit,
+    removableVolumes: List<ExternalVolumeInfo> = emptyList(),
+    mountLabels: Map<Uri, String> = emptyMap(),
     showBookmark: Boolean = false,
     bookmarked: Boolean = false,
     onToggleBookmark: (() -> Unit)? = null,
 ) {
-    val crumbs = remember(path, root, categoryLabel) {
-        if (categoryLabel != null) emptyList() else buildBreadcrumbs(path, root)
+    val context = LocalContext.current
+    val crumbs = remember(path, root, categoryLabel, removableVolumes, mountLabels) {
+        if (categoryLabel != null) emptyList() else buildBreadcrumbs(context, path, root, removableVolumes, mountLabels)
     }
     val rowState = rememberLazyListState()
     LaunchedEffect(crumbs.size, path) {
@@ -4776,14 +4855,21 @@ private fun BreadcrumbBar(
             Spacer(Modifier.width(7.dp))
         }
         if (crumbs.isEmpty()) {
+            val fallbackScroll = rememberScrollState()
+            val fallbackText = categoryLabel ?: fallbackTitle
+            LaunchedEffect(fallbackText) {
+                fallbackScroll.scrollTo(fallbackScroll.maxValue)
+            }
             Text(
-                text = categoryLabel ?: fallbackTitle,
+                text = fallbackText,
                 style = MaterialTheme.typography.labelMedium,
                 color = TextPrimary,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                softWrap = false,
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(fallbackScroll),
             )
         } else {
             LazyRow(
@@ -4795,9 +4881,9 @@ private fun BreadcrumbBar(
                     val isLast = idx == crumbs.lastIndex
                     Row(
                         modifier = Modifier.animateItem(
-                            fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                            fadeInSpec = null,
                             placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
-                            fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                            fadeOutSpec = null,
                         ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

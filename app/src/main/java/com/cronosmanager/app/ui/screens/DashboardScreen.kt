@@ -800,9 +800,9 @@ private fun DashboardSearchOverlay(
                             Row(
                                 modifier = Modifier
                                     .animateItem(
-                                        fadeInSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                        fadeInSpec = null,
                                         placementSpec = if (MotionPrefs.enabled) CronosMotion.iosPlacementSpring() else null,
-                                        fadeOutSpec = if (MotionPrefs.enabled) CronosMotion.fastTween() else null,
+                                        fadeOutSpec = null,
                                     )
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
