@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import kotlinx.coroutines.CancellationException
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -484,7 +485,11 @@ object FileTransfer {
             } catch (fatal: FatalDestinationException) {
                 failures.add(TransferFailure(src.absolutePath, src.name, fatal.message ?: "Destination storage error."))
                 break
-            } catch (err: Throwable) {
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Error) {
+                throw err
+            } catch (err: Exception) {
                 val msg = friendlyErrorMessage(err)
                 failures.add(TransferFailure(src.absolutePath, src.name, msg))
                 if (isNoSpaceError(err)) break
@@ -568,7 +573,11 @@ object FileTransfer {
                     failedItems = failures,
                     cancelled = true,
                 )
-            } catch (err: Throwable) {
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Error) {
+                throw err
+            } catch (err: Exception) {
                 failures.add(TransferFailure(source.absolutePath, source.name, friendlyErrorMessage(err)))
             }
             onProgress(TransferProgress(title, source.name, 0L, 0L, index + 1, requestedSources.size))

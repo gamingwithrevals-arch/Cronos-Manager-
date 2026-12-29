@@ -56,21 +56,24 @@ object FileSort {
     private val byDateDesc = byDate.reversed().then(byName)
 
     private val byType = Comparator<FileItem> { a, b ->
-        naturalCompare(extensionOf(a.name), extensionOf(b.name))
+        naturalCompareSlice(a.name, extensionStart(a.name), b.name, extensionStart(b.name))
     }
     private val byTypeAsc = byType.then(byName)
     private val byTypeDesc = byType.reversed().then(byName)
 
-    private fun extensionOf(name: String): String {
+    private fun extensionStart(name: String): Int {
         val dot = name.lastIndexOf('.')
-        return if (dot < 0 || dot == name.lastIndex) "" else name.substring(dot + 1)
+        return if (dot < 0 || dot == name.lastIndex) name.length else dot + 1
     }
 
-    fun naturalCompare(first: String, second: String): Int {
+    fun naturalCompare(first: String, second: String): Int =
+        naturalCompareSlice(first, 0, second, 0)
+
+    fun naturalCompareSlice(first: String, startFirst: Int, second: String, startSecond: Int): Int {
         val lenX = first.length
         val lenY = second.length
-        var i = 0
-        var j = 0
+        var i = startFirst
+        var j = startSecond
         while (i < lenX && j < lenY) {
             val cx = first[i]
             val cy = second[j]

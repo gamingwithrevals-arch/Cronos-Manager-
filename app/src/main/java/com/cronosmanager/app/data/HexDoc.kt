@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import java.util.concurrent.atomic.AtomicBoolean
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -143,7 +144,10 @@ class HexDoc private constructor(
         return -1
     }
 
+    private val closed = AtomicBoolean(false)
+
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
         closeables.forEach { runCatching { it.close() } }
     }
 
@@ -210,20 +214,53 @@ class HexDoc private constructor(
             val f = path?.let { File(it) }?.takeIf { it.isFile && it.canRead() }
             if (f != null) {
                 val raf = if (allowWrite && f.canWrite()) runCatching { RandomAccessFile(f, "rw") }.getOrNull() else null
-                if (raf != null) return HexDoc(raf.channel, raf.channel, listOf(raf), raf.length())
+                if (raf != null) {
+                    return try {
+                        HexDoc(raf.channel, raf.channel, listOf(raf), raf.length())
+                    } catch (err: Throwable) {
+                        runCatching { raf.close() }
+                        throw err
+                    }
+                }
                 val ro = RandomAccessFile(f, "r")
-                return HexDoc(ro.channel, null, listOf(ro), ro.length())
+                return try {
+                    HexDoc(ro.channel, null, listOf(ro), ro.length())
+                } catch (err: Throwable) {
+                    runCatching { ro.close() }
+                    throw err
+                }
             }
             requireNotNull(uri) { "The file couldn't be opened." }
             val cr = context.contentResolver
             // "rw" never truncates (that is "rwt"), so a write grant edits the bytes in place.
             val rw = if (allowWrite) runCatching { cr.openFileDescriptor(uri, "rw") }.getOrNull() else null
-            val pfd: ParcelFileDescriptor = rw ?: cr.openFileDescriptor(uri, "r") ?: throw IOException("The file couldn't be opened.")
-            val size = pfd.statSize
-            if (size < 0) { pfd.close(); throw IOException("This file can only be read from start to end, not opened in the hex editor.") }
-            val input = FileInputStream(pfd.fileDescriptor)
-            val output = if (rw != null) FileOutputStream(pfd.fileDescriptor) else null
-            return HexDoc(input.channel, output?.channel, listOfNotNull(input, output, pfd), size)
+            val readPfd: ParcelFileDescriptor = rw ?: cr.openFileDescriptor(uri, "r") ?: throw IOException("The file couldn't be opened.")
+            var writePfd: ParcelFileDescriptor? = null
+            var input: FileInputStream? = null
+            var output: FileOutputStream? = null
+            try {
+                val size = readPfd.statSize
+                if (size < 0) {
+                    throw IOException("This file can only be read from start to end, not opened in the hex editor.")
+                }
+                // Duplicate descriptor so reader and writer own independent OS fds and each AutoClose*
+                // stream releases its own ParcelFileDescriptor exactly once without double-close or EBADF.
+                if (rw != null) {
+                    writePfd = readPfd.dup()
+                }
+                val inStream = ParcelFileDescriptor.AutoCloseInputStream(readPfd)
+                input = inStream
+                val outStream = writePfd?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+                output = outStream
+                return HexDoc(inStream.channel, outStream?.channel, listOfNotNull(inStream, outStream), size)
+            } catch (err: Throwable) {
+                val outToClose = output
+                val wPfdToClose = writePfd
+                val inToClose = input
+                if (outToClose != null) runCatching { outToClose.close() } else runCatching { wPfdToClose?.close() }
+                if (inToClose != null) runCatching { inToClose.close() } else runCatching { readPfd.close() }
+                throw err
+            }
         }
     }
 }
