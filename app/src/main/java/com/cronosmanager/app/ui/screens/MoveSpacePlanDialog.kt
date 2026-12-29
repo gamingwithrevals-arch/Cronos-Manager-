@@ -469,7 +469,7 @@ private suspend fun calculateMoveSpaceStats(
             if (PrivilegedFileAccess.supports(src) && !f.canRead()) {
                 val quick = PrivilegedFileAccess.quickDetails(src)
                     ?: throw IllegalStateException("Could not inspect protected item ${f.name} to estimate space.")
-                if (quick.directory) {
+                if (quick.isDirectory) {
                     val m = PrivilegedFileAccess.measureFolder(src)
                         ?: throw IllegalStateException("Could not measure protected folder ${f.name} to estimate space.")
                     totalBytes = FileTransfer.saturatingAdd(totalBytes, m.bytes.coerceAtLeast(0L))
