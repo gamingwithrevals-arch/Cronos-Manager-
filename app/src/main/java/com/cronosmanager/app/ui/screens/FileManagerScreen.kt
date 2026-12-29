@@ -1582,10 +1582,11 @@ fun FileManagerScreen(
                 )
             },
             formatSummary = { summary -> summary.formatMessage(transferKind) },
-            onFinished = {
+            onFinished = { summary ->
                 sel.clipboard?.let { clip ->
-                    if (completedPaths.isNotEmpty()) {
-                        val remaining = clip.paths.filterNot { it in completedPaths }
+                    val toClear = if (summary.isFullSuccess) paths.toSet() else completedPaths
+                    if (toClear.isNotEmpty()) {
+                        val remaining = clip.paths.filterNot { it in toClear }
                         sel.clipboard = if (remaining.isEmpty()) null else clip.copy(paths = remaining)
                     }
                 }
@@ -2039,10 +2040,6 @@ fun FileManagerScreen(
                         fallbackTitle = pathTitle(context, activePane.path),
                         removableVolumes = removableVolumes,
                         mountLabels = mountLabels,
-                        removableVolumes = removableVolumes,
-                        mountLabels = mountLabels,
-                        removableVolumes = removableVolumes,
-                        mountLabels = mountLabels,
                         canGoUp = upTarget != null,
                         onUp = { up(activePane) },
                         onNavigate = { target -> navigate(activePane, target) },
@@ -2074,6 +2071,8 @@ fun FileManagerScreen(
                                 root = root,
                                 categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
                                 fallbackTitle = pathTitle(context, activePane.path),
+                                removableVolumes = removableVolumes,
+                                mountLabels = mountLabels,
                                 canGoUp = upTarget != null,
                                 onUp = { up(activePane) },
                                 onNavigate = { target -> navigate(activePane, target) },
@@ -2109,6 +2108,8 @@ fun FileManagerScreen(
                         root = root,
                         categoryLabel = activePane.category?.let { "All ${it.label.lowercase()}" },
                         fallbackTitle = pathTitle(context, activePane.path),
+                        removableVolumes = removableVolumes,
+                        mountLabels = mountLabels,
                         canGoUp = upTarget != null,
                         onUp = { up(activePane) },
                         onNavigate = { target -> navigate(activePane, target) },
