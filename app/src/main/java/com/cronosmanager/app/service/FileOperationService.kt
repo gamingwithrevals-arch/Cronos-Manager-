@@ -1,5 +1,6 @@
 package com.cronosmanager.app.service
 
+import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.data.TransferSummary
 import com.cronosmanager.app.data.TransferFailure
 import com.cronosmanager.app.data.FileTransfer
@@ -219,7 +220,11 @@ object BackgroundFileOps {
                         FileOperationService.updateProgress(appContext, progress)
                     }
                 }
-            } catch (err: Throwable) {
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Error) {
+                throw err
+            } catch (err: Exception) {
                 Result.failure(err)
             } finally {
                 serviceTimer.cancel()
@@ -280,7 +285,11 @@ object BackgroundFileOps {
                 }
             } catch (_: InterruptedException) {
                 TransferSummary(cancelled = true)
-            } catch (err: Throwable) {
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Error) {
+                throw err
+            } catch (err: Exception) {
                 TransferSummary(
                     failedItems = listOf(TransferFailure("", initial.title, err.message ?: "Operation failed.")),
                 )

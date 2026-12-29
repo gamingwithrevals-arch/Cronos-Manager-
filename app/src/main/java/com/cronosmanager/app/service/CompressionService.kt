@@ -1,5 +1,6 @@
 package com.cronosmanager.app.service
 
+import kotlinx.coroutines.CancellationException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -166,7 +167,14 @@ object BackgroundCompression {
                         message = err.message ?: "Compression failed."
                     },
                 )
-            } catch (err: Throwable) {
+            } catch (err: CancellationException) {
+                message = "Compression cancelled."
+                throw err
+            } catch (err: Error) {
+                isError = true
+                message = err.message ?: "Compression failed."
+                throw err
+            } catch (err: Exception) {
                 isError = true
                 message = err.message ?: "Compression failed."
             } finally {
