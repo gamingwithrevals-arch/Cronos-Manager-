@@ -1,5 +1,11 @@
 package com.cronosmanager.app.ui.viewer
 
+import kotlinx.coroutines.CancellationException
+import android.net.Uri
+import java.io.ByteArrayInputStream
+import com.cronosmanager.app.docs.DocSandbox
+import androidx.compose.runtime.rememberUpdatedState
+import android.webkit.WebResourceResponse
 import com.cronosmanager.app.docs.EpubConverter
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -178,15 +184,17 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
         error = null
         val prevDir = bundle?.cacheDir
         val loaded = withContext(Dispatchers.IO) {
-            runCatching {
+            var workDir: File? = null
+            try {
                 if (!file.isFile) throw IllegalStateException("Document file not found.")
                 val kind = DocFormats.kindOf(file.name, null)
                     ?: throw IllegalStateException("Unsupported document format.")
                 if (kind == DocKind.LEGACY_OFFICE) {
                     throw IllegalStateException("Legacy binary Office format (.doc/.xls/.ppt) — open with an Office app.")
                 }
-                val workDir = File(context.cacheDir, "doc_view_${System.currentTimeMillis()}").apply { mkdirs() }
-                val assets = DirAssets(workDir)
+                val dir = File(context.cacheDir, "doc_view_${System.nanoTime()}").apply { mkdirs() }
+                workDir = dir
+                val assets = DirAssets(dir)
                 val converted = DocConverter.convert(file, kind, file.name, assets)
                 val wide = kind == DocKind.XLSX || kind == DocKind.ODS || kind == DocKind.CSV || kind == DocKind.TSV
                 val pageFiles = converted.pages.mapIndexed { idx, page ->
@@ -196,15 +204,23 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                         notes = if (idx == 0) converted.notes else emptyList(),
                         wide = wide,
                     )
-                    File(workDir, EpubConverter.pageFile(idx)).also { it.writeText(html, Charsets.UTF_8) }
+                    File(dir, EpubConverter.pageFile(idx)).also { it.writeText(html, Charsets.UTF_8) }
                 }
-                ConvertedDocBundle(converted, workDir, pageFiles, file.length())
+                Result.success(ConvertedDocBundle(converted, dir, pageFiles, file.length()))
+            } catch (e: CancellationException) {
+                workDir?.let { runCatching { it.deleteRecursively() } }
+                throw e
+            } catch (e: Exception) {
+                workDir?.let { runCatching { it.deleteRecursively() } }
+                Result.failure(e)
             }
         }
-        prevDir?.let { runCatching { it.deleteRecursively() } }
         loaded.onSuccess {
             bundle = it
             activePage = activePage.coerceIn(0, (it.pageFiles.size - 1).coerceAtLeast(0))
+            if (prevDir != null && prevDir != it.cacheDir) {
+                withContext(Dispatchers.IO) { runCatching { prevDir.deleteRecursively() } }
+            }
         }.onFailure { err ->
             CrashLog.record("DocumentViewer", err)
             error = err.message ?: "Could not open this document."
@@ -322,10 +338,9 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                     val curFile = curBundle?.pageFiles?.getOrNull(activePage)
                     if (curBundle != null && curFile != null) {
                         val anchorSuffix = activeAnchor?.takeIf { it.isNotBlank() }?.let { "#$it" }.orEmpty()
-                        val targetUrl = "file://${curFile.absolutePath}$anchorSuffix"
+                        val targetUrl = "${Uri.fromFile(curFile)}$anchorSuffix"
                         val bgArgb = pageBg.toArgb()
-                        val allowedRoot = curBundle.cacheDir.absolutePath
-                        val pageFilesSnapshot = curBundle.pageFiles
+                        val latestBundle by rememberUpdatedState(curBundle)
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { ctx ->
@@ -334,6 +349,10 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                                     settings.javaScriptEnabled = false
                                     settings.allowFileAccess = true
                                     settings.allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowUniversalAccessFromFileURLs = false
                                     settings.blockNetworkLoads = true
                                     settings.builtInZoomControls = true
                                     settings.displayZoomControls = false
@@ -341,20 +360,39 @@ private fun DocumentViewerScreen(path: String, onBack: () -> Unit) {
                                     settings.useWideViewPort = true
                                     settings.defaultTextEncodingName = "utf-8"
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldInterceptRequest(
+                                            view: WebView,
+                                            req: WebResourceRequest,
+                                        ): WebResourceResponse? {
+                                            val u = req.url ?: return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                            val scheme = u.scheme?.lowercase()
+                                            if (scheme == "file") {
+                                                val allowed = DocSandbox.resolveAllowedFile(u.toString(), latestBundle.cacheDir)
+                                                if (allowed == null) {
+                                                    return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                                }
+                                            } else if (scheme == "content") {
+                                                return WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                            }
+                                            return null
+                                        }
+
                                         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
-                                            val u = req.url
-                                            return when (u.scheme) {
+                                            val u = req.url ?: return true
+                                            return when (u.scheme?.lowercase()) {
                                                 "file" -> {
-                                                    val p = u.path.orEmpty()
-                                                    if (!p.startsWith(allowedRoot)) return true
-                                                    val matchedIdx = pageFilesSnapshot.indexOfFirst { it.absolutePath == p }
+                                                    val activeB = latestBundle
+                                                    val allowed = DocSandbox.resolveAllowedFile(u.toString(), activeB.cacheDir) ?: return true
+                                                    val matchedIdx = activeB.pageFiles.indexOfFirst {
+                                                        runCatching { it.canonicalPath }.getOrNull() == allowed.path
+                                                    }
                                                     if (matchedIdx >= 0) {
                                                         activePage = matchedIdx
                                                         activeAnchor = u.fragment
                                                     }
                                                     false
                                                 }
-                                                "about", "data" -> false
+                                                "about" -> !u.toString().equals("about:blank", ignoreCase = true)
                                                 "http", "https", "mailto", "tel" -> {
                                                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                                                     true
