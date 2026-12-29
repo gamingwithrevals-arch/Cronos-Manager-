@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data.dmg
 
+import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.util.isUdifDmgFile
 import com.cronosmanager.app.util.isArchive
 import com.cronosmanager.app.data.FileOperations
@@ -80,8 +81,14 @@ object DmgArchiveEngine {
         block()
     } catch (e: EngineException) {
         throw e
-    } catch (e: Throwable) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Error) {
+        throw e
+    } catch (e: Exception) {
         val root = if (e is ExecutionException) e.cause ?: e else e
+        if (root is CancellationException) throw root
+        if (root is Error) throw root
         if (root is EngineException) throw root
         throw EngineException("DMG_ERROR", root.message ?: "Could not read this macOS DMG image.")
     }

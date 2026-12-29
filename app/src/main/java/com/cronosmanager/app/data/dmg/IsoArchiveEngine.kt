@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data.dmg
 
+import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.util.isIso9660File
 import com.cronosmanager.app.util.isArchive
 import com.cronosmanager.app.data.FileOperations
@@ -61,7 +62,11 @@ object IsoArchiveEngine {
         block()
     } catch (e: EngineException) {
         throw e
-    } catch (e: Throwable) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Error) {
+        throw e
+    } catch (e: Exception) {
         throw EngineException("ISO_ERROR", e.message ?: "Could not read this ISO image.")
     }
 
