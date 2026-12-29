@@ -1,5 +1,7 @@
 package com.cronosmanager.app
 
+import com.cronosmanager.app.util.clearArchiveSignatureCache
+import com.cronosmanager.app.ui.screens.clearFolderSizeCache
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.data.StorageAnalyzerCache
 import com.cronosmanager.app.data.FileScan
@@ -33,6 +35,8 @@ class CronosManagerApplication : Application() {
             if (evictAll) {
                 FileScan.clearCaches()
                 StorageAnalyzerCache.invalidate()
+                clearFolderSizeCache()
+                clearArchiveSignatureCache()
             }
         }
     }
@@ -43,6 +47,8 @@ class CronosManagerApplication : Application() {
         InstalledApps.trimIconCache(evictAll = true)
         FileScan.clearCaches()
         StorageAnalyzerCache.invalidate()
+        clearFolderSizeCache()
+        clearArchiveSignatureCache()
     }
 
     private fun sweepOrphanedTempFiles() {
