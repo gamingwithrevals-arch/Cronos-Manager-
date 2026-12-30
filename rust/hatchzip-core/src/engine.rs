@@ -44,8 +44,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
@@ -2843,6 +2843,85 @@ fn not_the_same(what: &str, clean: bool) -> anyhow::Error {
     )
 }
 
+/// Per-batch cache of verified existing parent directories so extracting thousands of
+/// files into the same folder avoids redundant `create_dir_all` metadata round trips
+/// (especially costly over Android FUSE). Always recovers safely if a directory is
+/// removed externally mid-batch.
+#[derive(Default)]
+pub(crate) struct DirCache(RwLock<HashSet<PathBuf>>);
+
+impl DirCache {
+    pub(crate) fn note(&self, dir: &Path) {
+        if dir.as_os_str().is_empty() {
+            return;
+        }
+        if self
+            .0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(dir)
+        {
+            return;
+        }
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.to_path_buf());
+    }
+
+    pub(crate) fn ensure(&self, dir: &Path) -> io::Result<()> {
+        if dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if self
+            .0
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(dir)
+        {
+            return Ok(());
+        }
+        fs::create_dir_all(dir)?;
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.to_path_buf());
+        Ok(())
+    }
+
+    pub(crate) fn evict(&self, dir: &Path) {
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(dir);
+    }
+
+    pub(crate) fn create_part_in(&self, part: &Path) -> Result<File> {
+        let parent = part.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(dir) = parent {
+            self.ensure(dir)?;
+        }
+        match create_part(part) {
+            Ok(file) => Ok(file),
+            Err(e) if parent.is_some() && is_not_found(&e) => {
+                if let Some(dir) = parent {
+                    self.evict(dir);
+                    self.ensure(dir)?;
+                }
+                create_part(part)
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn is_not_found(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<io::Error>()
+            .is_some_and(|ioe| ioe.kind() == io::ErrorKind::NotFound)
+    })
+}
+
 /// Creates the part file a new file is first written to. Whatever is
 /// already at that name was not made by this run: a file there is someone
 /// else's to keep, and a link there would send the data wherever it points.
@@ -3576,17 +3655,27 @@ impl Run<'_> {
                 // The writers count progress, and the stream needs `self`
                 // whole: the counter is lent to both for the stream.
                 let on_bytes = std::mem::replace(&mut self.progress.on_bytes, Box::new(|_| {}));
+                let dir_cache = DirCache::default();
                 let width = self.stream_writers(next, &out);
                 let extracted = match width {
-                    0 => self.stream_solid(next, walk, reclaims, &out, None, &*on_bytes),
+                    0 => self.stream_solid(next, walk, reclaims, &out, None, &dir_cache, &*on_bytes),
                     _ => writers::run(
                         width,
                         !self.journal.keep,
                         self.job.unflushed(),
                         self.job.mark(),
+                        &dir_cache,
                         &*on_bytes,
                         |pool| {
-                            self.stream_solid(next, walk, reclaims, &out, Some(pool), &*on_bytes)
+                            self.stream_solid(
+                                next,
+                                walk,
+                                reclaims,
+                                &out,
+                                Some(pool),
+                                &dir_cache,
+                                &*on_bytes,
+                            )
                         },
                     ),
                 };
@@ -3894,8 +3983,14 @@ impl Run<'_> {
         // wrote one file after the other and is read back the same way, so
         // that a disk is never asked for more files at once than it was
         // given.
-        let together = !self.job.format.serial() && !streamed;
-        match read_back(&written, self.checking(out), together) {
+        let rb_threads = read_back_threads(
+            !self.job.format.serial() && !streamed,
+            self.job.writers.width(out),
+            cores(),
+            platform::decode_ahead_bytes(),
+            written.len(),
+        );
+        match read_back_bounded(&written, self.checking(out), rb_threads) {
             Err(e) if is_interrupt(&e) => return Ok(false),
             done => done?,
         }
@@ -4451,6 +4546,7 @@ impl Run<'_> {
         reclaims: bool,
         out: &Path,
         pool: Option<&Pool>,
+        dir_cache: &DirCache,
         on_bytes: &(dyn Fn(u64) + Sync),
     ) -> Result<Option<Extracted>> {
         let unit = self.job.units[i].start;
@@ -4528,6 +4624,7 @@ impl Run<'_> {
                     match &item.kind {
                         Kind::Dir => {
                             fs::create_dir_all(&dest).with_context(what)?;
+                            dir_cache.note(&dest);
                             dirs.insert(dest);
                         }
                         Kind::Symlink => {
@@ -4544,9 +4641,6 @@ impl Run<'_> {
                             hard: true,
                         }),
                         Kind::File => {
-                            if let Some(parent) = dest.parent() {
-                                fs::create_dir_all(parent).with_context(what)?;
-                            }
                             let part = part_path(&dest);
                             // The file the resume point lies inside is taken
                             // back here, by `open_part`, even with none of it
@@ -4609,8 +4703,23 @@ impl Run<'_> {
                                 shared: self.job.shared,
                                 stop: self.stop,
                             };
+                            let parent = dest.parent().filter(|p| !p.as_os_str().is_empty());
+                            if let Some(dir) = parent {
+                                dir_cache.ensure(dir).with_context(what)?;
+                            }
                             let file = match open_part(&dest, &part, &taken) {
                                 Ok(file) => file,
+                                Err(e) if !resumed && done == 0 && parent.is_some() && is_not_found(&e) => {
+                                    if let Some(dir) = parent {
+                                        dir_cache.evict(dir);
+                                        dir_cache.ensure(dir).with_context(what)?;
+                                    }
+                                    match open_part(&dest, &part, &taken) {
+                                        Ok(file) => file,
+                                        Err(retry_err) if is_interrupt(&retry_err) => return Ok(None),
+                                        Err(retry_err) => return Err(retry_err).with_context(what),
+                                    }
+                                }
                                 // A stop request while the start of the
                                 // file was read: nothing was cut yet.
                                 Err(e) if is_interrupt(&e) => return Ok(None),
@@ -4849,8 +4958,14 @@ impl Run<'_> {
         crash_point("stream-after-sync");
 
         meddle_written(out, written);
-        // One thread wrote these files, one after the other.
-        read_back(written, self.checking(out), false)?;
+        let rb_threads = read_back_threads(
+            false,
+            self.job.writers.width(out),
+            cores(),
+            platform::decode_ahead_bytes(),
+            written.len(),
+        );
+        read_back_bounded(written, self.checking(out), rb_threads)?;
 
         let byte = point.bit / 8;
         let start = point.unit;
@@ -5023,9 +5138,10 @@ impl Run<'_> {
     /// Returns `None` if a stop request interrupted the batch. Nothing in the
     /// archive has been touched at that point, so the batch simply reruns.
     fn extract_batch(&self, batch: &[Unit], out: &Path) -> Result<Option<Extracted>> {
+        let dirs = DirCache::default();
         let width = self.writers_for(batch, out);
         let done = if width < 2 {
-            self.extract_with(batch, out, None)
+            self.extract_with(batch, out, None, &dirs)
         } else {
             let on_bytes = &*self.progress.on_bytes;
             writers::run(
@@ -5033,8 +5149,9 @@ impl Run<'_> {
                 !self.journal.keep,
                 self.job.unflushed(),
                 self.job.mark(),
+                &dirs,
                 on_bytes,
-                |pool| self.extract_with(batch, out, Some(pool)),
+                |pool| self.extract_with(batch, out, Some(pool), &dirs),
             )
         };
         // Lets the test suite fill the disk after a batch of more units
@@ -5081,6 +5198,7 @@ impl Run<'_> {
         batch: &[Unit],
         out: &Path,
         pool: Option<&Pool>,
+        dirs: &DirCache,
     ) -> Result<Option<Extracted>> {
         let on_bytes = &*self.progress.on_bytes;
         let sync_files = !self.journal.keep;
@@ -5100,6 +5218,7 @@ impl Run<'_> {
                 sync_files,
                 watch: Watch::over(&self.job),
                 pool,
+                dirs,
             };
             let mut worker = self
                 .job
@@ -5139,6 +5258,7 @@ impl Run<'_> {
                         sync_files,
                         watch: Watch::over(&self.job),
                         pool,
+                        dirs,
                     };
                     (self.job.format.worker(threads), sink)
                 },
@@ -5795,6 +5915,16 @@ impl Written {
     /// callback counts output towards the archive's total, which they are
     /// not.
     fn read_back(&self, checking: &Checking, buf: &mut [u8]) -> Result<()> {
+        let _ = self.read_back_with_stop(checking, None, buf)?;
+        Ok(())
+    }
+
+    fn read_back_with_stop(
+        &self,
+        checking: &Checking,
+        abort: Option<&AtomicBool>,
+        buf: &mut [u8],
+    ) -> Result<ReadBackStatus> {
         let at = self.at(checking.out);
         // A damaged entry is only ever on disk as its `.damaged` file, so
         // that is the name a person can look for.
@@ -5815,7 +5945,7 @@ impl Written {
         let mut file = match platform::read_back_open(&at) {
             Ok(file) => file,
             Err(e) if self.unreadable && e.kind() == io::ErrorKind::PermissionDenied => {
-                return Ok(());
+                return Ok(ReadBackStatus::Verified);
             }
             Err(e) => return Err(on_disk.unread(e)),
         };
@@ -5826,6 +5956,9 @@ impl Written {
         loop {
             if checking.stop.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
+            if abort.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Ok(ReadBackStatus::Aborted);
             }
             match platform::read_back_read(&mut file, buf) {
                 Ok(0) => break,
@@ -5838,7 +5971,7 @@ impl Written {
             }
         }
         if read == self.len - self.from && crc.finalize() == self.crc {
-            return Ok(());
+            return Ok(ReadBackStatus::Verified);
         }
         let what = format!(
             "'{name}' does not read back as it was written: another program changed it, or the \
@@ -5885,22 +6018,193 @@ impl Written {
     }
 }
 
-/// Reads back every file of `written`, on as many threads as wrote them
-/// when `together`, otherwise one after the other. Any that fails stops the
-/// run before the journal claims it.
-fn read_back(written: &[Written], checking: Checking, together: bool) -> Result<()> {
-    if together {
-        return written
-            .par_iter()
-            .try_for_each_init(|| vec![0; BUF_SIZE], |buf, w| w.read_back(&checking, buf));
+/// Hardware-aware concurrency bound for post-flush read-back verification:
+/// - Never spawns threads for fewer than 2 files.
+/// - Caps buffer memory to 2 MiB on low-RAM / 32-bit / <=4-core devices (`decode_ahead <= 96 MiB`).
+/// - Enables bounded 2..=4 threads on serial/streamed formats when parallel writers are active
+///   (e.g. Android FUSE flash), avoiding both single-thread stalls and unbounded Rayon fan-out.
+fn read_back_threads(
+    parallel_unit: bool,
+    writers_width: usize,
+    core_count: usize,
+    decode_ahead: u64,
+    file_count: usize,
+) -> usize {
+    if file_count < 2 {
+        return 1;
     }
+    let low_mem = decode_ahead <= (96 << 20);
+    if parallel_unit {
+        if low_mem {
+            core_count.clamp(1, 2)
+        } else {
+            core_count.clamp(1, 6)
+        }
+    } else if writers_width >= 2 {
+        if low_mem || core_count <= 4 {
+            2
+        } else {
+            (core_count / 2).clamp(2, 4)
+        }
+    } else {
+        1
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadBackStatus {
+    Verified,
+    Aborted,
+}
+
+/// Decides whether `incoming` at `index` should replace `current` among errors
+/// actually collected before workers stop early: non-interrupt errors
+/// (corruption, I/O, panic) always take precedence over `Interrupted`; within
+/// the same class, the lowest collected entry index wins. Because early-stop
+/// aborts sibling workers promptly, an unchecked lower-index entry may stop
+/// before its own error is observed.
+fn pick_read_back_error(
+    current: &Option<(usize, anyhow::Error)>,
+    index: usize,
+    incoming: &anyhow::Error,
+) -> bool {
+    let Some((cur_idx, cur_err)) = current.as_ref() else {
+        return true;
+    };
+    let cur_int = is_interrupt(cur_err);
+    let new_int = is_interrupt(incoming);
+    match (cur_int, new_int) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => index < *cur_idx,
+    }
+}
+
+/// Reads back every file of `written` with at most `threads` worker threads,
+/// keeping memory strictly bounded (`<= threads * BUF_SIZE`), catching worker
+/// panics, joining every thread before returning, stopping siblings promptly
+/// on failure/cancellation (selecting the lowest-index error among those
+/// collected), and refusing to report `Ok(())` unless every entry was verified
+/// exactly once.
+fn read_back_bounded(written: &[Written], checking: Checking, threads: usize) -> Result<()> {
+    read_back_with(written, checking, threads, |w, checking, abort, buf| {
+        w.read_back_with_stop(checking, abort, buf)
+    })
+}
+
+fn read_back_with<'a>(
+    written: &[Written],
+    checking: Checking<'a>,
+    threads: usize,
+    verify: impl Fn(&Written, &Checking<'a>, Option<&AtomicBool>, &mut [u8]) -> Result<ReadBackStatus>
+        + Sync,
+) -> Result<()> {
     if written.is_empty() {
         return Ok(());
     }
-    let mut buf = vec![0; BUF_SIZE];
-    written
-        .iter()
-        .try_for_each(|w| w.read_back(&checking, &mut buf))
+    if checking.stop.load(Ordering::Relaxed) {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
+    if threads <= 1 || written.len() <= 1 {
+        let mut buf = vec![0; BUF_SIZE];
+        for w in written {
+            if verify(w, &checking, None, &mut buf)? != ReadBackStatus::Verified {
+                return Err(anyhow!(
+                    "read-back verification did not finish all {} extracted files",
+                    written.len()
+                ));
+            }
+        }
+        return Ok(());
+    }
+    let width = threads.min(written.len());
+    let next = AtomicUsize::new(0);
+    let verified = AtomicUsize::new(0);
+    let stop_early = AtomicBool::new(false);
+    let failed: Mutex<Option<(usize, anyhow::Error)>> = Mutex::new(None);
+    let record_failure = |index: usize, err: anyhow::Error| {
+        {
+            let mut guard = failed.lock().unwrap_or_else(|e| e.into_inner());
+            if pick_read_back_error(&guard, index, &err) {
+                *guard = Some((index, err));
+            }
+        }
+        // Publish failure before signalling siblings to abort mid-file reads.
+        stop_early.store(true, Ordering::Release);
+    };
+    let work = || {
+        let mut buf = vec![0; BUF_SIZE];
+        loop {
+            if stop_early.load(Ordering::Acquire) {
+                return;
+            }
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(w) = written.get(i) else {
+                return;
+            };
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                verify(w, &checking, Some(&stop_early), &mut buf)
+            }));
+            match outcome {
+                Ok(Ok(ReadBackStatus::Verified)) => {
+                    verified.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(Ok(ReadBackStatus::Aborted)) => {
+                    return;
+                }
+                Ok(Err(e)) => {
+                    record_failure(i, e);
+                    return;
+                }
+                Err(_) => {
+                    record_failure(
+                        i,
+                        anyhow!("a thread verifying the extracted files stopped unexpectedly"),
+                    );
+                    return;
+                }
+            }
+        }
+    };
+    let panicked = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(width.saturating_sub(1));
+        for _ in 1..width {
+            if let Ok(h) = std::thread::Builder::new()
+                .name("hatchzip-readback".into())
+                .spawn_scoped(s, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)))
+            {
+                handles.push(h);
+            }
+        }
+        let mut panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err();
+        for handle in handles {
+            panicked |= handle.join().map_or(true, |inner| inner.is_err());
+        }
+        panicked
+    });
+    if let Some((_, e)) = failed.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        return Err(e);
+    }
+    if panicked {
+        return Err(anyhow!(
+            "a thread verifying the extracted files stopped unexpectedly"
+        ));
+    }
+    if verified.load(Ordering::Acquire) != written.len() {
+        return Err(anyhow!(
+            "read-back verification did not finish all {} extracted files",
+            written.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Reads back every file of `written`, on bounded parallel threads when `together`,
+/// otherwise one after the other. Any failure stops the run before the journal claims it.
+#[cfg(test)]
+fn read_back(written: &[Written], checking: Checking, together: bool) -> Result<()> {
+    let threads = if together { cores().clamp(1, 4) } else { 1 };
+    read_back_bounded(written, checking, threads)
 }
 
 /// Hands every file of `written` to [`meddle`], in a debug build.
@@ -6725,6 +7029,8 @@ struct DiskSink<'a> {
     watch: Watch<'a>,
     /// Threads that write the large files, when the batch has them.
     pool: Option<&'a Pool<'a>>,
+    /// Per-batch cache of verified parent directories.
+    dirs: &'a DirCache,
 }
 
 /// What a sink needs to tell damaged data from every other failure, and to
@@ -6882,6 +7188,7 @@ impl DiskSink<'_> {
         match &item.kind {
             Kind::Dir => {
                 fs::create_dir_all(&dest)?;
+                self.dirs.note(&dest);
                 return Ok(());
             }
             Kind::Symlink => {
@@ -6919,11 +7226,8 @@ impl DiskSink<'_> {
         {
             return self.write_pooled(pool, index, item, data, &dest, &part);
         }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
         // Only a part file this call created is removed on failure.
-        let dst = create_part(&part)?;
+        let dst = self.dirs.create_part_in(&part)?;
         let mut tally = Tally::new(self.written.is_some() || job.skip);
         if let Err(e) = self.copy(item, data, dst, &part, &mut tally) {
             return self.failed(index, item, e, &tally, &dest, &part);
@@ -9233,5 +9537,229 @@ mod working_path_tests {
                 name(&p)
             );
         }
+    }
+
+    #[test]
+    fn dir_cache_creates_once_and_recovers_if_directory_is_deleted_externally() {
+        let out = scratch("dir-cache-recovery");
+        let cache = DirCache::default();
+        let sub = out.join("assets").join("textures");
+        let p1 = sub.join("a.bin.hatchzip-part");
+        let p2 = sub.join("b.bin.hatchzip-part");
+
+        let f1 = cache.create_part_in(&p1).unwrap();
+        drop(f1);
+        assert!(p1.is_file());
+
+        // Simulate an external process deleting the cached directory mid-batch.
+        fs::remove_dir_all(&sub).unwrap();
+        assert!(!sub.exists());
+
+        // DirCache must detect NotFound, evict the stale entry, recreate `sub`, and succeed.
+        let f2 = cache.create_part_in(&p2).unwrap();
+        drop(f2);
+        assert!(p2.is_file());
+
+        // Deleting an ancestor directory (`assets`) must also recover cleanly.
+        fs::remove_dir_all(out.join("assets")).unwrap();
+        let p3 = sub.join("c.bin.hatchzip-part");
+        let f3 = cache.create_part_in(&p3).unwrap();
+        drop(f3);
+        assert!(p3.is_file());
+
+        // Concurrent creation of unique part files in the same brand-new nested folder must succeed.
+        let shared_dir = out.join("concurrent").join("nested");
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..6)
+                .map(|i| {
+                    let part = shared_dir.join(format!("item_{i}.bin.hatchzip-part"));
+                    let cache = &cache;
+                    s.spawn(move || {
+                        let f = cache.create_part_in(&part).unwrap();
+                        drop(f);
+                        assert!(part.is_file());
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+
+        // Replacing a cached directory with a regular file must fail (never silently overwritten).
+        let blocked_dir = out.join("blocked");
+        let blocked_part = blocked_dir.join("x.bin.hatchzip-part");
+        fs::write(&blocked_dir, b"not-a-dir").unwrap();
+        assert!(cache.create_part_in(&blocked_part).is_err());
+        assert_eq!(fs::read(&blocked_dir).unwrap(), b"not-a-dir");
+
+        // Must still refuse overwriting an existing part file (never misclassified as NotFound).
+        assert!(cache.create_part_in(&p2).is_err());
+
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn read_back_threads_scales_safely_with_hardware_and_bounds_parallel_read_back() {
+        // Single file never spawns worker threads
+        assert_eq!(read_back_threads(true, 6, 8, 384 << 20, 1), 1);
+        assert_eq!(read_back_threads(false, 6, 8, 384 << 20, 1), 1);
+
+        // Low-RAM / 32-bit stays capped at 2 threads
+        assert_eq!(read_back_threads(true, 2, 8, 96 << 20, 50), 2);
+        assert_eq!(read_back_threads(false, 2, 8, 96 << 20, 50), 2);
+        assert_eq!(read_back_threads(false, 2, 4, 256 << 20, 50), 2);
+
+        // Serial format with active FUSE writers scales to 3..=4 threads on 6..8+ core >=5 GiB phones
+        assert_eq!(read_back_threads(false, 4, 6, 160 << 20, 50), 3);
+        assert_eq!(read_back_threads(false, 6, 8, 384 << 20, 50), 4);
+        assert_eq!(read_back_threads(false, 6, 16, 384 << 20, 50), 4);
+
+        // Serial format without parallel writers stays single-threaded
+        assert_eq!(read_back_threads(false, 0, 8, 384 << 20, 50), 1);
+
+        // Parallel format caps at 6 threads on high-core devices
+        assert_eq!(read_back_threads(true, 0, 16, 384 << 20, 50), 6);
+
+        // Verify bounded parallel read_back detects mismatch, respects stop, and passes intact batches
+        let out = scratch("read-back-bounded");
+        let mut items = Vec::new();
+        for i in 0..8 {
+            let name = format!("f{i}.bin");
+            let data = format!("payload-number-{i}");
+            fs::write(out.join(&name), data.as_bytes()).unwrap();
+            items.push(written(&name, data.as_bytes(), 0, false));
+        }
+        // Empty & single-file slices pass cleanly without spawning workers
+        assert!(read_back_bounded(&[], checking(&out), 4).is_ok());
+        assert!(read_back_bounded(&items[..1], checking(&out), 4).is_ok());
+        assert!(read_back_bounded(&items, checking(&out), 3).is_ok());
+
+        // Sibling abort flag returns Aborted (never Verified)
+        let abort = AtomicBool::new(true);
+        let status = items[0]
+            .read_back_with_stop(&checking(&out), Some(&abort), &mut [0; 7])
+            .unwrap();
+        assert_eq!(status, ReadBackStatus::Aborted);
+
+        // Same-length bit-flip CRC corruption on two files:
+        // - Sequential verification checks entries in order, so lowest index (`f2.bin`) always wins.
+        // - Parallel early-stop verification may observe either `f2.bin` or `f6.bin` before siblings abort.
+        fs::write(out.join("f2.bin"), b"payload-number-X").unwrap();
+        fs::write(out.join("f6.bin"), b"payload-number-Y").unwrap();
+        let seq_err = read_back_bounded(&items, checking(&out), 1)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(seq_err.contains("f2.bin"), "{seq_err}");
+        let par_err = read_back_bounded(&items, checking(&out), 4)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            par_err.contains("f2.bin") || par_err.contains("f6.bin"),
+            "{par_err}"
+        );
+
+        // Error precedence: non-interrupt error beats concurrent `Interrupted`
+        let int_err: anyhow::Error = io::Error::from(io::ErrorKind::Interrupted).into();
+        let corrupt_err: anyhow::Error = anyhow!("crc mismatch");
+        assert!(pick_read_back_error(&Some((0, int_err)), 5, &corrupt_err));
+        assert!(!pick_read_back_error(
+            &Some((5, anyhow!("crc mismatch"))),
+            0,
+            &io::Error::from(io::ErrorKind::Interrupted).into()
+        ));
+        assert!(pick_read_back_error(
+            &Some((5, anyhow!("e5"))),
+            2,
+            &anyhow!("e2")
+        ));
+        assert!(!pick_read_back_error(
+            &Some((2, anyhow!("e2"))),
+            5,
+            &anyhow!("e5")
+        ));
+
+        // Cancellation short-circuits cleanly with Interrupted
+        let stop = AtomicBool::new(true);
+        let stopped = Checking {
+            stop: &stop,
+            ..checking(&out)
+        };
+        let stop_err = read_back_bounded(&items, stopped, 3).err().unwrap();
+        assert!(is_interrupt(&stop_err), "{stop_err:#}");
+
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn read_back_catches_spawned_worker_panic_without_false_success() {
+        let out = scratch("read-back-panic");
+        let mut items = Vec::new();
+        for i in 0..8 {
+            let name = format!("p{i}.bin");
+            let data = format!("intact-data-{i}");
+            fs::write(out.join(&name), data.as_bytes()).unwrap();
+            items.push(written(&name, data.as_bytes(), 0, false));
+        }
+        let caller = std::thread::current().id();
+        let spawned_panicked = AtomicBool::new(false);
+        let gate = (Mutex::new(false), std::sync::Condvar::new());
+        let err = read_back_with(&items, checking(&out), 4, |w, c, abort, buf| {
+            if std::thread::current().id() != caller {
+                spawned_panicked.store(true, Ordering::Release);
+                let (lock, cvar) = &gate;
+                {
+                    let mut entered = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    *entered = true;
+                }
+                cvar.notify_all();
+                panic!("simulated read-back worker panic");
+            }
+            if !spawned_panicked.load(Ordering::Acquire) {
+                let (lock, cvar) = &gate;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cvar.wait_timeout_while(
+                    guard,
+                    std::time::Duration::from_secs(5),
+                    |entered| !*entered,
+                );
+            }
+            w.read_back_with_stop(c, abort, buf)
+        })
+        .err()
+        .expect("worker panic must never return Ok(())")
+        .to_string();
+        assert!(
+            spawned_panicked.load(Ordering::Acquire),
+            "expected a spawned worker thread to enter the panic path"
+        );
+        assert!(err.contains("stopped unexpectedly"), "{err}");
+
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_cache_refuses_broken_symlink_replacing_cached_directory() {
+        let out = scratch("dir-cache-broken-symlink");
+        let cache = DirCache::default();
+        let sub = out.join("cached_dir");
+        let p1 = sub.join("a.bin.hatchzip-part");
+        let f1 = cache.create_part_in(&p1).unwrap();
+        drop(f1);
+
+        // Externally remove the cached directory and replace it with a dangling symlink.
+        fs::remove_dir_all(&sub).unwrap();
+        let missing_target = out.join("does-not-exist");
+        std::os::unix::fs::symlink(&missing_target, &sub).unwrap();
+
+        let p2 = sub.join("b.bin.hatchzip-part");
+        assert!(cache.create_part_in(&p2).is_err());
+        assert!(fs::symlink_metadata(&sub).unwrap().file_type().is_symlink());
+        assert!(!missing_target.exists());
+
+        fs::remove_dir_all(&out).unwrap();
     }
 }

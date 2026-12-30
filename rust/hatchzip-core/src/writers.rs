@@ -38,7 +38,7 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::archive::Item;
 use crate::download_mark::Mark;
-use crate::engine::{self, Unflushed};
+use crate::engine::{self, DirCache, Unflushed};
 use crate::platform;
 
 /// Files smaller than this are written by the decoder's own thread. The
@@ -212,6 +212,7 @@ pub(crate) fn run<R>(
     sync_files: bool,
     unflushed: Unflushed,
     mark: Arc<Mark>,
+    dirs: &DirCache,
     on_bytes: &(dyn Fn(u64) + Sync),
     body: impl FnOnce(&Pool) -> Result<R>,
 ) -> Result<R> {
@@ -224,7 +225,7 @@ pub(crate) fn run<R>(
             .map(|_| {
                 let unflushed = unflushed.clone();
                 let (queue, failed) = (&queue, &failed);
-                scope.spawn(move || writer(queue, failed, &unflushed, on_bytes))
+                scope.spawn(move || writer(queue, failed, &unflushed, dirs, on_bytes))
             })
             .collect();
         let pool = Pool {
@@ -470,6 +471,7 @@ fn writer(
     queue: &Mutex<Receiver<Task>>,
     failed: &Failure,
     unflushed: &Unflushed,
+    dirs: &DirCache,
     on_bytes: &(dyn Fn(u64) + Sync),
 ) {
     loop {
@@ -493,7 +495,7 @@ fn writer(
         // writer takes the next. Its channels close with the task, which
         // stops a decoder sending to it.
         let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            write(&task, unflushed, on_bytes)
+            write(&task, unflushed, dirs, on_bytes)
         }));
         let ended = written.unwrap_or_else(|_| {
             Ended::Failed(anyhow!(
@@ -528,14 +530,14 @@ fn writer(
 /// decoder's thread: create the part file, write, set the time and mode,
 /// flush where each file is flushed, then name it. Only a part file this
 /// created is removed when it fails.
-fn write(task: &Task, unflushed: &Unflushed, on_bytes: &(dyn Fn(u64) + Sync)) -> Ended {
+fn write(
+    task: &Task,
+    unflushed: &Unflushed,
+    dirs: &DirCache,
+    on_bytes: &(dyn Fn(u64) + Sync),
+) -> Ended {
     part_appears_for_test(task);
-    let created = task
-        .dest
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .map_err(anyhow::Error::from)
-        .and_then(|()| engine::create_part(&task.part));
+    let created = dirs.create_part_in(&task.part);
     let mut file = match created {
         Ok(file) => file,
         Err(e) => return Ended::Failed(e),
@@ -709,7 +711,7 @@ mod tests {
             mtime: None,
         };
         let seen = AtomicU64::new(u64::MAX);
-        let ran = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran = run(2, true, Unflushed::default(), Arc::default(), &DirCache::default(), &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), false, false, false)?;
             // A send or `done` that fails says only that the writer let go
             // of the file's channel; the chunks queued in it may still be
@@ -850,7 +852,7 @@ mod tests {
     fn run_returns_a_writer_failure_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran = run(2, true, Unflushed::default(), Arc::default(), &DirCache::default(), &|_| {}, |pool| {
             let mut file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
             file.send(vec![7; 16])?;
             file.done()?.wait();
@@ -865,7 +867,7 @@ mod tests {
     fn run_puts_the_failure_before_its_stand_in() {
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran: Result<()> = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran: Result<()> = run(2, true, Unflushed::default(), Arc::default(), &DirCache::default(), &|_| {}, |pool| {
             let file = pool.start(&item, &dest, &part, dir.path(), true, false, false)?;
             file.done()?.wait();
             // The next file is refused with a stand-in.
@@ -878,7 +880,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let (item, dest, part) = in_the_way(dir.path());
-        let ran: Result<()> = run(2, true, Unflushed::default(), Arc::default(), &|_| {}, |pool| {
+        let ran: Result<()> = run(2, true, Unflushed::default(), Arc::default(), &DirCache::default(), &|_| {}, |pool| {
             pool.start(&item, &dest, &part, dir.path(), true, false, false)?
                 .done()?
                 .wait();
