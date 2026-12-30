@@ -1,5 +1,7 @@
 package com.cronosmanager.app.viewmodel
 
+import java.nio.file.Files
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.util.isPotentialMisnamedArchive
 import com.cronosmanager.app.util.isDedicatedZipContainer
@@ -389,33 +391,59 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
             .removeSuffix(".tar.zst")
             .substringBeforeLast('.')
             .ifBlank { "Converted" }
-        var outFile = File(parentDir, stem + targetFormat.extension)
-        if (outFile.exists()) {
-            outFile = File(parentDir, "${stem}_converted${targetFormat.extension}")
-        }
+        val outFile = ArchiveConvertPlanner.uniqueConvertOutput(parentDir, stem, targetFormat.extension)
         val workDir = File(parentDir, ".cronos-convert-${System.currentTimeMillis()}")
         rollingEta.reset(SystemClock.elapsedRealtime())
         _extraction.value = ExtractionState(
             running = true,
             archive = check.archive,
             phase = "extracting",
-            message = "Step 1/2: Extracting in-place to convert to ${targetFormat.label}…",
+            message = "Step 1/2: Extracting to convert to ${targetFormat.label}…",
             total = check.totalSize,
             archiveSize = check.archiveSize,
             startedAt = SystemClock.elapsedRealtime(),
             output = parentDir.absolutePath,
-            keepArchive = false,
-            logs = listOf("Converting ${srcFile.name} → ${outFile.name} (in-place low-storage mode)."),
+            keepArchive = true,
+            logs = listOf("Converting ${srcFile.name} → ${outFile.name}."),
         )
         _effects.tryEmit(UiEffect.ExtractionStarted)
 
         viewModelScope.launch(Dispatchers.IO) {
+            var keepOriginalDuringExtract = true
+            var step1Finished = false
             try {
-                workDir.mkdirs()
+                if (!workDir.isDirectory && !workDir.mkdirs()) {
+                    throw IOException("Could not create temporary conversion folder in ${parentDir.name}.")
+                }
+                val zipInPlaceSupported = targetFormat == ArchiveFormat.Zip &&
+                    Compressor.supportsZipInPlace(workDir.absolutePath, parentDir.absolutePath)
+                val availableBytes = runCatching { parentDir.usableSpace }.getOrDefault(0L)
+                val convertPlan = ArchiveConvertPlanner.planConversion(
+                    format = targetFormat,
+                    totalUnpackedBytes = check.totalSize,
+                    archiveBytes = check.archiveSize,
+                    availableBytes = availableBytes,
+                    keepFree = options.keepFree,
+                    zipInPlaceSupported = zipInPlaceSupported,
+                )
+                if (!convertPlan.canProceed) {
+                    workDir.delete()
+                    throw IllegalStateException(
+                        convertPlan.refusalReason ?: "Not enough free space to safely convert ${srcFile.name}.",
+                    )
+                }
+                keepOriginalDuringExtract = convertPlan.keepOriginalDuringExtract
+                withContext(Dispatchers.Main) {
+                    _extraction.update { it.copy(keepArchive = keepOriginalDuringExtract) }
+                    if (keepOriginalDuringExtract) {
+                        appendLog("Preserving ${srcFile.name} until ${outFile.name} is verified.")
+                    }
+                }
+
                 val extractCfg = ExtractConfig(
                     archive = check.archive,
                     output = workDir.absolutePath,
-                    keepArchive = false,
+                    keepArchive = keepOriginalDuringExtract,
                     replace = "replace",
                     verifyFirst = false,
                     keepFree = options.keepFree,
@@ -427,6 +455,9 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     handleExtractionEvent(event)
                 }
                 if (extSummary.paused) {
+                    if (keepOriginalDuringExtract) {
+                        workDir.deleteRecursively()
+                    }
                     withContext(Dispatchers.Main) {
                         _extraction.update {
                             it.copy(
@@ -434,30 +465,45 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                                 paused = true,
                                 cancelling = false,
                                 phase = "paused",
-                                message = "Conversion paused during extraction. Progress is saved.",
+                                message = if (keepOriginalDuringExtract) {
+                                    "Conversion paused. Original archive is untouched."
+                                } else {
+                                    "Conversion paused during extraction. Progress is saved."
+                                },
                             )
                         }
                     }
                     return@launch
                 }
+                step1Finished = true
 
+                val packMessage = if (targetFormat == ArchiveFormat.Rar || zipInPlaceSupported) {
+                    "Step 2/2: Packing into ${outFile.name}…"
+                } else {
+                    "Step 2/2: Packing & verifying ${outFile.name}…"
+                }
                 withContext(Dispatchers.Main) {
                     rollingEta.reset(SystemClock.elapsedRealtime())
                     _extraction.update {
                         it.copy(
                             phase = "extracting",
-                            message = "Step 2/2: Shrink-in-place packing into ${outFile.name}…",
+                            message = packMessage,
                             done = 0L,
                             speed = 0.0,
                         )
                     }
-                    appendLog("Step 1 finished. Packing into ${outFile.name} while freeing space…")
+                    appendLog("Step 1 finished. Packing into ${outFile.name}…")
                 }
 
-                val packInputs = if (targetFormat == ArchiveFormat.Rar) {
-                    workDir.listFiles()?.map { it.absolutePath }.orEmpty().ifEmpty { listOf(workDir.absolutePath) }
-                } else {
+                // Only pass workDir itself when HatchZip's true in-place ZIP packer will strip its root;
+                // otherwise pass workDir's direct children so the output archive has clean root entries.
+                val useZipInPlaceRoot = targetFormat == ArchiveFormat.Zip &&
+                    !keepOriginalDuringExtract &&
+                    zipInPlaceSupported
+                val packInputs = if (useZipInPlaceRoot) {
                     listOf(workDir.absolutePath)
+                } else {
+                    workDir.listFiles()?.map { it.absolutePath }.orEmpty().ifEmpty { listOf(workDir.absolutePath) }
                 }
                 convertPacking.set(true)
                 val packResult = try {
@@ -466,7 +512,7 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                         inputs = packInputs,
                         format = targetFormat,
                         level = CompressionLevel.Normal,
-                        keepSources = false,
+                        keepSources = keepOriginalDuringExtract,
                         keepFree = options.keepFree,
                         onProgress = { p ->
                             val now = SystemClock.elapsedRealtime()
@@ -485,8 +531,18 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     convertPacking.set(false)
                 }
                 packResult.getOrThrow()
+                if (!outFile.isFile) {
+                    throw IOException("Converted archive ${outFile.name} was not created.")
+                }
                 if (workDir.exists()) {
                     workDir.deleteRecursively()
+                }
+                if (keepOriginalDuringExtract && srcFile.exists()) {
+                    val srcCanon = runCatching { srcFile.canonicalPath }.getOrNull()
+                    val outCanon = runCatching { outFile.canonicalPath }.getOrNull()
+                    if (srcCanon != null && srcCanon != outCanon) {
+                        srcFile.delete()
+                    }
                 }
                 withContext(Dispatchers.Main) {
                     _extraction.update {
@@ -504,13 +560,27 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                     appendLog("Conversion complete: ${outFile.absolutePath}")
                 }
             } catch (error: CancellationException) {
-                if (workDir.isDirectory && workDir.listFiles().isNullOrEmpty()) {
-                    workDir.delete()
-                }
+                ArchiveConvertPlanner.cleanupAfterConvertFailure(
+                    workDir = workDir,
+                    parentDir = parentDir,
+                    stem = stem,
+                    originalPreserved = keepOriginalDuringExtract,
+                    extractionCompleted = step1Finished,
+                )
                 throw error
             } catch (error: Exception) {
-                if (workDir.isDirectory && workDir.listFiles().isNullOrEmpty()) {
-                    workDir.delete()
+                val preservedFolder = ArchiveConvertPlanner.cleanupAfterConvertFailure(
+                    workDir = workDir,
+                    parentDir = parentDir,
+                    stem = stem,
+                    originalPreserved = keepOriginalDuringExtract,
+                    extractionCompleted = step1Finished,
+                )
+                val baseMsg = error.message ?: "Conversion stopped before finishing."
+                val fullMsg = if (preservedFolder != null) {
+                    "$baseMsg Extracted files were preserved in $preservedFolder."
+                } else {
+                    baseMsg
                 }
                 withContext(Dispatchers.Main) {
                     _extraction.update {
@@ -519,10 +589,10 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
                             cancelling = false,
                             phase = "error",
                             errorCode = "CONVERT_FAILED",
-                            errorMessage = error.message ?: "Conversion stopped before finishing.",
+                            errorMessage = fullMsg,
                         )
                     }
-                    appendLog(error.message ?: "Conversion failed.")
+                    appendLog(fullMsg)
                 }
             }
         }
@@ -1035,3 +1105,117 @@ class CronosViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 }
+
+internal data class ArchiveConvertPlan(
+    val canProceed: Boolean,
+    val keepOriginalDuringExtract: Boolean,
+    val refusalReason: String? = null,
+)
+
+internal object ArchiveConvertPlanner {
+    private fun existsOrSymlink(file: File): Boolean =
+        file.exists() || Files.isSymbolicLink(file.toPath())
+
+    private fun saturatingAdd(a: Long, b: Long): Long {
+        if (a <= 0L) return b.coerceAtLeast(0L)
+        if (b <= 0L) return a
+        return if (a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
+    }
+
+    /** Picks a unique non-conflicting archive destination without ever colliding with an existing file or symlink. */
+    fun uniqueConvertOutput(parentDir: File, stem: String, extension: String): File {
+        val base = File(parentDir, stem + extension)
+        if (!existsOrSymlink(base)) return base
+        val converted = File(parentDir, "${stem}_converted$extension")
+        if (!existsOrSymlink(converted)) return converted
+        var n = 2
+        while (n < 10_000) {
+            val candidate = File(parentDir, "${stem}_converted_$n$extension")
+            if (!existsOrSymlink(candidate)) return candidate
+            n++
+        }
+        return File(parentDir, "${stem}_converted_${System.currentTimeMillis()}$extension")
+    }
+
+    /**
+     * Plans archive conversion safety-first:
+     * - Preserves the original archive until Step 2 verifies & commits the output whenever space allows.
+     * - Refuses ZIP conversion up front if storage cannot fit Step 2 on filesystems without ZIP shrink-in-place,
+     *   so Step 1 never consumes the original archive before a guaranteed Step 2 out-of-space failure.
+     */
+    fun planConversion(
+        format: ArchiveFormat,
+        totalUnpackedBytes: Long,
+        archiveBytes: Long,
+        availableBytes: Long,
+        keepFree: Long,
+        zipInPlaceSupported: Boolean,
+    ): ArchiveConvertPlan {
+        val unpacked = totalUnpackedBytes.coerceAtLeast(0L)
+        val packed = archiveBytes.coerceAtLeast(0L)
+        val avail = availableBytes.coerceAtLeast(0L)
+        val reserve = keepFree.coerceAtLeast(0L)
+
+        // Enough room to keep original archive untouched throughout extraction + packing
+        val preserveNeed = saturatingAdd(saturatingAdd(unpacked, unpacked), reserve)
+        if (avail >= preserveNeed) {
+            return ArchiveConvertPlan(canProceed = true, keepOriginalDuringExtract = true)
+        }
+
+        // Low-storage mode: Step 1 frees `packed` while writing `unpacked`
+        if (format == ArchiveFormat.Zip && !zipInPlaceSupported) {
+            val postExtractAvail = (avail - unpacked + packed).coerceAtLeast(0L)
+            val fullZipNeed = saturatingAdd(unpacked, reserve)
+            if (postExtractAvail < fullZipNeed) {
+                return ArchiveConvertPlan(
+                    canProceed = false,
+                    keepOriginalDuringExtract = true,
+                    refusalReason = "Not enough free space to safely convert to ZIP on this storage without risking the original archive. Free more space or convert to RAR5 instead.",
+                )
+            }
+        }
+        return ArchiveConvertPlan(canProceed = true, keepOriginalDuringExtract = false)
+    }
+
+    /**
+     * Cleans up temporary conversion state safely after failure or cancellation:
+     * - When the original archive was kept untouched, removes `workDir` completely.
+     * - When the original archive was being shrunk in Step 1 (`!originalPreserved && !extractionCompleted`),
+     *   only removes `workDir` if empty; leaves non-empty `workDir` in place so HatchZip's resume/restore journal remains valid.
+     * - When Step 1 finished consuming the original archive (`!originalPreserved && extractionCompleted`),
+     *   NEVER deletes non-empty extracted files; renames hidden `.cronos-convert-*` to a visible recovery folder.
+     */
+    fun cleanupAfterConvertFailure(
+        workDir: File,
+        parentDir: File,
+        stem: String,
+        originalPreserved: Boolean,
+        extractionCompleted: Boolean,
+    ): String? {
+        if (!workDir.exists()) return null
+        if (originalPreserved) {
+            workDir.deleteRecursively()
+            return null
+        }
+        val children = workDir.listFiles()
+        if (workDir.isDirectory && (children == null || children.isEmpty())) {
+            workDir.delete()
+            return null
+        }
+        if (!extractionCompleted) {
+            return workDir.name
+        }
+        var target = File(parentDir, "${stem}_recovered")
+        var n = 2
+        while (existsOrSymlink(target) && n < 10_000) {
+            target = File(parentDir, "${stem}_recovered_$n")
+            n++
+        }
+        return if (!existsOrSymlink(target) && workDir.renameTo(target)) {
+            target.name
+        } else {
+            workDir.name
+        }
+    }
+}
+
