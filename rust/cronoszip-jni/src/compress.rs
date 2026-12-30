@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use anyhow::{bail, Context, Result};
@@ -68,6 +68,276 @@ fn default_level() -> i64 {
     6
 }
 
+static STAGE_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+fn path_exists_or_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn has_active_pack_state(archive: &Path) -> bool {
+    [
+        hatchzip_core::pack::remove::WORK_SUFFIX,
+        hatchzip_core::pack::remove::JOURNAL_SUFFIX,
+    ]
+    .iter()
+    .any(|suffix| {
+        let mut p = archive.as_os_str().to_owned();
+        p.push(suffix);
+        path_exists_or_symlink(Path::new(&p))
+    })
+}
+
+fn default_in_place_options(level: i64, keep_free: u64) -> hatchzip_core::pack::remove::Options {
+    let method = if level <= 0 {
+        hatchzip_core::pack::Method::Store
+    } else {
+        hatchzip_core::pack::Method::Deflate(level.clamp(1, 9) as u32)
+    };
+    hatchzip_core::pack::remove::Options {
+        method,
+        keep_free,
+        keep_hard_links: true,
+        drop_metadata: true,
+        allow_sparse: true,
+    }
+}
+
+/// Authoritative read-only probe backed directly by HatchZip core's `pack::remove::plan()`.
+/// Returns `true` only when HatchZip itself confirms the source and destination filesystems
+/// support safe incremental shrink-in-place ZIP packing (e.g. rejects FUSE, FAT, exFAT,
+/// network mounts, cross-filesystem targets, and cloud-synced folders without hardcoding paths).
+pub fn supports_zip_in_place(source: &Path, dest_dir: &Path) -> bool {
+    if !source.is_dir() || !dest_dir.is_dir() {
+        return false;
+    }
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dest_dir.join(format!(
+        ".cronos-inplace-probe-{}-{seq}.zip",
+        std::process::id()
+    ));
+    let opts = default_in_place_options(0, 0);
+    hatchzip_core::pack::remove::plan(source, &probe, &opts).is_ok()
+}
+
+/// Returns `true` only when `pack::remove::plan()` refused before modifying anything solely
+/// due to a filesystem or incremental-removal policy restriction (FUSE, FAT, exFAT, network,
+/// unknown FS, cross-filesystem, cloud sync folder, or unsupported symlinks), so JNI can
+/// safely fall back to full staged+verified ZIP packing instead of failing with CLI errors.
+fn is_in_place_policy_refusal(err: &anyhow::Error, archive: &Path) -> bool {
+    if has_active_pack_state(archive) || path_exists_or_symlink(archive) {
+        return false;
+    }
+    let msg = format!("{err:#}");
+    let untouched = msg.contains("Nothing was modified") || msg.contains("so nothing was packed or removed");
+    let policy_refusal = msg.contains("cannot rely on a flush")
+        || msg.contains("HatchZip removes no files there")
+        || msg.contains("another drive")
+        || msg.contains("a folder a cloud service keeps in sync")
+        || msg.contains("pack with --keep-source")
+        || msg.contains("Pack with --keep-source");
+    untouched && policy_refusal
+}
+
+fn validate_output_not_inside_inputs(output: &Path, inputs: &[String]) -> Result<()> {
+    let Some(out_parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    let Ok(canon_parent) = fs::canonicalize(out_parent) else {
+        return Ok(());
+    };
+    let canon_out = output
+        .file_name()
+        .map(|name| canon_parent.join(name))
+        .unwrap_or_else(|| canon_parent.clone());
+    for raw in inputs {
+        let Ok(canon_in) = fs::canonicalize(raw) else {
+            continue;
+        };
+        if canon_out == canon_in || (canon_in.is_dir() && canon_parent.starts_with(&canon_in)) {
+            bail!(
+                "Cannot save {} inside the folder being compressed. Choose another destination.",
+                output.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn create_unique_stage_file(output: &Path) -> Result<(PathBuf, File)> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let base_name = file_name_of(output);
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stage = parent.join(format!(".{base_name}.cronos-pack-{pid}-{seq}.part"));
+        match OpenOptions::new().write(true).create_new(true).open(&stage) {
+            Ok(file) => return Ok((stage, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("creating {}", stage.display())),
+        }
+    }
+    bail!("Could not create a temporary staging file for {}.", output.display())
+}
+
+fn sync_parent_dir(path: &Path) {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
+/// Atomically commits a verified temporary archive to `output` without ever clobbering
+/// an existing file or symlink at `output`.
+fn commit_staged_file(stage: &Path, output: &Path, stop: &AtomicBool) -> Result<()> {
+    check_stop(stop)?;
+    if path_exists_or_symlink(output) {
+        bail!(
+            "A file named {} already exists. Choose another name.",
+            output.display()
+        );
+    }
+    match fs::hard_link(stage, output) {
+        Ok(()) => {
+            let _ = fs::remove_file(stage);
+            sync_parent_dir(output);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            bail!(
+                "A file named {} already exists. Choose another name.",
+                output.display()
+            );
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) || matches!(
+                e.raw_os_error(),
+                Some(1 | 18 | 38 | 95) // EPERM, EXDEV, ENOSYS, EOPNOTSUPP (Android FUSE / FAT / exFAT)
+            ) =>
+        {
+            if path_exists_or_symlink(output) {
+                bail!(
+                    "A file named {} already exists. Choose another name.",
+                    output.display()
+                );
+            }
+            fs::rename(stage, output).with_context(|| format!("saving {}", output.display()))?;
+            sync_parent_dir(output);
+            Ok(())
+        }
+        Err(e) => Err(e).with_context(|| format!("saving {}", output.display())),
+    }
+}
+
+struct ExpectedZipEntry {
+    name: String,
+    is_dir: bool,
+    size: u64,
+    crc32: u32,
+}
+
+/// Reads back a flushed/synced staged ZIP from disk, verifies central directory count,
+/// entry names/types, full decompression/decryption readability, exact byte lengths,
+/// and exact CRC-32 checksums before the archive is committed or any source is removed.
+fn verify_staged_zip(
+    stage: &Path,
+    expected: &[ExpectedZipEntry],
+    password: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<()> {
+    check_stop(stop)?;
+    let file = File::open(stage).with_context(|| format!("verifying {}", stage.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .context("ZIP verification failed: archive could not be opened")?;
+    if archive.len() != expected.len() {
+        bail!(
+            "ZIP verification failed: expected {} entries, found {}.",
+            expected.len(),
+            archive.len()
+        );
+    }
+    let pwd = password.filter(|p| !p.is_empty());
+    let mut buf = vec![0u8; 64 * 1024];
+    for (i, want) in expected.iter().enumerate() {
+        check_stop(stop)?;
+        let mut entry = if !want.is_dir {
+            if let Some(p) = pwd {
+                archive
+                    .by_index_decrypt(i, p.as_bytes())
+                    .with_context(|| format!("ZIP verification failed decrypting '{}'", want.name))?
+            } else {
+                archive
+                    .by_index(i)
+                    .with_context(|| format!("ZIP verification failed reading '{}'", want.name))?
+            }
+        } else {
+            archive
+                .by_index(i)
+                .with_context(|| format!("ZIP verification failed reading folder '{}'", want.name))?
+        };
+        let got_name = entry
+            .name()
+            .map_err(|e| anyhow::anyhow!("ZIP verification failed reading entry {i} name: {e}"))?;
+        if &*got_name != want.name.as_str() {
+            bail!(
+                "ZIP verification failed: entry {i} named '{}', expected '{}'.",
+                got_name,
+                want.name
+            );
+        }
+        if entry.is_dir() != want.is_dir {
+            bail!(
+                "ZIP verification failed: entry '{}' type mismatch.",
+                want.name
+            );
+        }
+        if want.is_dir {
+            continue;
+        }
+        let mut hasher = crc32fast::Hasher::new();
+        let mut read_bytes = 0u64;
+        loop {
+            check_stop(stop)?;
+            let n = entry
+                .read(&mut buf)
+                .with_context(|| format!("ZIP verification failed reading '{}'", want.name))?;
+            if n == 0 {
+                break;
+            }
+            read_bytes = read_bytes.saturating_add(n as u64);
+            hasher.update(&buf[..n]);
+        }
+        if read_bytes != want.size {
+            bail!(
+                "ZIP verification failed for '{}': read {} bytes, expected {}.",
+                want.name,
+                read_bytes,
+                want.size
+            );
+        }
+        let got_crc = hasher.finalize();
+        if got_crc != want.crc32 {
+            bail!(
+                "ZIP verification failed for '{}': CRC-32 mismatch ({got_crc:08x} != {:08x}).",
+                want.name,
+                want.crc32
+            );
+        }
+    }
+    Ok(())
+}
+
+enum InPlaceOutcome {
+    Done(usize, u64),
+    FallbackToFullZip,
+}
+
 /// Returns (entries written, uncompressed bytes).
 pub fn compress(
     cfg: CompressConfig,
@@ -77,12 +347,16 @@ pub fn compress(
     if cfg.inputs.is_empty() {
         bail!("Nothing to compress.");
     }
+    check_stop(stop)?;
     let output = PathBuf::from(&cfg.output);
+    validate_output_not_inside_inputs(&output, &cfg.inputs)?;
     let fmt = cfg.format.trim().to_ascii_lowercase();
     let effective_level = if cfg.store { 0 } else { cfg.level.clamp(0, 10) };
     let has_password = cfg.password.as_deref().is_some_and(|p| !p.is_empty());
 
-    // True HatchZip 0.2.0 shrink-in-place ZIP packing for a single folder (journaled, resumable)
+    // True HatchZip 0.2.0 shrink-in-place ZIP packing for a single folder when the underlying
+    // filesystem supports HatchZip's flush/removal guarantees; safely falls back to staged +
+    // verified full ZIP packing when HatchZip refuses the filesystem (FUSE, FAT, exFAT, network, etc.).
     if !cfg.keep_sources
         && (fmt.is_empty() || fmt == "zip")
         && !has_password
@@ -90,11 +364,21 @@ pub fn compress(
         && cfg.inputs.len() == 1
         && Path::new(&cfg.inputs[0]).is_dir()
     {
-        return pack_in_place(Path::new(&cfg.inputs[0]), &output, effective_level, cfg.keep_free, stop, on_progress);
+        match pack_in_place_or_fallback(
+            Path::new(&cfg.inputs[0]),
+            &output,
+            effective_level,
+            cfg.keep_free,
+            stop,
+            on_progress,
+        )? {
+            InPlaceOutcome::Done(entries, bytes) => return Ok((entries, bytes)),
+            InPlaceOutcome::FallbackToFullZip => {}
+        }
     }
 
     if fmt == "rar" {
-        if cfg.split_bytes == 0 && output.exists() {
+        if cfg.split_bytes == 0 && path_exists_or_symlink(&output) {
             bail!("A file named {} already exists. Choose another name.", output.display());
         }
         let total_bytes = calc_total_bytes(&cfg.inputs);
@@ -120,53 +404,30 @@ pub fn compress(
             stop,
             on_progress,
         )?;
-        if !cfg.keep_sources {
-            remove_sources(&cfg.inputs);
+        if !cfg.keep_sources && !stop.load(Ordering::Relaxed) {
+            remove_sources_safely(&cfg.inputs, &output);
         }
         return Ok((count, bytes));
     }
 
-    if output.exists() {
+    if cfg.split_bytes == 0 && path_exists_or_symlink(&output) {
         bail!("A file named {} already exists. Choose another name.", output.display());
     }
     if cfg.split_bytes > 0 {
         let first_part = PathBuf::from(format!("{}.001", cfg.output));
-        if first_part.exists() {
+        if path_exists_or_symlink(&first_part) {
             bail!("Split archive {} already exists. Choose another name.", first_part.display());
         }
     }
 
-    let part = PathBuf::from(format!("{}.part", cfg.output));
+    let (part, stage_file) = create_unique_stage_file(&output)?;
+    let is_zip = fmt.is_empty() || fmt == "zip";
 
     let total_bytes = calc_total_bytes(&cfg.inputs);
     on_progress(0, total_bytes, "");
-    let res = match fmt.as_str() {
-        "7z" => write_7z(
-            &part,
-            &cfg.inputs,
-            effective_level,
-            cfg.password.as_deref(),
-            cfg.encrypt_headers,
-            total_bytes,
-            stop,
-            on_progress,
-        ),
-        "tar" => write_tar(&part, &cfg.inputs, total_bytes, stop, on_progress),
-        "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
-        "tbz2" | "tar.bz2" => write_tarbz2(&part, &cfg.inputs, effective_level.clamp(1, 9) as u32, total_bytes, stop, on_progress),
-        "txz" | "tar.xz" => write_tarxz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
-        "tzst" | "tar.zst" => write_tarzst(&part, &cfg.inputs, effective_level, total_bytes, stop, on_progress),
-        "gz" | "bz2" | "xz" | "zst" => write_single_stream(
-            &part,
-            &cfg.inputs,
-            &fmt,
-            effective_level,
-            total_bytes,
-            stop,
-            on_progress,
-        ),
-        _ => write_zip(
-            &part,
+    let res: Result<(usize, u64, Option<Vec<ExpectedZipEntry>>)> = if is_zip {
+        write_zip(
+            stage_file,
             &cfg.inputs,
             effective_level,
             cfg.password.as_deref(),
@@ -174,10 +435,41 @@ pub fn compress(
             total_bytes,
             stop,
             on_progress,
-        ),
+        )
+        .map(|(c, b, exp)| (c, b, Some(exp)))
+    } else {
+        drop(stage_file);
+        match fmt.as_str() {
+            "7z" => write_7z(
+                &part,
+                &cfg.inputs,
+                effective_level,
+                cfg.password.as_deref(),
+                cfg.encrypt_headers,
+                total_bytes,
+                stop,
+                on_progress,
+            ),
+            "tar" => write_tar(&part, &cfg.inputs, total_bytes, stop, on_progress),
+            "tgz" | "tar.gz" => write_targz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
+            "tbz2" | "tar.bz2" => write_tarbz2(&part, &cfg.inputs, effective_level.clamp(1, 9) as u32, total_bytes, stop, on_progress),
+            "txz" | "tar.xz" => write_tarxz(&part, &cfg.inputs, effective_level.clamp(0, 9) as u32, total_bytes, stop, on_progress),
+            "tzst" | "tar.zst" => write_tarzst(&part, &cfg.inputs, effective_level, total_bytes, stop, on_progress),
+            "gz" | "bz2" | "xz" | "zst" => write_single_stream(
+                &part,
+                &cfg.inputs,
+                &fmt,
+                effective_level,
+                total_bytes,
+                stop,
+                on_progress,
+            ),
+            other => bail!("Unsupported archive format: {other}"),
+        }
+        .map(|(c, b)| (c, b, None))
     };
 
-    let (count, bytes) = match res {
+    let (count, bytes, expected_zip) = match res {
         Ok(stats) => stats,
         Err(err) => {
             let _ = fs::remove_file(&part);
@@ -185,45 +477,47 @@ pub fn compress(
         }
     };
 
+    if let Some(expected) = expected_zip {
+        if let Err(err) = verify_staged_zip(&part, &expected, cfg.password.as_deref(), stop) {
+            let _ = fs::remove_file(&part);
+            return Err(err);
+        }
+    }
+
     if cfg.split_bytes > 0 {
         if let Err(err) = split_into_volumes(&part, &cfg.output, cfg.split_bytes, stop) {
             let _ = fs::remove_file(&part);
             return Err(err);
         }
         let _ = fs::remove_file(&part);
-    } else if let Err(err) = fs::rename(&part, &output) {
+    } else if let Err(err) = commit_staged_file(&part, &output, stop) {
         let _ = fs::remove_file(&part);
-        return Err(err).with_context(|| format!("saving {}", output.display()));
+        return Err(err);
     }
 
-    if !cfg.keep_sources {
-        remove_sources(&cfg.inputs);
+    if !cfg.keep_sources && !stop.load(Ordering::Relaxed) {
+        remove_sources_safely(&cfg.inputs, &output);
     }
 
     Ok((count, bytes))
 }
 
-fn pack_in_place(
+fn pack_in_place_or_fallback(
     source: &Path,
     archive: &Path,
     level: i64,
     keep_free: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
-) -> Result<(usize, u64)> {
-    let method = if level <= 0 {
-        hatchzip_core::pack::Method::Store
-    } else {
-        hatchzip_core::pack::Method::Deflate(level.clamp(1, 9) as u32)
+) -> Result<InPlaceOutcome> {
+    let opts = default_in_place_options(level, keep_free);
+    let plan = match hatchzip_core::pack::remove::plan(source, archive, &opts) {
+        Ok(plan) => plan,
+        Err(err) if is_in_place_policy_refusal(&err, archive) => {
+            return Ok(InPlaceOutcome::FallbackToFullZip);
+        }
+        Err(err) => return Err(err),
     };
-    let opts = hatchzip_core::pack::remove::Options {
-        method,
-        keep_free,
-        keep_hard_links: true,
-        drop_metadata: true,
-        allow_sparse: true,
-    };
-    let plan = hatchzip_core::pack::remove::plan(source, archive, &opts)?;
     if !plan.fits() {
         bail!(
             "Not enough free space for shrink-in-place packing (needs {} plus {} safety reserve, {} available).",
@@ -246,7 +540,7 @@ fn pack_in_place(
     match hatchzip_core::pack::remove::run(plan, stop, &mut progress)? {
         hatchzip_core::pack::remove::Outcome::Finished(report) => {
             let entries = (report.files + report.folders + report.links) as usize;
-            Ok((entries, report.size))
+            Ok(InPlaceOutcome::Done(entries, report.size))
         }
         hatchzip_core::pack::remove::Outcome::Paused => {
             bail!("Shrink-in-place packing was paused. Run the same compression again to resume safely.")
@@ -436,7 +730,7 @@ impl<R: Read> Read for ProgressReader<'_, R> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn copy_buffered<R: Read, W: Write>(
+fn copy_buffered_hashed<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
     buf: &mut [u8],
@@ -445,14 +739,18 @@ fn copy_buffered<R: Read, W: Write>(
     name: &str,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
-) -> Result<()> {
+) -> Result<(u64, u32)> {
+    let mut hasher = crc32fast::Hasher::new();
+    let mut file_bytes = 0u64;
     loop {
         check_stop(stop)?;
         let n = reader.read(buf)?;
         if n == 0 {
-            return Ok(());
+            return Ok((file_bytes, hasher.finalize()));
         }
         writer.write_all(&buf[..n])?;
+        hasher.update(&buf[..n]);
+        file_bytes = file_bytes.saturating_add(n as u64);
         *bytes = bytes.saturating_add(n as u64);
         on_progress(*bytes, total_bytes, name);
     }
@@ -460,7 +758,7 @@ fn copy_buffered<R: Read, W: Write>(
 
 #[allow(clippy::too_many_arguments)]
 fn write_zip(
-    part: &Path,
+    file: File,
     inputs: &[String],
     level: i64,
     password: Option<&str>,
@@ -468,8 +766,7 @@ fn write_zip(
     total_bytes: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
-) -> Result<(usize, u64)> {
-    let file = File::create(part).with_context(|| format!("creating {}", part.display()))?;
+) -> Result<(usize, u64, Vec<ExpectedZipEntry>)> {
     let mut writer = ZipWriter::new(BufWriter::with_capacity(COMPRESS_WRITE_BUF, file));
     let (method, zip_level) = if level <= 0 {
         (CompressionMethod::Stored, 0)
@@ -483,14 +780,34 @@ fn write_zip(
 
     let mut count = 0usize;
     let mut bytes = 0u64;
+    let mut expected = Vec::new();
     for input in inputs {
         let path = PathBuf::from(input);
         let name = file_name_of(&path);
-        add_zip_path(&mut writer, &path, &name, method, zip_level, pwd, encryption, &mut buf, &mut count, &mut bytes, total_bytes, stop, on_progress)?;
+        add_zip_path(
+            &mut writer,
+            &path,
+            &name,
+            method,
+            zip_level,
+            pwd,
+            encryption,
+            &mut buf,
+            &mut count,
+            &mut bytes,
+            &mut expected,
+            total_bytes,
+            stop,
+            on_progress,
+        )?;
     }
     let mut buffered = writer.finish().context("finishing ZIP archive")?;
     buffered.flush().context("flushing ZIP archive")?;
-    Ok((count, bytes))
+    let raw_file = buffered
+        .into_inner()
+        .map_err(|e| anyhow::anyhow!("flushing ZIP archive: {}", e.error()))?;
+    raw_file.sync_all().context("syncing ZIP archive to storage")?;
+    Ok((count, bytes, expected))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -505,6 +822,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
     buf: &mut [u8],
     count: &mut usize,
     bytes: &mut u64,
+    expected: &mut Vec<ExpectedZipEntry>,
     total_bytes: u64,
     stop: &AtomicBool,
     on_progress: &dyn Fn(u64, u64, &str),
@@ -523,9 +841,16 @@ fn add_zip_path<W: Write + std::io::Seek>(
     }
 
     if meta.is_dir() {
+        let dir_name = format!("{name}/");
         writer
-            .add_directory(format!("{name}/"), base_options)
+            .add_directory(&dir_name, base_options)
             .with_context(|| format!("adding folder {name}"))?;
+        expected.push(ExpectedZipEntry {
+            name: dir_name,
+            is_dir: true,
+            size: 0,
+            crc32: 0,
+        });
         *count += 1;
         for child in sorted_children(path)? {
             let child_name = file_name_of(&child);
@@ -540,6 +865,7 @@ fn add_zip_path<W: Write + std::io::Seek>(
                 buf,
                 count,
                 bytes,
+                expected,
                 total_bytes,
                 stop,
                 on_progress,
@@ -563,7 +889,14 @@ fn add_zip_path<W: Write + std::io::Seek>(
                 .with_context(|| format!("adding {name}"))?;
         }
         let mut source = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        copy_buffered(&mut source, writer, buf, bytes, total_bytes, name, stop, on_progress)?;
+        let (file_size, file_crc) =
+            copy_buffered_hashed(&mut source, writer, buf, bytes, total_bytes, name, stop, on_progress)?;
+        expected.push(ExpectedZipEntry {
+            name: name.to_string(),
+            is_dir: false,
+            size: file_size,
+            crc32: file_crc,
+        });
         *count += 1;
     }
     Ok(())
@@ -1185,7 +1518,24 @@ fn remove_sources(inputs: &[String]) {
         let p = Path::new(input);
         if p.is_dir() {
             let _ = fs::remove_dir_all(p);
-        } else if p.exists() {
+        } else if path_exists_or_symlink(p) {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+fn remove_sources_safely(inputs: &[String], committed_output: &Path) {
+    let canon_out = fs::canonicalize(committed_output).ok();
+    for input in inputs {
+        let p = Path::new(input);
+        if let (Some(co), Ok(ci)) = (&canon_out, fs::canonicalize(p)) {
+            if co == &ci || (ci.is_dir() && co.starts_with(&ci)) {
+                continue;
+            }
+        }
+        if p.is_dir() {
+            let _ = fs::remove_dir_all(p);
+        } else if path_exists_or_symlink(p) {
             let _ = fs::remove_file(p);
         }
     }
@@ -1937,4 +2287,307 @@ fn pack_rar_in_place(
 
     on_progress(progress_total, progress_total, "");
     Ok((packed_entries, packed_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static PACK_FS_ENV_LOCK: Mutex<()> = Mutex::new(());
+    static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+    struct PackFsEnvGuard {
+        prev: Option<String>,
+    }
+
+    impl PackFsEnvGuard {
+        fn set(val: &str) -> Self {
+            let prev = std::env::var("HATCHZIP_PACK_FS").ok();
+            std::env::set_var("HATCHZIP_PACK_FS", val);
+            Self { prev }
+        }
+    }
+
+    impl Drop for PackFsEnvGuard {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("HATCHZIP_PACK_FS", v),
+                None => std::env::remove_var("HATCHZIP_PACK_FS"),
+            }
+        }
+    }
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "cronos-compress-test-{tag}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn base_cfg(output: &Path, inputs: Vec<String>, keep_sources: bool) -> CompressConfig {
+        CompressConfig {
+            output: output.to_string_lossy().into_owned(),
+            inputs,
+            store: false,
+            format: "zip".to_string(),
+            level: 6,
+            password: None,
+            split_bytes: 0,
+            keep_sources,
+            keep_free: 0,
+            encryption: None,
+            encrypt_headers: true,
+        }
+    }
+
+    #[test]
+    fn normal_zip_compression_preserves_sources_and_produces_verified_archive() {
+        let _lock = PACK_FS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp_test_dir("normal-zip");
+        let src = root.join("MyFolder");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("a.txt"), b"hello cronos").unwrap();
+        fs::write(src.join("nested/b.bin"), b"binary-payload-12345").unwrap();
+
+        let out = root.join("MyFolder.zip");
+        let stop = AtomicBool::new(false);
+        let (entries, bytes) = compress(
+            base_cfg(&out, vec![src.to_string_lossy().into_owned()], true),
+            &stop,
+            &|_, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(entries, 4);
+        assert_eq!(bytes, (b"hello cronos".len() + b"binary-payload-12345".len()) as u64);
+        assert!(out.is_file());
+        assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"hello cronos");
+        assert_eq!(fs::read(src.join("nested/b.bin")).unwrap(), b"binary-payload-12345");
+
+        let mut z = zip::ZipArchive::new(File::open(&out).unwrap()).unwrap();
+        assert_eq!(z.len(), 4);
+        let mut buf = Vec::new();
+        z.by_name("MyFolder/nested/b.bin")
+            .unwrap()
+            .read_to_end(&mut buf)
+            .unwrap();
+        assert_eq!(buf, b"binary-payload-12345");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fuse_filesystem_refusal_falls_back_cleanly_without_cli_error_and_preserves_integrity() {
+        let _lock = PACK_FS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = PackFsEnvGuard::set("fuse");
+
+        let root = temp_test_dir("fuse-fallback");
+        let src = root.join("FuseDir");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("one.txt"), b"fuse-data-one").unwrap();
+        fs::write(src.join("sub/two.txt"), b"fuse-data-two").unwrap();
+
+        assert!(!supports_zip_in_place(&src, &root));
+
+        let out_keep = root.join("keep.zip");
+        let stop = AtomicBool::new(false);
+        let (entries, _) = compress(
+            base_cfg(&out_keep, vec![src.to_string_lossy().into_owned()], true),
+            &stop,
+            &|_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(entries, 4);
+        assert!(out_keep.is_file());
+        assert!(src.join("one.txt").is_file());
+        assert!(src.join("sub/two.txt").is_file());
+
+        let out_move = root.join("packed.zip");
+        let (entries2, _) = compress(
+            base_cfg(&out_move, vec![src.to_string_lossy().into_owned()], false),
+            &stop,
+            &|_, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(entries2, 4);
+        assert!(out_move.is_file());
+        assert!(!src.exists(), "sources should be removed only after verified commit");
+
+        let mut z = zip::ZipArchive::new(File::open(&out_move).unwrap()).unwrap();
+        assert_eq!(z.len(), 4);
+        let mut content = String::new();
+        z.by_name("FuseDir/sub/two.txt")
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert_eq!(content, "fuse-data-two");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exfat_and_network_refusals_also_fall_back_safely_on_zip() {
+        let _lock = PACK_FS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for fs_kind in ["exfat", "network"] {
+            let _env = PackFsEnvGuard::set(fs_kind);
+            let root = temp_test_dir(fs_kind);
+            let src = root.join("Folder");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("data.txt"), b"important-payload").unwrap();
+
+            assert!(!supports_zip_in_place(&src, &root));
+            let out = root.join("archive.zip");
+            let stop = AtomicBool::new(false);
+            compress(
+                base_cfg(&out, vec![src.to_string_lossy().into_owned()], false),
+                &stop,
+                &|_, _, _| {},
+            )
+            .unwrap();
+            assert!(out.is_file());
+            assert!(!src.exists());
+            let mut z = zip::ZipArchive::new(File::open(&out).unwrap()).unwrap();
+            let mut got = Vec::new();
+            z.by_name("Folder/data.txt").unwrap().read_to_end(&mut got).unwrap();
+            assert_eq!(got, b"important-payload");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn cancellation_preserves_sources_and_cleans_stage_file() {
+        let _lock = PACK_FS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = PackFsEnvGuard::set("fuse");
+        let root = temp_test_dir("cancel");
+        let src = root.join("KeepMe");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("file.bin"), vec![42u8; 128 * 1024]).unwrap();
+
+        for keep_sources in [true, false] {
+            let out = root.join(if keep_sources { "c1.zip" } else { "c2.zip" });
+            let stop = AtomicBool::new(true);
+            let err = compress(
+                base_cfg(&out, vec![src.to_string_lossy().into_owned()], keep_sources),
+                &stop,
+                &|_, _, _| {},
+            )
+            .err()
+            .unwrap();
+            assert!(err.to_string().contains("cancelled"), "{err:#}");
+            assert!(!out.exists());
+            assert!(src.join("file.bin").is_file());
+            let leftover = fs::read_dir(&root)
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".part"));
+            assert!(!leftover, "staging .part file must be removed on cancel");
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_staged_zip_rejects_corrupted_payload_and_entry_mismatch() {
+        let root = temp_test_dir("verify-corrupt");
+        let src = root.join("Data");
+        fs::create_dir_all(&src).unwrap();
+        let payload = b"integrity-check-payload-abcdef0123456789";
+        fs::write(src.join("doc.txt"), payload).unwrap();
+
+        let out = root.join("out.zip");
+        let (stage, stage_file) = create_unique_stage_file(&out).unwrap();
+        let stop = AtomicBool::new(false);
+        let (_, _, expected) = write_zip(
+            stage_file,
+            &[src.to_string_lossy().into_owned()],
+            0,
+            None,
+            None,
+            payload.len() as u64,
+            &stop,
+            &|_, _, _| {},
+        )
+        .unwrap();
+
+        assert!(verify_staged_zip(&stage, &expected, None, &stop).is_ok());
+
+        let mut raw = fs::read(&stage).unwrap();
+        let needle = b"integrity-check-payload";
+        let pos = raw
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("stored payload should appear in ZIP");
+        raw[pos] ^= 0xFF;
+        fs::write(&stage, &raw).unwrap();
+
+        let err = verify_staged_zip(&stage, &expected, None, &stop)
+            .err()
+            .expect("corrupted ZIP must fail verification");
+        assert!(err.to_string().contains("ZIP verification failed"), "{err:#}");
+        assert_eq!(fs::read(src.join("doc.txt")).unwrap(), payload);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn destination_conflict_never_overwrites_existing_archive_and_preserves_sources() {
+        let _lock = PACK_FS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = PackFsEnvGuard::set("fuse");
+        let root = temp_test_dir("dest-conflict");
+        let src = root.join("Folder");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("keep.txt"), b"original-source").unwrap();
+
+        let existing = root.join("Folder.zip");
+        fs::write(&existing, b"EXISTING-VALID-ARCHIVE").unwrap();
+
+        let stop = AtomicBool::new(false);
+        let err = compress(
+            base_cfg(&existing, vec![src.to_string_lossy().into_owned()], false),
+            &stop,
+            &|_, _, _| {},
+        )
+        .err()
+        .expect("must refuse overwriting existing destination");
+        assert!(err.to_string().contains("already exists"), "{err:#}");
+        assert_eq!(fs::read(&existing).unwrap(), b"EXISTING-VALID-ARCHIVE");
+        assert_eq!(fs::read(src.join("keep.txt")).unwrap(), b"original-source");
+
+        let (stage, mut sf) = create_unique_stage_file(&existing).unwrap();
+        sf.write_all(b"NEW-STAGED").unwrap();
+        drop(sf);
+        let commit_err = commit_staged_file(&stage, &existing, &stop)
+            .err()
+            .expect("commit must never clobber existing file");
+        assert!(commit_err.to_string().contains("already exists"), "{commit_err:#}");
+        assert_eq!(fs::read(&existing).unwrap(), b"EXISTING-VALID-ARCHIVE");
+        let _ = fs::remove_file(&stage);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn encrypted_zip_passes_full_decrypt_verification_and_preserves_sources() {
+        let _lock = PACK_FS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = temp_test_dir("encrypted-zip");
+        let src = root.join("Secret");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("note.txt"), b"top-secret-data").unwrap();
+
+        let out = root.join("Secret.zip");
+        let mut cfg = base_cfg(&out, vec![src.to_string_lossy().into_owned()], true);
+        cfg.password = Some("s3cr3t!".to_string());
+        cfg.encryption = Some("aes256".to_string());
+        let stop = AtomicBool::new(false);
+        let (entries, _) = compress(cfg, &stop, &|_, _, _| {}).unwrap();
+        assert_eq!(entries, 2);
+        assert!(out.is_file());
+        assert_eq!(fs::read(src.join("note.txt")).unwrap(), b"top-secret-data");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

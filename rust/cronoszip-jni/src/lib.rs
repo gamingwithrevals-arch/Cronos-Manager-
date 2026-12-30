@@ -1094,6 +1094,26 @@ pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeCanc
     COMPRESS_STOP.store(true, Ordering::SeqCst);
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_cronosmanager_app_engine_NativeBridge_nativeSupportsZipInPlace<'local>(
+    mut env: JNIEnv<'local>,
+    _this: JObject<'local>,
+    source: JString<'local>,
+    dest_dir: JString<'local>,
+) -> jni::sys::jboolean {
+    let Ok(src) = read_string(&mut env, &source) else {
+        return jni::sys::JNI_FALSE;
+    };
+    let Ok(dst) = read_string(&mut env, &dest_dir) else {
+        return jni::sys::JNI_FALSE;
+    };
+    if compress::supports_zip_in_place(Path::new(&src), Path::new(&dst)) {
+        jni::sys::JNI_TRUE
+    } else {
+        jni::sys::JNI_FALSE
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SalvageConfig {
