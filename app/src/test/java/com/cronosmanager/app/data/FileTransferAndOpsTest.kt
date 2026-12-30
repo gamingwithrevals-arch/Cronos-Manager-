@@ -1157,6 +1157,9 @@ class FileTransferAndOpsTest {
         val bak = FileOperations.boundedBackupName(longName)
         assertTrue(bak.startsWith(".cronos-bak-"))
         assertTrue(bak.toByteArray(Charsets.UTF_8).size <= 240)
+        val stage = FileOperations.boundedStageName(longName)
+        assertTrue(stage.startsWith(".cronos-stage-"))
+        assertTrue(stage.toByteArray(Charsets.UTF_8).size <= 240)
     }
 
     @Test
@@ -1285,5 +1288,112 @@ class FileTransferAndOpsTest {
         }.exceptionOrNull()
         assertNotNull(rootErr)
         assertTrue(rootErr!!.message!!.contains("root"))
+    }
+
+    @Test
+    fun safSingleDocumentRemovalSeparatesDeleteFromMoveCleanupAndNeverMasksErrorsOrInaccessibleDocs() {
+        // 1. DeleteDocument mode MUST call deleteDocument() only and NEVER call removeDocument()
+        var removeCalled = false
+        val del1 = SafTree.executeSingleDocumentRemoval(
+            mode = SafTree.SafDeleteMode.DeleteDocument,
+            flags = 0x4 or (1 shl 10), // both DELETE & REMOVE set
+            hasKnownParent = true,
+            callDeleteDocument = { Result.success(true) },
+            callRemoveDocument = { removeCalled = true; Result.success(true) },
+            queryPresence = { SafTree.DocPresence.NotFound to null },
+            isMissingFromParent = { true },
+        )
+        assertTrue(del1.deleted)
+        assertFalse(removeCalled)
+
+        // 2. DeleteDocument returning true when doc STILL EXISTS -> MUST fail (never false success!)
+        val lied = SafTree.executeSingleDocumentRemoval(
+            mode = SafTree.SafDeleteMode.DeleteDocument,
+            flags = 0x4,
+            hasKnownParent = true,
+            callDeleteDocument = { Result.success(true) },
+            callRemoveDocument = { error("Must not call remove") },
+            queryPresence = { SafTree.DocPresence.Exists to null },
+            isMissingFromParent = { false },
+        )
+        assertFalse(lied.deleted)
+        assertNotNull(lied.error)
+
+        // 3. AccessDenied / UnknownError on presence check when delete fails -> NEVER treated as deleted!
+        val denied = SafTree.executeSingleDocumentRemoval(
+            mode = SafTree.SafDeleteMode.DeleteDocument,
+            flags = 0x4,
+            hasKnownParent = true,
+            callDeleteDocument = { Result.failure(java.io.IOException("Provider busy")) },
+            callRemoveDocument = { error("Must not call remove") },
+            queryPresence = { SafTree.DocPresence.AccessDenied to SecurityException("Denied") },
+            isMissingFromParent = { null },
+        )
+        assertFalse(denied.deleted)
+        assertEquals("Provider busy", denied.error?.message)
+
+        val unknownNull = SafTree.executeSingleDocumentRemoval(
+            mode = SafTree.SafDeleteMode.DeleteDocument,
+            flags = 0x4,
+            hasKnownParent = true,
+            callDeleteDocument = { Result.success(false) },
+            callRemoveDocument = { error("Must not call remove") },
+            queryPresence = { SafTree.DocPresence.UnknownError to IllegalStateException("No response") },
+            isMissingFromParent = { null },
+        )
+        assertFalse(unknownNull.deleted)
+        assertNotNull(unknownNull.error)
+
+        // 4. RemoveFromParent mode with unknown flags (null) MUST NOT call removeDocument()!
+        var removeOnNullFlags = false
+        val nullFlagsRes = SafTree.executeSingleDocumentRemoval(
+            mode = SafTree.SafDeleteMode.RemoveFromParent,
+            flags = null,
+            hasKnownParent = true,
+            callDeleteDocument = { Result.success(true) },
+            callRemoveDocument = { removeOnNullFlags = true; Result.success(true) },
+            queryPresence = { SafTree.DocPresence.NotFound to null },
+            isMissingFromParent = { true },
+        )
+        assertTrue(nullFlagsRes.deleted)
+        assertFalse(removeOnNullFlags)
+
+        // 5. RemoveFromParent with confirmed FLAG_SUPPORTS_REMOVE: preserves primary error when fallback delete throws UOE!
+        val primaryPreserved = SafTree.executeSingleDocumentRemoval(
+            mode = SafTree.SafDeleteMode.RemoveFromParent,
+            flags = 1 shl 10, // FLAG_SUPPORTS_REMOVE
+            hasKnownParent = true,
+            callRemoveDocument = { Result.failure(java.io.IOException("Locked by emulator")) },
+            callDeleteDocument = { Result.failure(UnsupportedOperationException("Delete not supported")) },
+            queryPresence = { SafTree.DocPresence.Exists to null },
+            isMissingFromParent = { false },
+        )
+        assertFalse(primaryPreserved.deleted)
+        assertEquals("Locked by emulator", primaryPreserved.error?.message)
+    }
+
+    @Test
+    fun safAfdLengthAndTransferVerificationPreserveStrictIntegrityAcrossOffsetsAndZeroSizes() {
+        // 1. AssetFileDescriptor length math (declared slice, seekable statSize, non-zero offset, pipe UNKNOWN_LENGTH)
+        assertEquals(4096L, SafTree.resolveAfdExpectedLength(declaredLength = 4096L, startOffset = 128L, statSize = 9999L))
+        assertEquals(0L, SafTree.resolveAfdExpectedLength(declaredLength = 0L, startOffset = 0L, statSize = 0L))
+        assertEquals(1000L, SafTree.resolveAfdExpectedLength(declaredLength = -1L, startOffset = 0L, statSize = 1000L))
+        assertEquals(800L, SafTree.resolveAfdExpectedLength(declaredLength = -1L, startOffset = 200L, statSize = 1000L))
+        assertNull(SafTree.resolveAfdExpectedLength(declaredLength = -1L, startOffset = 0L, statSize = -1L))
+        assertNull(SafTree.resolveAfdExpectedLength(declaredLength = -1L, startOffset = 2000L, statSize = 1000L))
+
+        // 2. Real 0-byte seekable file (fdSize == 0) MUST match 0 written bytes and reject > 0
+        assertNull(SafTree.verifyTransferCounts(0L, 0L, eofReached = true, fdSize = 0L, columnSize = 0L, localPartSize = 0L))
+        assertNotNull(SafTree.verifyTransferCounts(5L, 5L, eofReached = true, fdSize = 0L, columnSize = 0L, localPartSize = 5L))
+
+        // 3. Real 1024-byte file whose cursor lied COLUMN_SIZE = 0 -> strictly verified against fdSize == 1024!
+        assertNull(SafTree.verifyTransferCounts(1024L, 1024L, eofReached = true, fdSize = 1024L, columnSize = 0L, localPartSize = 1024L))
+        assertNotNull(SafTree.verifyTransferCounts(512L, 512L, eofReached = true, fdSize = 1024L, columnSize = 0L, localPartSize = 512L))
+
+        // 4. Non-statable virtual/pipe stream (fdSize == null, columnSize == 0) -> requires EOF + read==written + partLen==written
+        assertNull(SafTree.verifyTransferCounts(4096L, 4096L, eofReached = true, fdSize = null, columnSize = 0L, localPartSize = 4096L))
+        assertNotNull(SafTree.verifyTransferCounts(4096L, 4096L, eofReached = false, fdSize = null, columnSize = 0L, localPartSize = 4096L))
+        assertNotNull(SafTree.verifyTransferCounts(4096L, 4096L, eofReached = true, fdSize = null, columnSize = 0L, localPartSize = 2048L))
+        assertNotNull(SafTree.verifyTransferCounts(4096L, 4000L, eofReached = true, fdSize = null, columnSize = 0L, localPartSize = 4000L))
     }
 }
