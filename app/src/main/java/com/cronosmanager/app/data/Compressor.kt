@@ -70,6 +70,12 @@ object Compressor {
         }
     }
 
+    /** Queries HatchZip core's authoritative filesystem safety check for shrink-in-place ZIP packing. */
+    fun supportsZipInPlace(source: String, destDir: String): Boolean {
+        if (!NativeBridge.loaded) return false
+        return runCatching { NativeBridge.nativeSupportsZipInPlace(source, destDir) }.getOrDefault(false)
+    }
+
     fun compressAdvanced(
         output: String,
         inputs: List<String>,
