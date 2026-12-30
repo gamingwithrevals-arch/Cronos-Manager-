@@ -35,6 +35,11 @@ jobs:
       - name: Run hatchzip-core unit tests
         run: cargo test --manifest-path rust/Cargo.toml -p hatchzip-core
 
+      - name: Run cronoszip-jni unit tests
+        env:
+          RUSTFLAGS: "-l stdc++"
+        run: cargo test --manifest-path rust/Cargo.toml -p cronoszip-jni
+
   build:
     name: Build APK
     runs-on: ubuntu-latest
