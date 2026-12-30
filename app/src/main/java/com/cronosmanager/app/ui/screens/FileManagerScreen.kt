@@ -1006,7 +1006,7 @@ private fun copyOne(
                     ).getOrThrow()
                     PrivilegedFileAccess.transfer(TransferKind.Copy, staged.absolutePath, dest, policy, cancelToken = cancelToken).getOrThrow()
                     if (move && policy != ConflictPolicy.Skip) {
-                        SafTree.delete(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
+                        SafTree.removeMovedSource(context, srcUri, SafTree.parentDocumentUri(srcUri)).getOrThrow()
                     }
                 } finally {
                     staging.deleteRecursively()
@@ -1724,7 +1724,13 @@ fun FileManagerScreen(
             initial = initial,
             work = { onProgress ->
                 val destNames = if (!SafStorage.isSaf(dest)) {
-                    paths.associateWith { File(dest, displayNameOf(context, it)).absolutePath }
+                    val destFile = File(dest)
+                    paths.associateWith { srcPath ->
+                        val rawName = displayNameOf(context, srcPath)
+                        val isDir = if (SafStorage.isSaf(srcPath)) docInfo(context, Uri.parse(srcPath))?.second == true else File(srcPath).isDirectory
+                        val safeName = FileOperations.resolveLocalDestinationName(destFile, rawName, isDir)
+                        File(destFile, safeName).absolutePath
+                    }
                 } else {
                     emptyMap()
                 }
