@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.ui.components.cronosExpandExit
 import com.cronosmanager.app.ui.components.cronosExpandEnter
 import com.cronosmanager.app.ui.components.CronosMotion
@@ -129,6 +130,7 @@ private data class SampleScanResult(
     val freeBytes: Long,
     val fileCount: Int,
     val isSingleDirectory: Boolean,
+    val zipInPlaceSupported: Boolean,
     val deflateFastRatio: Double,
     val deflateNormalRatio: Double,
     val deflateMaxRatio: Double,
@@ -141,6 +143,7 @@ private data class SampleScanResult(
  */
 private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fallbackCount: Int): SampleScanResult {
     val isSingleDir = inputs.size == 1 && File(inputs.first()).isDirectory
+    val zipInPlaceSupported = isSingleDir && Compressor.supportsZipInPlace(inputs.first(), destDir)
     val allFiles = ArrayList<File>()
     var totalBytes = 0L
     var largestFileBytes = 0L
@@ -164,7 +167,7 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
     }.getOrDefault(0L)
 
     if (totalBytes <= 0L || allFiles.isEmpty()) {
-        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, fallbackCount, isSingleDir, 1.0, 1.0, 1.0)
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, fallbackCount, isSingleDir, zipInPlaceSupported, 1.0, 1.0, 1.0)
     }
 
     fun measureDeflate(bytes: ByteArray, level: Int): Double {
@@ -228,7 +231,7 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
     }
 
     if (weightSum <= 0.0) {
-        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), isSingleDir, 1.0, 1.0, 1.0)
+        return SampleScanResult(totalBytes, largestFileBytes, freeBytes, allFiles.size.coerceAtLeast(fallbackCount), isSingleDir, zipInPlaceSupported, 1.0, 1.0, 1.0)
     }
 
     return SampleScanResult(
@@ -237,6 +240,7 @@ private fun sampleRealCompressibility(inputs: List<String>, destDir: String, fal
         freeBytes = freeBytes,
         fileCount = allFiles.size.coerceAtLeast(fallbackCount),
         isSingleDirectory = isSingleDir,
+        zipInPlaceSupported = zipInPlaceSupported,
         deflateFastRatio = (wFast / weightSum).coerceIn(0.05, 1.0),
         deflateNormalRatio = (wNormal / weightSum).coerceIn(0.05, 1.0),
         deflateMaxRatio = (wMax / weightSum).coerceIn(0.05, 1.0),
@@ -402,6 +406,7 @@ fun CompressDialog(
     var freeBytes by remember { mutableLongStateOf(0L) }
     var totalEntries by remember { mutableIntStateOf(count) }
     var isSingleDirectory by remember { mutableStateOf(false) }
+    var zipInPlaceSupported by remember { mutableStateOf(false) }
     var fastRatio by remember { mutableDoubleStateOf(1.0) }
     var normalRatio by remember { mutableDoubleStateOf(1.0) }
     var maxRatio by remember { mutableDoubleStateOf(1.0) }
@@ -416,6 +421,7 @@ fun CompressDialog(
         freeBytes = scan.freeBytes
         totalEntries = scan.fileCount
         isSingleDirectory = scan.isSingleDirectory
+        zipInPlaceSupported = scan.zipInPlaceSupported
         fastRatio = scan.deflateFastRatio
         normalRatio = scan.deflateNormalRatio
         maxRatio = scan.deflateMaxRatio
@@ -449,7 +455,7 @@ fun CompressDialog(
     }
 
     val supportsShrinkInPlace = when (format) {
-        ArchiveFormat.Zip -> password.isEmpty() && isSingleDirectory && totalEntries > 1
+        ArchiveFormat.Zip -> password.isEmpty() && isSingleDirectory && totalEntries > 1 && zipInPlaceSupported
         ArchiveFormat.Rar -> totalEntries > 1
         else -> false
     }
@@ -718,12 +724,12 @@ fun CompressDialog(
                             }
                         }
                         val canSuggestShrinkPack = !fits && keepSources && supportsShrinkInPlace && split.bytes == 0L
-                        val canSuggestZipPack = !fits && !keepSources && !isTrueShrinkInPlace && totalEntries > 1 && split.bytes == 0L
+                        val canSuggestRarShrink = !fits && !isTrueShrinkInPlace && format != ArchiveFormat.Rar && totalEntries > 1 && split.bytes == 0L
                         val tipText = when {
                             canSuggestShrinkPack ->
                                 "Shrink-in-place fits in ~${formatBytes(shrinkWorkingPeak)} peak."
-                            canSuggestZipPack ->
-                                "${format.label} packs as one stream. Switch to ZIP for shrink-in-place."
+                            canSuggestRarShrink ->
+                                "${format.label} needs full space on this storage. Switch to RAR5 for batched shrink-in-place."
                             else -> null
                         }
                         if (tipText != null) {
@@ -746,10 +752,11 @@ fun CompressDialog(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         keepSources = false
                                     }
-                                } else if (canSuggestZipPack && !busy) {
-                                    GlassChip(text = "Use ZIP", selected = true) {
+                                } else if (canSuggestRarShrink && !busy) {
+                                    GlassChip(text = "Use RAR5", selected = true) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        switchFormat(ArchiveFormat.Zip)
+                                        keepSources = false
+                                        switchFormat(ArchiveFormat.Rar)
                                     }
                                 }
                             }
@@ -975,7 +982,9 @@ fun CompressDialog(
                                     "Batched RAR5 shrink-in-place — verifies & frees space as files pack."
                                 isTrueShrinkInPlace ->
                                     "Journaled shrink-in-place — verifies & frees space as files pack."
-                                format == ArchiveFormat.Zip || format == ArchiveFormat.Rar ->
+                                format == ArchiveFormat.Zip ->
+                                    "Verifies full ZIP archive before deleting originals."
+                                format == ArchiveFormat.Rar ->
                                     "Safely deletes originals once packing finishes."
                                 else ->
                                     "Deletes originals after packing finishes (shrink-in-place: ZIP or RAR)."
