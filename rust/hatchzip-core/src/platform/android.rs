@@ -198,18 +198,31 @@ pub fn sync_batch(_output: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Hardware-aware FUSE writer concurrency:
+/// - <=4 cores or <=4 GiB / 32-bit (`decode_ahead <= 96 MiB`): 2 writers (~12.5 MiB peak)
+/// - 5..6 cores or 5..6 GiB mid-range (`decode_ahead < 256 MiB`): 4 writers (~25 MiB peak)
+/// - 7+ cores with >=7 GiB RAM (`decode_ahead >= 256 MiB`): up to 6 writers (~37.5 MiB peak)
+fn parallel_writers_for(cores: usize, decode_ahead: u64) -> usize {
+    if decode_ahead <= DECODE_AHEAD_BYTES || cores <= 4 {
+        2
+    } else if cores <= 6 || decode_ahead < (256 << 20) {
+        4
+    } else {
+        cores.min(6)
+    }
+}
+
 /// Parallel writer threads on Android FUSE mounts (internal shared storage, SD
-/// cards, and USB OTG): scales between 4 and 6 threads with CPU cores so FUSE
-/// create/rename round trips never stall single-threaded decoders, while leaving
-/// plain f2fs app-private storage unpooled.
+/// cards, and USB OTG): adapts to both CPU core count and RAM budget so FUSE
+/// create/rename round trips do not stall single-threaded decoders without
+/// oversubscribing lower-core or lower-RAM devices, while leaving plain f2fs
+/// app-private storage unpooled.
 pub fn parallel_writers(out: &Path) -> Option<usize> {
     if unreliable_filesystem(out) != Some(super::FUSE) {
         return None;
     }
-    let width = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(4, 6);
-    Some(width)
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    Some(parallel_writers_for(cores, decode_ahead_bytes()))
 }
 
 /// Frees `len` bytes at `offset` without changing the file's length. Returns
@@ -280,5 +293,19 @@ mod tests {
         );
         drop(held);
         assert!(lock_in_state_dir(&second).is_ok());
+    }
+
+    #[test]
+    fn parallel_writers_scale_with_cores_and_ram_budget() {
+        // Low-core or <=4 GiB / 32-bit devices stay at 2 writers
+        assert_eq!(parallel_writers_for(2, DECODE_AHEAD_BYTES), 2);
+        assert_eq!(parallel_writers_for(4, 256 << 20), 2);
+        assert_eq!(parallel_writers_for(8, DECODE_AHEAD_BYTES), 2);
+        // Mid-range 6-core or 5-6 GiB RAM devices use 4 writers
+        assert_eq!(parallel_writers_for(6, 256 << 20), 4);
+        assert_eq!(parallel_writers_for(8, 160 << 20), 4);
+        // High-core >=7 GiB RAM devices cap at 6 writers
+        assert_eq!(parallel_writers_for(8, 256 << 20), 6);
+        assert_eq!(parallel_writers_for(12, 384 << 20), 6);
     }
 }
