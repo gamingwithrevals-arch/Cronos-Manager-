@@ -1087,9 +1087,19 @@ private fun performTransferDetailed(
     try {
         onProgress(TransferProgress(title, "Calculating size…", 0L, 0L, 0, paths.size))
         val existingNames = if (policy == ConflictPolicy.Skip || policy == ConflictPolicy.Replace) {
+            val destDirFile = if (!destMounted) File(dest) else null
             val names = paths.map { displayNameOf(context, it) }
-            if (destMounted) SafTree.conflicts(context, names, Uri.parse(dest)).map { it.lowercase() }.toSet()
-            else names.filter { File(dest, it).exists() }.map { it.lowercase() }.toSet()
+            if (destMounted) {
+                SafTree.conflicts(context, names, Uri.parse(dest)).map { it.lowercase() }.toSet()
+            } else {
+                val destFile = destDirFile ?: File(dest)
+                paths.mapNotNull { srcPath ->
+                    val rawName = displayNameOf(context, srcPath)
+                    val isDir = if (SafStorage.isSaf(srcPath)) docInfo(context, Uri.parse(srcPath))?.second == true else File(srcPath).isDirectory
+                    val localName = FileOperations.resolveLocalDestinationName(destFile, rawName, isDir)
+                    if (File(destFile, localName).exists()) rawName.lowercase() else null
+                }.toSet()
+            }
         } else {
             emptySet()
         }
@@ -1829,10 +1839,19 @@ fun FileManagerScreen(
                     val conflicted = when {
                         SafStorage.isSaf(dest) -> SafTree.conflicts(context, srcNames, Uri.parse(dest))
                         else -> {
-                            val existing = runCatching {
-                                PrivilegedFileAccess.list(dest, ListOptions(showHidden = true))
-                            }.getOrNull()?.map { it.name.lowercase() }?.toSet().orEmpty()
-                            srcNames.filter { it.lowercase() in existing }
+                            val destFile = File(dest)
+                            val existing = if (PrivilegedFileAccess.supports(dest) && destFile.listFiles() == null) {
+                                runCatching {
+                                    PrivilegedFileAccess.list(dest, ListOptions(showHidden = true))
+                                }.getOrNull()?.map { it.name.lowercase() }?.toSet().orEmpty()
+                            } else {
+                                destFile.list()?.map { it.lowercase() }?.toSet().orEmpty()
+                            }
+                            srcNamed.mapNotNull { (p, n) ->
+                                val isDir = if (SafStorage.isSaf(p)) docInfo(context, Uri.parse(p))?.second == true else File(p).isDirectory
+                                val resolved = FileOperations.resolveLocalDestinationName(destFile, n, isDir)
+                                if (resolved.lowercase() in existing) n else null
+                            }
                         }
                     }
                     val conflictLower = conflicted.map { it.lowercase() }.toSet()
