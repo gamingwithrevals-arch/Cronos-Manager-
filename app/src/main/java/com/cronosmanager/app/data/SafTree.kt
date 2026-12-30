@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import java.io.FileNotFoundException
 import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import android.content.Context
@@ -64,18 +65,36 @@ object SafTree {
         }
     }
 
-    fun exists(context: Context, docUri: Uri): Boolean {
-        val cursor = runCatching {
-            context.contentResolver.query(
-                docUri,
-                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-                null,
-                null,
-                null,
-            )
-        }.getOrNull() ?: return false
-        return cursor.use { it.moveToFirst() }
+    internal enum class DocPresence { Exists, NotFound, AccessDenied, UnknownError }
+
+    internal fun checkPresence(context: Context, docUri: Uri): Pair<DocPresence, Throwable?> = try {
+        val cursor = context.contentResolver.query(
+            docUri,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+            null,
+            null,
+            null,
+        )
+        if (cursor == null) {
+            DocPresence.NotFound to null
+        } else {
+            val present = cursor.use { it.moveToFirst() }
+            (if (present) DocPresence.Exists else DocPresence.NotFound) to null
+        }
+    } catch (sec: SecurityException) {
+        DocPresence.AccessDenied to sec
+    } catch (_: FileNotFoundException) {
+        DocPresence.NotFound to null
+    } catch (err: Exception) {
+        val msg = err.message?.lowercase().orEmpty()
+        if ("not found" in msg || "does not exist" in msg || "enoent" in msg) {
+            DocPresence.NotFound to null
+        } else {
+            DocPresence.UnknownError to err
+        }
     }
+
+    fun exists(context: Context, docUri: Uri): Boolean = checkPresence(context, docUri).first == DocPresence.Exists
 
     /** True when the SAF provider explicitly advertises `FLAG_SUPPORTS_MOVE` for [docUri]. */
     fun supportsMove(context: Context, docUri: Uri): Boolean {
@@ -292,22 +311,41 @@ object SafTree {
         return promoted
     }
 
+    /**
+     * Pure parent document-ID resolver that safely handles filenames containing colons
+     * (e.g. `DirectGames:Wolfenstein II: The New Colossus` or `primary:Wolfenstein II: The New Colossus`).
+     */
+    internal fun parentDocumentIdOf(treeId: String?, docId: String): String? {
+        val normDoc = docId.trimEnd('/')
+        val normTree = treeId?.trimEnd('/')
+        if (docId.isBlank() || docId == treeId || (normTree != null && normTree.isNotEmpty() && normDoc == normTree)) {
+            return null
+        }
+        if (treeId != null && treeId.isNotEmpty() && normDoc.startsWith(treeId)) {
+            val remainder = normDoc.substring(treeId.length)
+            if (remainder.isEmpty() || remainder[0] == '/' || remainder[0] == ':' || treeId.endsWith(':') || treeId.endsWith('/')) {
+                val tail = remainder.trimStart('/', ':')
+                if ('/' !in tail) return treeId
+            }
+        }
+        val slash = normDoc.lastIndexOf('/')
+        val candidateId = when {
+            slash > 0 -> normDoc.substring(0, slash)
+            slash == 0 -> "/"
+            normDoc.contains(':') -> {
+                val prefix = normDoc.substringBefore(':') + ":"
+                if (prefix == normDoc) treeId else prefix
+            }
+            else -> treeId
+        } ?: return null
+        return candidateId.takeIf { it.isNotEmpty() && it != docId }
+    }
+
     fun parentDocumentUri(docUri: Uri): Uri? {
         val treeUri = treeUriOf(docUri) ?: return null
         val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return null
         val treeId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-        val normDoc = docId.trimEnd('/')
-        val normTree = treeId?.trimEnd('/')
-        if (docId == treeId || (normTree != null && normTree.isNotEmpty() && normDoc == normTree)) return null
-        val trimmed = docId.trimEnd('/')
-        val slash = trimmed.lastIndexOf('/')
-        val candidateId = when {
-            slash > 0 -> trimmed.substring(0, slash)
-            slash == 0 -> "/"
-            trimmed.contains(':') -> trimmed.substringBeforeLast(':') + ":"
-            else -> treeId
-        } ?: return null
-        if (candidateId == docId) return null
+        val candidateId = parentDocumentIdOf(treeId, docId) ?: return null
         return DocumentsContract.buildDocumentUriUsingTree(treeUri, candidateId)
     }
 
@@ -726,51 +764,193 @@ object SafTree {
             ?: throw IllegalStateException("The storage refused to rename the item.")
     }
 
+    internal data class DeleteAttemptOutcome(
+        val deleted: Boolean,
+        val error: Throwable? = null,
+    )
+
+    /**
+     * Pure, testable SAF recursive delete state machine:
+     * - Refuses deleting the mounted tree root cleanly.
+     * - Tries direct provider deletion first (fast native recursive delete on ExternalStorageProvider,
+     *   FileSystemProvider, Winlator/Machlator/GameNative/Termux).
+     * - Falls back to bottom-up child deletion (cycle-safe, propagating listing errors) for providers
+     *   that require folders to be empty before deleting them.
+     * - Never masks SecurityException as a false success and surfaces exact provider refusal reasons.
+     */
+    internal fun <T : Any> executeSafDelete(
+        target: T,
+        targetName: String,
+        isTreeRoot: Boolean,
+        isDirectory: (T) -> Boolean,
+        listChildren: (T) -> Result<List<Pair<T, String>>>,
+        deleteSingle: (T, T?) -> DeleteAttemptOutcome,
+        formatFailure: (T, String, Throwable?, Boolean) -> String,
+        parent: T? = null,
+        depth: Int = 0,
+        visited: MutableSet<T> = LinkedHashSet(),
+        deletedCounter: IntArray = IntArray(1),
+        isCancelled: () -> Boolean = { false },
+    ) {
+        if (isCancelled()) throw InterruptedException("Cancelled")
+        if (isTreeRoot) {
+            throw IllegalStateException("Cannot delete the root folder of a mounted storage. Unmount it instead.")
+        }
+        if (depth > 64) {
+            throw IllegalStateException("Folder '$targetName' is nested too deeply to delete safely.")
+        }
+        if (!visited.add(target)) return
+
+        fun fail(msg: String, cause: Throwable?): Nothing {
+            val done = deletedCounter[0]
+            val fullMsg = if (done > 0 && depth == 0) {
+                "Partially deleted $done item(s) before stopping: $msg"
+            } else {
+                msg
+            }
+            throw IllegalStateException(fullMsg, cause)
+        }
+
+        val dir = isDirectory(target)
+        // 1. Try direct provider deletion first (handles native recursive folder deletion & single files).
+        val direct = deleteSingle(target, parent)
+        if (direct.deleted) {
+            deletedCounter[0]++
+            return
+        }
+        if (direct.error is SecurityException) {
+            fail(formatFailure(target, targetName, direct.error, false), direct.error)
+        }
+
+        if (dir) {
+            // 2. Provider requires bottom-up child deletion before removing the directory itself.
+            val listed = listChildren(target)
+            val children = listed.getOrElse { listErr ->
+                val cause = direct.error ?: listErr
+                fail(formatFailure(target, targetName, cause, false), cause)
+            }
+            for ((child, childName) in children) {
+                if (isCancelled()) throw InterruptedException("Cancelled")
+                try {
+                    executeSafDelete(
+                        target = child,
+                        targetName = childName,
+                        isTreeRoot = false,
+                        isDirectory = isDirectory,
+                        listChildren = listChildren,
+                        deleteSingle = deleteSingle,
+                        formatFailure = formatFailure,
+                        parent = target,
+                        depth = depth + 1,
+                        visited = visited,
+                        deletedCounter = deletedCounter,
+                        isCancelled = isCancelled,
+                    )
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: IllegalStateException) {
+                    if (depth == 0 && deletedCounter[0] > 0 && e.message?.startsWith("Partially deleted") != true) {
+                        throw IllegalStateException(
+                            "Partially deleted ${deletedCounter[0]} item(s) before stopping: ${e.message}",
+                            e.cause ?: e,
+                        )
+                    }
+                    throw e
+                }
+            }
+            val afterEmpty = deleteSingle(target, parent)
+            if (afterEmpty.deleted) {
+                deletedCounter[0]++
+                return
+            }
+            val remaining = listChildren(target).getOrNull().orEmpty().isNotEmpty()
+            val bestErr = afterEmpty.error ?: direct.error
+            fail(formatFailure(target, targetName, bestErr, remaining), bestErr)
+        }
+
+        fail(formatFailure(target, targetName, direct.error, false), direct.error)
+    }
+
+    private fun queryNameAndFlags(context: Context, docUri: Uri): Pair<String?, Int?> {
+        val cursor = runCatching {
+            context.contentResolver.query(
+                docUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_FLAGS,
+                ),
+                null,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return null to null
+        return cursor.use { c ->
+            if (!c.moveToFirst()) return@use null to null
+            val name = if (!c.isNull(0)) runCatching { c.getString(0) }.getOrNull() else null
+            val flags = if (!c.isNull(1)) runCatching { c.getInt(1) }.getOrNull() else null
+            name to flags
+        }
+    }
+
     fun delete(
         context: Context,
         docUri: Uri,
         parentDocUri: Uri? = null,
         checkCancel: Boolean = true,
     ): Result<Unit> = runCatching {
-        deleteRecursive(context, docUri, parentDocUri, depth = 0, checkCancel = checkCancel)
+        val treeUri = treeUriOf(docUri)
+        val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull()
+        val treeId = treeUri?.let { runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrNull() }
+        val isRoot = docId != null && treeId != null &&
+            (docId == treeId || (treeId.trimEnd('/').isNotEmpty() && docId.trimEnd('/') == treeId.trimEnd('/')))
+        val (queriedName, _) = queryNameAndFlags(context, docUri)
+        val rootName = queriedName ?: docId?.substringAfterLast('/')?.substringAfterLast(':') ?: "item"
+
+        executeSafDelete(
+            target = docUri,
+            targetName = rootName,
+            isTreeRoot = isRoot,
+            isDirectory = { uri -> isDirectory(context, uri) },
+            listChildren = { dirUri ->
+                val tUri = treeUriOf(dirUri)
+                    ?: return@executeSafDelete Result.failure(IllegalStateException("Invalid SAF tree URI."))
+                val dId = runCatching { DocumentsContract.getDocumentId(dirUri) }.getOrNull()
+                    ?: return@executeSafDelete Result.failure(IllegalStateException("Invalid SAF document ID."))
+                list(context, tUri, dId).map { items ->
+                    items.map { Uri.parse(it.path) to it.name }
+                }
+            },
+            deleteSingle = { uri, parent -> deleteSingleDocument(context, uri, parent) },
+            formatFailure = { uri, name, err, stillHasChildren ->
+                describeDeleteFailure(context, uri, name, err, stillHasChildren)
+            },
+            parent = parentDocUri,
+            isCancelled = { checkCancel && FileTransfer.isCancelled() },
+        )
     }
 
-    private fun deleteRecursive(
-        context: Context,
-        docUri: Uri,
-        parentDocUri: Uri?,
-        depth: Int,
-        checkCancel: Boolean = true,
-    ) {
-        if (checkCancel && FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
-        if (depth > 32) throw IllegalStateException("Folder nesting is too deep to delete safely.")
-        if (isDirectory(context, docUri)) {
-            val treeUri = treeUriOf(docUri)
-            val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull()
-            if (treeUri != null && docId != null) {
-                val children = list(context, treeUri, docId).getOrNull().orEmpty()
-                for (child in children) {
-                    val childUri = Uri.parse(child.path)
-                    deleteRecursive(context, childUri, docUri, depth + 1, checkCancel)
-                }
+    private fun deleteSingleDocument(context: Context, docUri: Uri, parentDocUri: Uri?): DeleteAttemptOutcome {
+        val resolver = context.contentResolver
+        var firstError: Throwable? = null
+        fun recordError(t: Throwable) {
+            if (t is InterruptedException || t is CancellationException) throw t
+            if (firstError == null || t is SecurityException || t is UnsupportedOperationException) {
+                firstError = t
             }
         }
-        if (deleteSingleDocument(context, docUri, parentDocUri)) return
-        val localPath = PinnedStorage.resolveDocumentPath(docUri)
-        if (localPath != null) {
-            val localFile = File(localPath)
-            if (localFile.exists() && localFile.deleteRecursively()) return
-            if (PrivilegedFileAccess.supports(localPath) && PrivilegedFileAccess.delete(localPath).isSuccess) return
-        }
-        if (!exists(context, docUri)) return
-        throw IllegalStateException("The storage refused to delete the item.")
-    }
 
-    private fun deleteSingleDocument(context: Context, docUri: Uri, parentDocUri: Uri?): Boolean {
-        val resolver = context.contentResolver
-        if (runCatching { DocumentsContract.deleteDocument(resolver, docUri) }.getOrDefault(false)) {
-            return true
+        // 1. Standard DocumentsContract.deleteDocument
+        try {
+            if (DocumentsContract.deleteDocument(resolver, docUri)) {
+                return DeleteAttemptOutcome(deleted = true)
+            }
+        } catch (t: Throwable) {
+            recordError(t)
         }
+
+        // 2. DocumentsContract.removeDocument (API 24+) with explicit & computed parent candidates
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val candidates = listOfNotNull(
                 parentDocUri,
@@ -778,15 +958,68 @@ object SafTree {
                 treeUriOf(docUri)?.let { rootDocumentUri(it) },
             ).distinct()
             for (parent in candidates) {
-                if (runCatching { DocumentsContract.removeDocument(resolver, docUri, parent) }.getOrDefault(false)) {
-                    return true
+                try {
+                    if (DocumentsContract.removeDocument(resolver, docUri, parent)) {
+                        return DeleteAttemptOutcome(deleted = true)
+                    }
+                } catch (t: Throwable) {
+                    recordError(t)
                 }
             }
         }
-        if (runCatching { resolver.delete(docUri, null, null) > 0 }.getOrDefault(false)) {
-            return true
+
+        // 3. Direct ContentResolver.delete fallback
+        try {
+            if (resolver.delete(docUri, null, null) > 0) {
+                return DeleteAttemptOutcome(deleted = true)
+            }
+        } catch (t: Throwable) {
+            recordError(t)
         }
-        return !exists(context, docUri)
+
+        // 4. Verify presence strictly via SAF — NEVER bypass SAF permissions with direct File deletion,
+        //    and NEVER treat SecurityException as "not found / deleted"!
+        val (presence, presenceErr) = checkPresence(context, docUri)
+        if (presence == DocPresence.NotFound && firstError !is SecurityException) {
+            return DeleteAttemptOutcome(deleted = true)
+        }
+        return DeleteAttemptOutcome(deleted = false, error = firstError ?: presenceErr)
+    }
+
+    private fun describeDeleteFailure(
+        context: Context,
+        docUri: Uri,
+        name: String,
+        err: Throwable?,
+        stillHasChildren: Boolean,
+    ): String {
+        val treeUri = treeUriOf(docUri)
+        val hasWriteGrant = treeUri == null || canWrite(context, treeUri)
+        val (_, flags) = queryNameAndFlags(context, docUri)
+        val supportsDel = flags == null ||
+            (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0 ||
+            (flags and DocumentsContract.Document.FLAG_SUPPORTS_REMOVE) != 0
+        val rawMsg = err?.message?.trim().orEmpty()
+
+        return when {
+            err is SecurityException || !hasWriteGrant -> {
+                val detail = if (rawMsg.isNotBlank()) " ($rawMsg)" else ""
+                "Permission denied deleting '$name'$detail. Remove and re-add this storage with write access."
+            }
+            err is UnsupportedOperationException || !supportsDel -> {
+                "This storage provider does not support deleting '$name' (read-only or delete flag disabled)."
+            }
+            stillHasChildren -> {
+                val detail = if (rawMsg.isNotBlank()) ": $rawMsg" else ""
+                "Could not delete '$name' because some files inside it could not be removed$detail."
+            }
+            rawMsg.isNotBlank() -> {
+                "Could not delete '$name': $rawMsg"
+            }
+            else -> {
+                "The storage provider refused to delete '$name' (it may be read-only, locked, or unsupported by this app's provider)."
+            }
+        }
     }
 
     fun copyToTree(
@@ -1274,6 +1507,7 @@ object SafTree {
                 parentDocUri = null,
                 buffer = buffer,
                 createdLocal = createdLocal,
+                reservedSiblingNames = HashSet(),
                 onBytes = onBytes,
                 onFile = onFile,
             )
@@ -1300,16 +1534,30 @@ object SafTree {
         parentDocUri: Uri?,
         buffer: ByteArray,
         createdLocal: MutableList<File>,
+        reservedSiblingNames: MutableSet<String>,
         onBytes: (Long) -> Unit,
         onFile: (String) -> Unit,
     ): File {
         if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
         requireName(name)
-        val existing = File(destDir, name)
+        // Sanitize FAT/FUSE-illegal characters (e.g. `:` in `Wolfenstein II: The New Colossus`)
+        // when targeting Android shared/external storage so MediaProvider FUSE does not reject open() with EPERM.
+        val baseSafeName = FileOperations.resolveLocalDestinationName(destDir, name, isDirectory)
+        val wasSanitized = !baseSafeName.equals(name, ignoreCase = true)
+        val lowerSafe = baseSafeName.lowercase()
+        // If this name was modified by FAT/FUSE sanitization and another unsanitized sibling already
+        // claims `lowerSafe` (pre-reserved below) OR an earlier sibling already claimed it, disambiguate.
+        val sanitizedCollision = !reservedSiblingNames.add(lowerSafe)
+        val existing = File(destDir, baseSafeName)
+        val existingPresent = existing.exists() || Files.isSymbolicLink(existing.toPath())
+        // A sanitized file (e.g. `a:b.txt` -> `a_b.txt`) must NEVER silently overwrite a pre-existing
+        // unrelated destination file `a_b.txt` under Replace/Merge; always disambiguate safely.
+        val protectUnrelatedFile = !isDirectory && wasSanitized && existingPresent &&
+            (policy == ConflictPolicy.Replace || policy == ConflictPolicy.Merge)
         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
 
         // Explicit file-vs-directory guard: never silently wipe a folder with a file (or vice versa)
-        if (existing.exists() && (isDirectory != existing.isDirectory) && (policy == ConflictPolicy.Replace || policy == ConflictPolicy.Merge)) {
+        if (!sanitizedCollision && !protectUnrelatedFile && existing.exists() && (isDirectory != existing.isDirectory) && (policy == ConflictPolicy.Replace || policy == ConflictPolicy.Merge)) {
             val msg = if (existing.isDirectory) {
                 "Cannot replace folder '${existing.name}' with a file — choose Keep both to rename."
             } else {
@@ -1318,7 +1566,9 @@ object SafTree {
             throw IllegalStateException(msg)
         }
 
-        val target: File = if (!existing.exists() && !Files.isSymbolicLink(existing.toPath())) {
+        val target: File = if (sanitizedCollision || protectUnrelatedFile) {
+            FileOperations.uniqueTargetIn(destDir, baseSafeName, isDirectory, reservedSiblingNames)
+        } else if (!existingPresent) {
             existing
         } else {
             when (policy) {
@@ -1326,7 +1576,7 @@ object SafTree {
                     if (isDirectory && existing.isDirectory) existing else return existing
                 }
                 ConflictPolicy.Replace, ConflictPolicy.Merge -> existing
-                ConflictPolicy.KeepBoth -> FileOperations.uniqueTargetIn(destDir, name, isDirectory)
+                ConflictPolicy.KeepBoth -> FileOperations.uniqueTargetIn(destDir, baseSafeName, isDirectory, reservedSiblingNames)
             }
         }
 
@@ -1336,10 +1586,40 @@ object SafTree {
                 throw IllegalStateException("Could not create ${target.name} on the phone.")
             }
             if (!existedBefore && !move) createdLocal.add(target)
-            val children = list(context, treeUri, docId).getOrThrow()
-            for (child in children) {
-                val childId = child.documentId ?: continue
-                copyFromTreeInternal(context, treeUri, childId, child.name, child.directory, target, policy, move, docUri, buffer, createdLocal, onBytes, onFile)
+            val childReserved = HashSet<String>()
+            try {
+                val children = list(context, treeUri, docId).getOrThrow()
+                // Process unsanitized names first so genuine `a_b.txt` always keeps its exact name
+                // before `a:b.txt` (which sorts earlier in ASCII) can claim `a_b.txt`.
+                val orderedChildren = children.sortedBy { child ->
+                    val safe = FileOperations.resolveLocalDestinationName(target, child.name, child.directory)
+                    if (safe.equals(child.name, ignoreCase = true)) 0 else 1
+                }
+                for (child in orderedChildren) {
+                    val childId = child.documentId ?: continue
+                    copyFromTreeInternal(
+                        context = context,
+                        treeUri = treeUri,
+                        docId = childId,
+                        name = child.name,
+                        isDirectory = child.directory,
+                        destDir = target,
+                        policy = policy,
+                        move = move,
+                        parentDocUri = docUri,
+                        buffer = buffer,
+                        createdLocal = createdLocal,
+                        reservedSiblingNames = childReserved,
+                        onBytes = onBytes,
+                        onFile = onFile,
+                    )
+                }
+            } catch (e: Throwable) {
+                // Clean up only a brand-new empty directory on error so no moved files are ever touched.
+                if (move && !existedBefore && target.listFiles()?.isEmpty() == true) {
+                    runCatching { target.delete() }
+                }
+                throw e
             }
             if (move && list(context, treeUri, docId).getOrNull()?.isEmpty() == true) {
                 delete(context, docUri, parentDocUri).getOrThrow()
@@ -1347,7 +1627,8 @@ object SafTree {
         } else {
             onFile(name)
             val expectedSize = queryDocumentSize(context, docUri)
-            val part = File(target.parentFile, "${target.name}.${System.nanoTime()}.cronos-part")
+            val parentDir = target.parentFile ?: destDir
+            val part = File(parentDir, FileOperations.tempPartName())
             try {
                 val written = openInput(context, docUri).getOrThrow().use { input ->
                     FileOutputStream(part).use { rawOut ->
@@ -1363,7 +1644,7 @@ object SafTree {
                     throw IOException("Incomplete download for $name (wrote $partLen bytes).")
                 }
                 if (target.exists()) {
-                    val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
+                    val backup = File(parentDir, FileOperations.boundedBackupName(target.name))
                     if (!target.renameTo(backup)) {
                         throw IllegalStateException("Could not safely replace ${target.name}; original file was preserved.")
                     }
@@ -1384,6 +1665,13 @@ object SafTree {
                 }
             } catch (e: Throwable) {
                 runCatching { part.delete() }
+                val msg = e.message.orEmpty()
+                if ("EPERM" in msg && FileOperations.requiresFatSafeNames(parentDir) && FileOperations.hasFatIllegalChar(parentDir.absolutePath)) {
+                    throw IOException(
+                        "Android shared storage blocked creating '$name' because destination folder '${parentDir.name}' contains an unsupported character (: * ? \" < > |). Rename that folder first.",
+                        e,
+                    )
+                }
                 throw e
             }
             if (move) delete(context, docUri, parentDocUri).getOrThrow()

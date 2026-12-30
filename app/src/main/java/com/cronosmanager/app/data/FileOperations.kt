@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import java.util.concurrent.atomic.AtomicLong
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -18,6 +19,8 @@ object FileClipboard {
 }
 
 object FileOperations {
+    private val tempSeq = AtomicLong(0L)
+
     fun createFolder(parent: File, name: String): Result<File> = runCatching {
         problemWith(name)?.let { throw IllegalArgumentException(it) }
         if (!parent.isDirectory) throw IllegalStateException("The parent folder does not exist.")
@@ -167,6 +170,100 @@ object FileOperations {
             cursor = cursor.parentFile
         }
         return target
+    }
+
+    /**
+     * True when [destDir] resides on Android shared/external storage backed by MediaProvider FUSE,
+     * FAT32, or exFAT — where `: * ? " < > |`, control chars, and trailing dots/spaces cause
+     * `open(O_CREAT)` to fail with `EPERM (Operation not permitted)`.
+     */
+    fun requiresFatSafeNames(destDir: File): Boolean {
+        val raw = destDir.absolutePath
+        val canon = runCatching { destDir.canonicalPath }.getOrDefault(raw)
+        fun isAndroidShared(p: String): Boolean =
+            p == "/sdcard" ||
+                p.startsWith("/sdcard/") ||
+                p == "/storage/self/primary" ||
+                p.startsWith("/storage/self/primary/") ||
+                p.startsWith("/storage/emulated/") ||
+                (p.startsWith("/storage/") && !p.startsWith("/storage/self")) ||
+                p.startsWith("/mnt/media_rw/")
+        return isAndroidShared(raw) || isAndroidShared(canon)
+    }
+
+    /** True if any segment of [path] contains FAT/FUSE-illegal characters (`: * ? " < > |` or control chars). */
+    fun hasFatIllegalChar(path: String): Boolean {
+        for (ch in path) {
+            if (ch.code < 0x20 || ch.code == 0x7F || ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Converts a POSIX/SAF filename (e.g. `Wolfenstein II: The New Colossus`) into a valid
+     * Android FUSE / FAT32 / exFAT name matching AOSP `FileUtils.buildValidFatFilename` rules,
+     * while preserving extensions, hidden dotfiles (`.nomedia`), spaces, Unicode, and <= 240 UTF-8 bytes.
+     */
+    fun sanitizeFatFilename(name: String, isDirectory: Boolean): String {
+        val sb = StringBuilder(name.length)
+        for (ch in name) {
+            val illegal = ch.code < 0x20 || ch.code == 0x7F ||
+                ch == '"' || ch == '*' || ch == '/' || ch == ':' ||
+                ch == '<' || ch == '>' || ch == '?' || ch == '\\' || ch == '|'
+            sb.append(if (illegal) '_' else ch)
+        }
+        // Strip trailing dots/spaces (rejected by FAT/FUSE) without stripping leading dots on dotfiles
+        var cleaned = sb.toString()
+        while (cleaned.length > 1 && (cleaned.endsWith(' ') || cleaned.endsWith('.'))) {
+            cleaned = cleaned.dropLast(1)
+        }
+        if (cleaned.isBlank() || cleaned == "." || cleaned == "..") {
+            cleaned = "_"
+        }
+        return truncateUtf8PreservingExtension(cleaned, isDirectory, maxBytes = 240)
+    }
+
+    fun resolveLocalDestinationName(destDir: File, name: String, isDirectory: Boolean): String =
+        if (requiresFatSafeNames(destDir)) sanitizeFatFilename(name, isDirectory) else name
+
+    /**
+     * Short, constant-length temporary staging name ending in `.cronos-part` so even 255-byte
+     * filenames never fail with `ENAMETOOLONG` and temp names never embed special characters.
+     */
+    fun tempPartName(): String =
+        ".cronos-${System.nanoTime().toString(36)}-${tempSeq.incrementAndGet().toString(36)}.cronos-part"
+
+    /** Bounded `.cronos-bak-<digits>-<name>` filename guaranteed <= 240 UTF-8 bytes and FAT-safe. */
+    fun boundedBackupName(targetName: String): String {
+        val prefix = ".cronos-bak-${System.nanoTime()}${tempSeq.incrementAndGet()}-"
+        val budget = (240 - prefix.toByteArray(Charsets.UTF_8).size).coerceAtLeast(16)
+        val safeTail = truncateUtf8PreservingExtension(sanitizeFatFilename(targetName, isDirectory = false), isDirectory = false, maxBytes = budget)
+        return "$prefix$safeTail"
+    }
+
+    private fun truncateUtf8PreservingExtension(name: String, isDirectory: Boolean, maxBytes: Int): String {
+        if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name
+        val (base, ext) = splitNameForUnique(name, isDirectory)
+        val extBytes = ext.toByteArray(Charsets.UTF_8).size
+        val keepExt = ext.isNotEmpty() && extBytes < maxBytes - 8
+        val budget = if (keepExt) maxBytes - extBytes else maxBytes
+        val source = if (keepExt) base else name
+        val out = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < source.length) {
+            val cp = source.codePointAt(i)
+            val chStr = String(Character.toChars(cp))
+            val b = chStr.toByteArray(Charsets.UTF_8).size
+            if (used + b > budget) break
+            out.append(chStr)
+            used += b
+            i += Character.charCount(cp)
+        }
+        val trimmedBase = out.toString().trimEnd(' ', '.').ifEmpty { "_" }
+        return if (keepExt) "$trimmedBase$ext" else trimmedBase
     }
 
     private fun problemWith(name: String): String? = when {

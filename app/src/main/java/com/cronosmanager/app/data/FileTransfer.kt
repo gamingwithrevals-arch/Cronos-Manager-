@@ -719,7 +719,7 @@ object FileTransfer {
     }
 
     private fun swapReplace(staged: File, target: File) {
-        val backup = File(target.parentFile, ".cronos-bak-${System.nanoTime()}-${target.name}")
+        val backup = File(target.parentFile, FileOperations.boundedBackupName(target.name))
         if (!target.renameTo(backup)) throw IllegalStateException("Could not safely replace ${target.name}.")
         if (!staged.renameTo(target)) {
             if (!backup.renameTo(target)) {
@@ -930,7 +930,7 @@ object FileTransfer {
             throw FatalDestinationException("Destination folder was disconnected.")
         }
         step(src.name)
-        val part = File(parent, "${dst.name}.${System.nanoTime()}.cronos-part")
+        val part = File(parent, FileOperations.tempPartName())
         try {
             var expectedLen = 0L
             var writtenLen = 0L
@@ -1001,7 +1001,7 @@ object FileTransfer {
                     if (finalTarget.isDirectory) {
                         throw IllegalStateException("Cannot replace folder '${finalTarget.name}' with a file.")
                     }
-                    val backup = File(parent, ".cronos-bak-${System.nanoTime()}-${finalTarget.name}")
+                    val backup = File(parent, FileOperations.boundedBackupName(finalTarget.name))
                     if (!finalTarget.renameTo(backup)) throw IllegalStateException("Could not safely replace ${finalTarget.name}.")
                     if (!part.renameTo(finalTarget)) {
                         if (!backup.renameTo(finalTarget)) {
