@@ -1,5 +1,6 @@
 package com.cronosmanager.app.data
 
+import com.cronosmanager.app.ui.screens.FolderSizeCache
 import com.cronosmanager.app.ui.screens.MoveSpaceStats
 import com.cronosmanager.app.ui.screens.MoveSpacePlanMath
 import com.cronosmanager.app.docs.DocSandbox
@@ -1395,5 +1396,259 @@ class FileTransferAndOpsTest {
         assertNotNull(SafTree.verifyTransferCounts(4096L, 4096L, eofReached = false, fdSize = null, columnSize = 0L, localPartSize = 4096L))
         assertNotNull(SafTree.verifyTransferCounts(4096L, 4096L, eofReached = true, fdSize = null, columnSize = 0L, localPartSize = 2048L))
         assertNotNull(SafTree.verifyTransferCounts(4096L, 4000L, eofReached = true, fdSize = null, columnSize = 0L, localPartSize = 4000L))
+    }
+
+    @Test
+    fun sameVolumeMoveUsesO1ItemAccountingAcrossFileLargeFolderKeepBothReplaceSkipAndNestedMerge() = withTempDir { root ->
+        val srcDir = File(root, "Src").apply { mkdirs() }
+        val dstDir = File(root, "Dst").apply { mkdirs() }
+
+        // 1. Single file move -> "Moved 1 item."
+        val singleFile = File(srcDir, "one.bin").apply { writeBytes(ByteArray(4096) { 5 }) }
+        val fileSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(singleFile.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(fileSummary.isFullSuccess)
+        assertEquals(1, fileSummary.movedItems)
+        assertEquals(0, fileSummary.addedFiles)
+        assertEquals(1, fileSummary.completedTopLevel)
+        assertEquals("Moved 1 item.", fileSummary.formatMessage(TransferKind.Move))
+        assertFalse(singleFile.exists())
+        assertTrue(File(dstDir, "one.bin").isFile)
+
+        // 2. Large folder with 120 nested files -> O(1) "Moved 1 item." (NOT "120 added")
+        val bigFolder = File(srcDir, "BigGame").apply { mkdirs() }
+        for (d in 0 until 4) {
+            val sub = File(bigFolder, "pack_$d/sub").apply { mkdirs() }
+            for (i in 0 until 30) {
+                File(sub, "asset_$i.dat").writeText("data-$d-$i")
+            }
+        }
+        val folderSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(bigFolder.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(folderSummary.isFullSuccess)
+        assertEquals(1, folderSummary.movedItems)
+        assertEquals(0, folderSummary.addedFiles)
+        assertEquals("Moved 1 item.", folderSummary.formatMessage(TransferKind.Move))
+        assertFalse(bigFolder.exists())
+        assertTrue(File(dstDir, "BigGame/pack_3/sub/asset_29.dat").isFile)
+
+        // 3. KeepBoth on conflicting folder -> renamed to "BigGame (1)" with "Moved 1 item."
+        val dupFolder = File(srcDir, "BigGame").apply { mkdirs() }
+        File(dupFolder, "alt.bin").writeText("alt")
+        val keepBothSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(dupFolder.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(keepBothSummary.isFullSuccess)
+        assertEquals(1, keepBothSummary.movedItems)
+        assertEquals("Moved 1 item.", keepBothSummary.formatMessage(TransferKind.Move))
+        assertTrue(File(dstDir, "BigGame (1)/alt.bin").isFile)
+
+        // 4. Multiple independently moved items (2 files + 1 empty folder) -> "Moved 3 items."
+        val m1 = File(srcDir, "m1.txt").apply { writeText("1") }
+        val m2 = File(srcDir, "m2.txt").apply { writeText("2") }
+        val mEmpty = File(srcDir, "EmptyFolder").apply { mkdirs() }
+        val multiSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(m1.absolutePath, m2.absolutePath, mEmpty.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertTrue(multiSummary.isFullSuccess)
+        assertEquals(3, multiSummary.movedItems)
+        assertEquals("Moved 3 items.", multiSummary.formatMessage(TransferKind.Move))
+        assertTrue(File(dstDir, "EmptyFolder").isDirectory)
+
+        // 5. Replace on single existing file -> "Moved: 1 replaced." (no double counting with movedItems)
+        val replSrc = File(srcDir, "one.bin").apply { writeText("new-one") }
+        val replSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(replSrc.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(replSummary.isFullSuccess)
+        assertEquals(0, replSummary.movedItems)
+        assertEquals(1, replSummary.replacedFiles)
+        assertEquals("Moved: 1 replaced.", replSummary.formatMessage(TransferKind.Move))
+        assertEquals("new-one", File(dstDir, "one.bin").readText())
+
+        // 6. Nested folder merge with Skip: 1 existing file skipped + 1 new nested subfolder moved -> "Moved: 1 moved, 1 skipped."
+        val mergeDst = File(dstDir, "MergeRoot/Nested").apply { mkdirs() }
+        File(mergeDst, "keep.cfg").writeText("old-cfg")
+        val mergeSrc = File(srcDir, "MergeRoot").apply { mkdirs() }
+        val mergeSrcNested = File(mergeSrc, "Nested").apply { mkdirs() }
+        File(mergeSrcNested, "keep.cfg").writeText("incoming-cfg")
+        val newDeep = File(mergeSrcNested, "NewSub/Deep").apply { mkdirs() }
+        File(newDeep, "f1.bin").writeText("f1")
+        File(newDeep, "f2.bin").writeText("f2")
+
+        val skipMergeSummary = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(mergeSrc.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.Skip,
+        ) { }
+        assertTrue(skipMergeSummary.isFullSuccess)
+        assertEquals(1, skipMergeSummary.movedItems)
+        assertEquals(1, skipMergeSummary.skippedFiles)
+        assertEquals("Moved: 1 moved, 1 skipped.", skipMergeSummary.formatMessage(TransferKind.Move))
+        assertEquals("old-cfg", File(mergeDst, "keep.cfg").readText())
+        assertTrue(File(mergeSrcNested, "keep.cfg").isFile)
+        assertTrue(File(mergeDst, "NewSub/Deep/f2.bin").isFile)
+
+        // 7. Copy preserves existing addedFiles behavior & lazy CopyBuffer initializes cleanly
+        val copySrc = File(srcDir, "copy_payload.bin").apply { writeBytes(ByteArray(256 * 1024) { 9 }) }
+        val copySummary = FileTransfer.runDetailed(
+            kind = TransferKind.Copy,
+            paths = listOf(copySrc.absolutePath),
+            destDir = dstDir,
+            policy = ConflictPolicy.Replace,
+        ) { }
+        assertTrue(copySummary.isFullSuccess)
+        assertEquals(0, copySummary.movedItems)
+        assertEquals(1, copySummary.addedFiles)
+        assertEquals("Copied: 1 added.", copySummary.formatMessage(TransferKind.Copy))
+        assertEquals(256 * 1024L, File(dstDir, "copy_payload.bin").length())
+    }
+
+    @Test
+    fun sameVolumeMovePartialFailureAndCancellationReportAccurateItemCounts() = withTempDir { root ->
+        val src = File(root, "Src").apply { mkdirs() }
+        val dst = File(root, "Dst").apply { mkdirs() }
+
+        // 1. Partial failure: 2 valid items moved + 1 missing item failed -> "Incomplete (2 moved, 1 failed) — ..."
+        val ok1 = File(src, "ok1.bin").apply { writeText("1") }
+        val missing = File(src, "missing.bin")
+        val ok2 = File(src, "ok2_dir").apply { mkdirs() }
+        File(ok2, "inner.txt").writeText("in")
+
+        val partial = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(ok1.absolutePath, missing.absolutePath, ok2.absolutePath),
+            destDir = dst,
+            policy = ConflictPolicy.KeepBoth,
+        ) { }
+        assertFalse(partial.isFullSuccess)
+        assertTrue(partial.hasFailures)
+        assertEquals(2, partial.movedItems)
+        assertEquals(1, partial.failedItems.size)
+        val partialMsg = partial.formatMessage(TransferKind.Move)
+        assertTrue(partialMsg.startsWith("Incomplete (2 moved, 1 failed)"))
+        assertTrue(partialMsg.contains("missing.bin"))
+        assertTrue(File(dst, "ok1.bin").isFile)
+        assertTrue(File(dst, "ok2_dir/inner.txt").isFile)
+
+        // 2. Multi-item move cancellation: 1st moved, cancelled before 2nd -> "Cancelled (1 moved)..."
+        val c1 = File(src, "c1.bin").apply { writeText("c1") }
+        val c2 = File(src, "c2.bin").apply { writeText("c2") }
+        val token = AtomicBoolean(false)
+        val cancelled = FileTransfer.runDetailed(
+            kind = TransferKind.Move,
+            paths = listOf(c1.absolutePath, c2.absolutePath),
+            destDir = dst,
+            policy = ConflictPolicy.KeepBoth,
+            cancelToken = token,
+            onCompletedPath = { token.set(true) },
+        ) { }
+        assertTrue(cancelled.cancelled)
+        assertEquals(1, cancelled.movedItems)
+        assertTrue(cancelled.formatMessage(TransferKind.Move).startsWith("Cancelled (1 moved)"))
+        assertTrue(File(dst, "c1.bin").isFile)
+        assertTrue(c2.isFile)
+    }
+
+    @Test
+    fun folderSizeCacheTargetedInvalidationPreservesSiblingsBlocksStaleAsyncWritesAndHandlesSaf() {
+        FolderSizeCache.clear()
+        try {
+            val mtime = 1_700_000_000_000L
+            val rootPath = "/storage/emulated/0"
+            val gamesPath = "/storage/emulated/0/Games"
+            val cp2077 = "/storage/emulated/0/Games/CP2077"
+            val pragmata = "/storage/emulated/0/Games/Pragmata"
+            val dishonored = "/storage/emulated/0/Games/Dishonored"
+            val dishonoredSub = "/storage/emulated/0/Games/Dishonored/Binaries"
+            val downloads = "/storage/emulated/0/Download"
+            val downloadsSibling = "/storage/emulated/0/Download/OtherGame"
+            val downloadsExtra = "/storage/emulated/0/DownloadExtra"
+            val safWinlatorA = "content://com.winlator.documents/tree/root/document/Games%2FA"
+            val safOther = "content://com.termux.documents/tree/home/document/work"
+
+            FolderSizeCache.put(rootPath, mtime, 200_000L)
+            FolderSizeCache.put(gamesPath, mtime, 100_000L)
+            FolderSizeCache.put(cp2077, mtime, 76_000L)
+            FolderSizeCache.put(pragmata, mtime, 14_500L)
+            FolderSizeCache.put(dishonored, mtime, 12_200L)
+            FolderSizeCache.put(dishonoredSub, mtime, 5_000L)
+            FolderSizeCache.put(downloads, mtime, 15_000L)
+            FolderSizeCache.put(downloadsSibling, mtime, 2_000L)
+            FolderSizeCache.put(downloadsExtra, mtime, 9_000L)
+            FolderSizeCache.put(safWinlatorA, mtime, 4_000L)
+            FolderSizeCache.put(safOther, mtime, 3_000L)
+
+            val staleAsyncGen = FolderSizeCache.currentGeneration()
+
+            // 1. Internal -> Internal move: /sdcard/Download/Dishonored -> /storage/emulated/0/Games/Dishonored
+            //    `dest` (gamesPath) passed as parentDirs, NOT subtreePaths!
+            FolderSizeCache.invalidateAffected(
+                subtreePaths = listOf("/sdcard/Download/Dishonored", dishonored),
+                parentDirs = listOf(gamesPath),
+            )
+
+            // Target, descendants, and ancestors MUST be evicted
+            assertNull(FolderSizeCache.cached(dishonored, mtime))
+            assertNull(FolderSizeCache.cached(dishonoredSub, mtime))
+            assertNull(FolderSizeCache.cached(gamesPath, mtime))
+            assertNull(FolderSizeCache.cached(downloads, mtime))
+            assertNull(FolderSizeCache.cached(rootPath, mtime))
+
+            // Unrelated siblings in BOTH destination (CP2077, Pragmata) and source (OtherGame, DownloadExtra) MUST stay cached!
+            assertEquals(76_000L, FolderSizeCache.cached(cp2077, mtime))
+            assertEquals(14_500L, FolderSizeCache.cached(pragmata, mtime))
+            assertEquals(2_000L, FolderSizeCache.cached(downloadsSibling, mtime))
+            assertEquals(9_000L, FolderSizeCache.cached(downloadsExtra, mtime))
+            assertEquals(4_000L, FolderSizeCache.cached(safWinlatorA, mtime))
+            assertEquals(3_000L, FolderSizeCache.cached(safOther, mtime))
+
+            // 2. Stale async measurement started before invalidation MUST NOT repopulate cache!
+            FolderSizeCache.put(dishonored, mtime, 999_999L, expectedGeneration = staleAsyncGen)
+            assertNull(FolderSizeCache.cached(dishonored, mtime))
+
+            // Fresh write with current generation succeeds
+            val freshGen = FolderSizeCache.currentGeneration()
+            FolderSizeCache.put(dishonored, mtime, 12_200L, expectedGeneration = freshGen)
+            assertEquals(12_200L, FolderSizeCache.cached(dishonored, mtime))
+
+            // 3. New folder / file created inside `Games` (parentDirs only) evicts `Games` & `/` but keeps CP2077/Pragmata/Dishonored!
+            FolderSizeCache.put(gamesPath, mtime, 102_700L)
+            FolderSizeCache.invalidateAffected(subtreePaths = emptyList(), parentDirs = listOf("/storage/self/primary/Games"))
+            assertNull(FolderSizeCache.cached(gamesPath, mtime))
+            assertEquals(76_000L, FolderSizeCache.cached(cp2077, mtime))
+            assertEquals(14_500L, FolderSizeCache.cached(pragmata, mtime))
+            assertEquals(12_200L, FolderSizeCache.cached(dishonored, mtime))
+
+            // 4. Internal -> SAF move invalidates matching SAF authority & local source while keeping other SAF & local siblings!
+            FolderSizeCache.invalidateAffected(
+                subtreePaths = listOf(downloadsSibling),
+                parentDirs = listOf("content://com.winlator.documents/tree/root/document/Games%2FB"),
+            )
+            assertNull(FolderSizeCache.cached(downloadsSibling, mtime))
+            assertNull(FolderSizeCache.cached(safWinlatorA, mtime))
+            assertEquals(3_000L, FolderSizeCache.cached(safOther, mtime))
+            assertEquals(76_000L, FolderSizeCache.cached(cp2077, mtime))
+        } finally {
+            FolderSizeCache.clear()
+        }
     }
 }
