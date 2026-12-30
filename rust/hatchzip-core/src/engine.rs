@@ -9429,7 +9429,7 @@ mod tests {
         assert_eq!(fs::read(&blocked_dir).unwrap(), b"not-a-dir");
 
         // Must still refuse overwriting an existing part file (never misclassified as NotFound).
-        assert!(cache.create_part_in(&p2).is_err());
+        assert!(cache.create_part_in(&p3).is_err());
 
         fs::remove_dir_all(&out).unwrap();
     }
