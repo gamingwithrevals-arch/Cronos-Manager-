@@ -314,7 +314,7 @@ internal fun clearFolderSizeCache() {
     FolderSizeCache.clear()
 }
 
-private object FolderSizeCache {
+internal object FolderSizeCache {
     private data class Entry(val modified: Long, val measuredAt: Long, val bytes: Long)
     private const val TTL_MS = 45_000L
     private const val MAX_ENTRIES = 256
@@ -323,6 +323,24 @@ private object FolderSizeCache {
     private val cache = object : LinkedHashMap<String, Entry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
             size > MAX_ENTRIES
+    }
+
+    private fun normalizeLocalKey(raw: String): String {
+        val trimmed = raw.trimEnd('/')
+        if (trimmed.isEmpty()) return "/"
+        return when {
+            trimmed == "/sdcard" -> "/storage/emulated/0"
+            trimmed.startsWith("/sdcard/") -> "/storage/emulated/0${trimmed.removePrefix("/sdcard")}"
+            trimmed == "/storage/self/primary" -> "/storage/emulated/0"
+            trimmed.startsWith("/storage/self/primary/") -> "/storage/emulated/0${trimmed.removePrefix("/storage/self/primary")}"
+            else -> trimmed
+        }
+    }
+
+    private fun safAuthorityOf(raw: String): String? {
+        if (!raw.startsWith("content://", ignoreCase = true)) return null
+        val rest = raw.substring("content://".length)
+        return rest.substringBefore('/').takeIf { it.isNotBlank() }?.lowercase()
     }
 
     fun cached(path: String, modified: Long): Long? = synchronized(lock) {
@@ -352,6 +370,85 @@ private object FolderSizeCache {
         synchronized(lock) {
             if (expectedGeneration != null && generation.get() != expectedGeneration) return
             cache[path] = Entry(modified, System.currentTimeMillis(), bytes)
+        }
+    }
+
+    /**
+     * Targeted cache invalidation distinguishing mutated subtrees from container directories:
+     * - Always increments [generation] so in-flight async scans started before this mutation cannot repopulate stale sizes.
+     * - [subtreePaths]: evicts each local path itself, every cached descendant, AND every cached ancestor up to `/`.
+     * - [parentDirs]: evicts each local container directory itself AND its ancestors up to `/`,
+     *   WITHOUT evicting unrelated sibling subfolders inside it (e.g. untouched `CP2077` / `Pragmata` inside `Games`).
+     * - Any SAF URI (`content://`) in either collection evicts all cached SAF entries sharing that provider authority
+     *   (or all SAF entries if the URI is malformed).
+     */
+    fun invalidateAffected(
+        subtreePaths: Collection<String>,
+        parentDirs: Collection<String> = emptyList(),
+    ) {
+        if (subtreePaths.isEmpty() && parentDirs.isEmpty()) return
+        val localSubtrees = ArrayList<String>(subtreePaths.size)
+        val localExactEvictions = HashSet<String>()
+        val safAuthorities = HashSet<String>()
+        var invalidateAllSaf = false
+
+        fun addAncestors(normPath: String, includeSelf: Boolean) {
+            if (includeSelf) {
+                localExactEvictions.add(normPath.lowercase())
+            }
+            var cur = normPath
+            while (true) {
+                val slash = cur.lastIndexOf('/')
+                if (slash <= 0) {
+                    localExactEvictions.add("/")
+                    break
+                }
+                cur = cur.substring(0, slash)
+                if (!localExactEvictions.add(cur.lowercase())) break
+            }
+        }
+
+        for (raw in subtreePaths) {
+            if (raw.isBlank()) continue
+            if (raw.startsWith("content://", ignoreCase = true)) {
+                val auth = safAuthorityOf(raw)
+                if (auth != null) safAuthorities.add(auth) else invalidateAllSaf = true
+            } else {
+                val norm = normalizeLocalKey(raw)
+                localSubtrees.add(norm.lowercase())
+                addAncestors(norm, includeSelf = true)
+            }
+        }
+
+        for (raw in parentDirs) {
+            if (raw.isBlank()) continue
+            if (raw.startsWith("content://", ignoreCase = true)) {
+                val auth = safAuthorityOf(raw)
+                if (auth != null) safAuthorities.add(auth) else invalidateAllSaf = true
+            } else {
+                val norm = normalizeLocalKey(raw)
+                addAncestors(norm, includeSelf = true)
+            }
+        }
+
+        synchronized(lock) {
+            generation.incrementAndGet()
+            if (cache.isEmpty()) return
+            val it = cache.entries.iterator()
+            while (it.hasNext()) {
+                val key = it.next().key
+                val remove = if (key.startsWith("content://", ignoreCase = true)) {
+                    invalidateAllSaf || (safAuthorities.isNotEmpty() && safAuthorityOf(key) in safAuthorities)
+                } else if (localSubtrees.isEmpty() && localExactEvictions.isEmpty()) {
+                    false
+                } else {
+                    val lowerKey = normalizeLocalKey(key).lowercase()
+                    lowerKey in localExactEvictions || localSubtrees.any { target ->
+                        if (target == "/") true else lowerKey == target || lowerKey.startsWith("$target/")
+                    }
+                }
+                if (remove) it.remove()
+            }
         }
     }
 
@@ -1651,6 +1748,7 @@ fun FileManagerScreen(
                 message = msg
                 BackgroundCompression.clearMessage()
             }
+            FolderSizeCache.clear()
             refresh++
         }
     }
@@ -1718,6 +1816,7 @@ fun FileManagerScreen(
         val initial = TransferProgress(if (cut) "Moving" else "Copying", "", 0L, 0L, 0, paths.size)
         val completedPaths = mutableSetOf<String>()
         val createdLocalPaths = mutableListOf<String>()
+        val affectedDestPaths = java.util.Collections.synchronizedList(ArrayList<String>())
         val transferKind = if (cut) TransferKind.Move else TransferKind.Copy
         BackgroundFileOps.launchSummary(
             context = context,
@@ -1734,6 +1833,7 @@ fun FileManagerScreen(
                 } else {
                     emptyMap()
                 }
+                affectedDestPaths.addAll(destNames.values)
                 performTransferDetailed(
                     context = context,
                     paths = paths,
@@ -1750,6 +1850,10 @@ fun FileManagerScreen(
             },
             formatSummary = { summary -> summary.formatMessage(transferKind) },
             onFinished = { summary ->
+                val subtrees = ArrayList<String>(paths.size + affectedDestPaths.size)
+                subtrees.addAll(paths)
+                subtrees.addAll(affectedDestPaths)
+                FolderSizeCache.invalidateAffected(subtreePaths = subtrees, parentDirs = listOf(dest))
                 sel.clipboard?.let { clip ->
                     val toClear = if (summary.isFullSuccess) paths.toSet() else completedPaths
                     if (toClear.isNotEmpty()) {
@@ -1979,6 +2083,7 @@ fun FileManagerScreen(
             successMessage = { count -> "Deleted ${pluralItems(count)}." },
             cancelledMessage = "Delete cancelled.",
             onFinished = {
+                FolderSizeCache.invalidateAffected(subtreePaths = paths)
                 val removed = actuallyDeleted.toSet()
                 if (removed.isNotEmpty()) {
                     sel.selected.removeAll(removed)
@@ -2028,19 +2133,27 @@ fun FileManagerScreen(
         }
     }
 
-    LaunchedEffect(refresh) { if (refresh > 0) FolderSizeCache.clear() }
     LaunchedEffect(paneA.path, paneA.category, refresh, optsA) {
         loadPane(context, paneA, dataA, optsA, measureFolders = true)
     }
     LaunchedEffect(paneB.path, paneB.category, refresh, optsB) {
         loadPane(context, paneB, dataB, optsB, measureFolders = true)
     }
-    LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) { refresh++ }
-    LaunchedEffect(batch.finished) { if (batch.finished) refresh++ }
+    LaunchedEffect(accessStatus, AppPrefs.rootAccessEnabled) {
+        FolderSizeCache.clear()
+        refresh++
+    }
+    LaunchedEffect(batch.finished) {
+        if (batch.finished) {
+            FolderSizeCache.clear()
+            refresh++
+        }
+    }
 
     LaunchedEffect(extraction.success, extraction.output) {
         val out = extraction.output
         if (extraction.success && out.isNotBlank() && out != ExtractionHint.applied) {
+            FolderSizeCache.clear()
             ExtractionHint.applied = out
             navigate(paneA, out)
             activeIndex = 0
@@ -2593,6 +2706,16 @@ fun FileManagerScreen(
                                             count
                                         }
                                         pastingArchiveClip = false
+                                        if (isSafDest) {
+                                            FolderSizeCache.invalidateAffected(subtreePaths = emptyList(), parentDirs = listOf(destPath))
+                                        } else {
+                                            val destDirFile = File(destPath)
+                                            val pastedTargets = aClip.entries.mapNotNull { entry ->
+                                                val top = entry.trimStart('/').substringBefore('/')
+                                                if (top.isBlank()) null else File(destDirFile, top).absolutePath
+                                            }
+                                            FolderSizeCache.invalidateAffected(subtreePaths = pastedTargets, parentDirs = listOf(destPath))
+                                        }
                                         finalRes.onSuccess { count ->
                                             ArchiveClipboard.clear()
                                             refresh++
@@ -2606,6 +2729,12 @@ fun FileManagerScreen(
                             } else {
                                 viewModel.pasteArchiveClip(aClip, destPath) { res ->
                                     pastingArchiveClip = false
+                                    val destDirFile = File(destPath)
+                                    val pastedTargets = aClip.entries.mapNotNull { entry ->
+                                        val top = entry.trimStart('/').substringBefore('/')
+                                        if (top.isBlank()) null else File(destDirFile, top).absolutePath
+                                    }
+                                    FolderSizeCache.invalidateAffected(subtreePaths = pastedTargets, parentDirs = listOf(destPath))
                                     res.onSuccess { count ->
                                         ArchiveClipboard.clear()
                                         refresh++
@@ -3032,6 +3161,7 @@ fun FileManagerScreen(
         FileTextEditor(
             item = target,
             onSaved = {
+                FolderSizeCache.invalidateAffected(subtreePaths = listOf(target.path))
                 message = "Saved ${target.name}."
                 refresh++
             },
@@ -3054,7 +3184,7 @@ fun FileManagerScreen(
     hexEditItem?.let { target ->
         HexEditorScreen(
             item = target,
-            onSaved = { refresh++ },
+            onSaved = { FolderSizeCache.invalidateAffected(subtreePaths = listOf(target.path)); refresh++ },
             onMessage = { message = it },
             onDismiss = { hexEditItem = null },
         )
@@ -3211,6 +3341,7 @@ fun FileManagerScreen(
                             }
                             repairingRar = false
                             res.onSuccess { info ->
+                                FolderSizeCache.invalidateAffected(subtreePaths = listOf(target.path, info.repairedFile.absolutePath))
                                 repairRarItem = null
                                 refresh++
                                 val trimTxt = if (info.trimmedBytes > 0L) " (trimmed ${formatBytes(info.trimmedBytes)} tail)" else ""
@@ -3246,7 +3377,7 @@ fun FileManagerScreen(
                     message = err.message ?: "Could not launch APK installer."
                 }
             },
-            onChanged = { refresh++ },
+            onChanged = { FolderSizeCache.clear(); refresh++ },
             onMessage = { msg -> message = msg },
             onDismiss = { inspectApkPath = null },
         )
@@ -3275,6 +3406,7 @@ fun FileManagerScreen(
                 showBatchRename = false
                 sel.selecting = false
                 sel.selected.clear()
+                FolderSizeCache.clear()
                 message = msg
                 refresh++
             },
@@ -3731,7 +3863,7 @@ fun FileManagerScreen(
     }
 
     if (showQuickNewFile) {
-        NewFileDialog(activePane.path, { message = it; refresh++ }) { showQuickNewFile = false }
+        NewFileDialog(activePane.path, { FolderSizeCache.invalidateAffected(subtreePaths = emptyList(), parentDirs = listOf(activePane.path)); message = it; refresh++ }) { showQuickNewFile = false }
     }
 
     if (showQuickNewFolder) {
@@ -3772,6 +3904,7 @@ fun FileManagerScreen(
                             if (!SafStorage.isSaf(here)) RecentHighlightStore.mark(File(here, it).absolutePath)
                             message = "Created $it."
                         }.onFailure { message = it.message ?: "Could not create folder." }
+                        FolderSizeCache.invalidateAffected(subtreePaths = emptyList(), parentDirs = listOf(here))
                         refresh++
                     }
                 }
@@ -3802,7 +3935,7 @@ fun FileManagerScreen(
         InfoDialog(
             item = item,
             onCopied = { message = it },
-            onChanged = { refresh++ },
+            onChanged = { FolderSizeCache.invalidateAffected(subtreePaths = listOf(item.path)); refresh++ },
             onDismiss = { selectionSingleInfo = null },
         )
     }
@@ -4055,7 +4188,7 @@ private fun PaneView(
             val error = data.error
             when {
                 error != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ShizukuErrorPanel(path = pane.path, error = error, onRefresh = onChanged)
+                    ShizukuErrorPanel(path = pane.path, error = error, onRefresh = { FolderSizeCache.clear(); onChanged() })
                 }
                 !isCurrentFolderReady || (data.loading && data.entries.isEmpty()) -> {
                     var showDelayedSpinner by remember(currentPaneKey) { mutableStateOf(false) }
@@ -4094,6 +4227,7 @@ private fun PaneView(
                         onRefresh = {
                             if (!pullRefreshing) {
                                 pullRefreshing = true
+                                FolderSizeCache.clear()
                                 onChanged()
                             }
                         },
@@ -4594,10 +4728,10 @@ private fun PaneView(
         }
     }
 
-    infoItem?.let { InfoDialog(item = it, onCopied = { onMessage(it) }, onChanged = onChanged, onDismiss = { infoItem = null }) }
+    infoItem?.let { InfoDialog(item = it, onCopied = { onMessage(it) }, onChanged = { FolderSizeCache.invalidateAffected(subtreePaths = listOf(it.path)); onChanged() }, onDismiss = { infoItem = null }) }
 
     if (showNewFile) {
-        NewFileDialog(pane.path, { onMessage(it); onChanged() }) { showNewFile = false }
+        NewFileDialog(pane.path, { FolderSizeCache.invalidateAffected(subtreePaths = emptyList(), parentDirs = listOf(pane.path)); onMessage(it); onChanged() }) { showNewFile = false }
     }
 
     if (showNewFolder) {
@@ -4623,6 +4757,7 @@ private fun PaneView(
                                 if (!SafStorage.isSaf(here)) RecentHighlightStore.mark(File(here, it).absolutePath)
                                 onMessage("Created $it.")
                             }.onFailure { onMessage(it.message ?: "Could not create folder.") }
+                            FolderSizeCache.invalidateAffected(subtreePaths = emptyList(), parentDirs = listOf(here))
                             onChanged()
                         }
                     }
@@ -4649,6 +4784,14 @@ private fun PaneView(
                                 if (SafStorage.isSaf(targetPath)) SafTree.rename(context, Uri.parse(targetPath), name).map { name }
                                 else FileOperations.rename(File(targetPath), name).map { it.name }
                             }
+                            val renamedPaths = ArrayList<String>(2).apply {
+                                add(targetPath)
+                                if (!SafStorage.isSaf(targetPath)) {
+                                    File(targetPath).parent?.let { parentDir ->
+                                        add(File(parentDir, name).absolutePath)
+                                    }
+                                }
+                            }
                             result.onSuccess {
                                 if (!SafStorage.isSaf(targetPath)) {
                                     File(targetPath).parent?.let { parentDir ->
@@ -4657,6 +4800,7 @@ private fun PaneView(
                                 }
                                 onMessage("Renamed to $it.")
                             }.onFailure { onMessage(it.message ?: "Could not rename.") }
+                            FolderSizeCache.invalidateAffected(subtreePaths = renamedPaths)
                             onChanged()
                         }
                     }
