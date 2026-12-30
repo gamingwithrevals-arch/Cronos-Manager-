@@ -40,6 +40,8 @@ internal object NativeBridge {
     external fun nativeCancel()
 
     external fun nativeCancelCompress()
+
+    external fun nativeSupportsZipInPlace(source: String, destDir: String): Boolean
 }
 
 /** The Rust side calls onEvent with one small JSON object per event. */
