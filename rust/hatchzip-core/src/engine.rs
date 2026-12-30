@@ -9373,171 +9373,6 @@ mod tests {
         assert_eq!(on_disk(&two, 4096), u64::MAX);
         fs::remove_dir_all(&dir).unwrap();
     }
-}
-
-#[cfg(test)]
-mod space_errors {
-    use super::{is_disk_full, no_room, out_of_space};
-    use anyhow::Context;
-    use std::io;
-
-    #[test]
-    fn a_full_disk_is_found_as_a_stop_for_space() {
-        let e: anyhow::Error = Err::<(), _>(io::Error::from(io::ErrorKind::StorageFull))
-            .context("extracting 'a'")
-            .unwrap_err();
-        assert_eq!(no_room(&out_of_space(e, "'a'")), Some(None));
-        assert_eq!(no_room(&anyhow::anyhow!("something else")), None);
-    }
-
-    #[test]
-    fn disk_full_errors_become_the_resume_stop() {
-        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
-            let e: anyhow::Error = Err::<(), _>(io::Error::from(kind))
-                .context("extracting 'game/a'")
-                .unwrap_err();
-            assert!(is_disk_full(&e), "{kind:?} not recognized as full");
-            let e = out_of_space(e, "'game/a'");
-            let msg = e.to_string();
-            assert!(msg.contains("not enough disk space to continue"), "{msg}");
-            assert!(msg.contains("Progress is saved"), "{msg}");
-            // The original error stays in the chain, so the OS text shows.
-            let full = format!("{e:#}");
-            assert!(full.contains("extracting 'game/a'"), "{full}");
-        }
-    }
-
-    #[test]
-    fn other_write_errors_pass_through() {
-        for kind in [
-            io::ErrorKind::PermissionDenied,
-            io::ErrorKind::AlreadyExists,
-        ] {
-            let e: anyhow::Error = Err::<(), _>(io::Error::from(kind))
-                .context("extracting 'game/a'")
-                .unwrap_err();
-            assert!(!is_disk_full(&e), "{kind:?} taken for a full disk");
-            let msg = out_of_space(e, "'game/a'").to_string();
-            assert!(msg.contains("extracting 'game/a'"), "{msg}");
-            assert!(!msg.contains("Progress is saved"), "{msg}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod link_tests {
-    use super::{holds_start_of, same_content};
-
-    /// A hard link's copy fallback (FAT32, exFAT) makes a file whose bytes
-    /// are the target's but whose index is its own: equal bytes count as
-    /// the run's own, so a retry re-makes it instead of refusing.
-    #[test]
-    fn a_copy_of_the_target_counts_as_the_runs_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-        std::fs::write(&a, b"same bytes").unwrap();
-        std::fs::write(&b, b"same bytes").unwrap();
-        assert!(same_content(&a, &b));
-        std::fs::write(&b, b"other").unwrap();
-        assert!(!same_content(&a, &b));
-        std::fs::write(&b, b"same bytez").unwrap();
-        assert!(!same_content(&a, &b));
-    }
-
-    /// What a copy that stopped partway left is the start of its target,
-    /// down to nothing at all; one byte off, or one too many, is not.
-    #[test]
-    fn an_unfinished_copy_holds_the_start_of_the_target() {
-        let dir = tempfile::tempdir().unwrap();
-        let (part, target) = (dir.path().join("part"), dir.path().join("target"));
-        let data: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
-        std::fs::write(&target, &data).unwrap();
-        for n in [0, 1, 65_536, 100_000, data.len()] {
-            std::fs::write(&part, &data[..n]).unwrap();
-            assert!(holds_start_of(&part, &target, false), "{n} bytes");
-            assert_eq!(holds_start_of(&part, &target, true), n == data.len());
-        }
-        let mut off = data[..100_000].to_vec();
-        off[99_999] ^= 1;
-        std::fs::write(&part, &off).unwrap();
-        assert!(!holds_start_of(&part, &target, false));
-        let mut longer = data.clone();
-        longer.push(0);
-        std::fs::write(&part, &longer).unwrap();
-        assert!(!holds_start_of(&part, &target, false));
-    }
-}
-
-#[cfg(test)]
-mod working_path_tests {
-    use super::*;
-
-    /// Windows counts these names in UTF-16 units, 100 and 200, and older
-    /// releases wrote their parts as `<name>.hatchzip-part`; a resume after
-    /// an upgrade must look there. Unix counts 300 and 400 bytes and refuses
-    /// them, so there they never had a part.
-    #[test]
-    fn names_an_older_release_took_keep_the_long_form() {
-        let dir = Path::new("out");
-        for n in ["\u{65e5}".repeat(100), "\u{e9}".repeat(200)] {
-            let dest = dir.join(&n);
-            let part = part_path(&dest);
-            let units = platform::name_len(std::ffi::OsStr::new(&n));
-            let long = units + PART_SUFFIX.len() <= 255;
-            assert_eq!(part == dir.join(format!("{n}{PART_SUFFIX}")), long, "{n}");
-            assert!(platform::name_len(part.file_name().unwrap()) <= 255, "{n}");
-        }
-    }
-
-    fn name(p: &Path) -> String {
-        p.file_name().unwrap().to_string_lossy().into_owned()
-    }
-
-    #[test]
-    fn names_with_room_get_the_suffix_and_longer_ones_a_short_name() {
-        let dir = Path::new("out/game");
-        let fits = dir.join("e".repeat(241));
-        assert_eq!(
-            name(&part_path(&fits)),
-            format!("{}{PART_SUFFIX}", "e".repeat(241))
-        );
-
-        let a = dir.join("e".repeat(255));
-        let b = dir.join(format!("{}x", "e".repeat(254)));
-        let (pa, pb) = (part_path(&a), part_path(&b));
-        assert_eq!(pa, part_path(&a), "the same every time");
-        assert_ne!(pa, pb);
-        for p in [&pa, &pb] {
-            assert_eq!(p.parent(), Some(dir));
-            assert!(name(p).len() <= 255, "{}", name(p));
-            assert!(
-                name(p).ends_with(".hatchzip-part.hatchzip-part"),
-                "{}",
-                name(p)
-            );
-            assert!(writing_suffix(Path::new(&name(p))).is_some());
-        }
-
-        // Cut on a character boundary, and the same for the pipe's and a
-        // damaged entry's names.
-        let wide = dir.join("\u{e9}".repeat(250));
-        for (p, suffix) in [
-            (part_path(&wide), PART_SUFFIX),
-            (working_path(&wide, PIPE_PART_SUFFIX), PIPE_PART_SUFFIX),
-            (damaged_path(&wide), DAMAGED_SUFFIX),
-        ] {
-            assert!(
-                platform::name_len(p.file_name().unwrap()) <= 255,
-                "{}",
-                name(&p)
-            );
-            assert!(
-                name(&p).ends_with(&format!("{suffix}{suffix}")),
-                "{}",
-                name(&p)
-            );
-        }
-    }
 
     #[test]
     fn dir_cache_creates_once_and_recovers_if_directory_is_deleted_externally() {
@@ -9761,5 +9596,170 @@ mod working_path_tests {
         assert!(!missing_target.exists());
 
         fs::remove_dir_all(&out).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod space_errors {
+    use super::{is_disk_full, no_room, out_of_space};
+    use anyhow::Context;
+    use std::io;
+
+    #[test]
+    fn a_full_disk_is_found_as_a_stop_for_space() {
+        let e: anyhow::Error = Err::<(), _>(io::Error::from(io::ErrorKind::StorageFull))
+            .context("extracting 'a'")
+            .unwrap_err();
+        assert_eq!(no_room(&out_of_space(e, "'a'")), Some(None));
+        assert_eq!(no_room(&anyhow::anyhow!("something else")), None);
+    }
+
+    #[test]
+    fn disk_full_errors_become_the_resume_stop() {
+        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            let e: anyhow::Error = Err::<(), _>(io::Error::from(kind))
+                .context("extracting 'game/a'")
+                .unwrap_err();
+            assert!(is_disk_full(&e), "{kind:?} not recognized as full");
+            let e = out_of_space(e, "'game/a'");
+            let msg = e.to_string();
+            assert!(msg.contains("not enough disk space to continue"), "{msg}");
+            assert!(msg.contains("Progress is saved"), "{msg}");
+            // The original error stays in the chain, so the OS text shows.
+            let full = format!("{e:#}");
+            assert!(full.contains("extracting 'game/a'"), "{full}");
+        }
+    }
+
+    #[test]
+    fn other_write_errors_pass_through() {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::AlreadyExists,
+        ] {
+            let e: anyhow::Error = Err::<(), _>(io::Error::from(kind))
+                .context("extracting 'game/a'")
+                .unwrap_err();
+            assert!(!is_disk_full(&e), "{kind:?} taken for a full disk");
+            let msg = out_of_space(e, "'game/a'").to_string();
+            assert!(msg.contains("extracting 'game/a'"), "{msg}");
+            assert!(!msg.contains("Progress is saved"), "{msg}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::{holds_start_of, same_content};
+
+    /// A hard link's copy fallback (FAT32, exFAT) makes a file whose bytes
+    /// are the target's but whose index is its own: equal bytes count as
+    /// the run's own, so a retry re-makes it instead of refusing.
+    #[test]
+    fn a_copy_of_the_target_counts_as_the_runs_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::write(&a, b"same bytes").unwrap();
+        std::fs::write(&b, b"same bytes").unwrap();
+        assert!(same_content(&a, &b));
+        std::fs::write(&b, b"other").unwrap();
+        assert!(!same_content(&a, &b));
+        std::fs::write(&b, b"same bytez").unwrap();
+        assert!(!same_content(&a, &b));
+    }
+
+    /// What a copy that stopped partway left is the start of its target,
+    /// down to nothing at all; one byte off, or one too many, is not.
+    #[test]
+    fn an_unfinished_copy_holds_the_start_of_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let (part, target) = (dir.path().join("part"), dir.path().join("target"));
+        let data: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&target, &data).unwrap();
+        for n in [0, 1, 65_536, 100_000, data.len()] {
+            std::fs::write(&part, &data[..n]).unwrap();
+            assert!(holds_start_of(&part, &target, false), "{n} bytes");
+            assert_eq!(holds_start_of(&part, &target, true), n == data.len());
+        }
+        let mut off = data[..100_000].to_vec();
+        off[99_999] ^= 1;
+        std::fs::write(&part, &off).unwrap();
+        assert!(!holds_start_of(&part, &target, false));
+        let mut longer = data.clone();
+        longer.push(0);
+        std::fs::write(&part, &longer).unwrap();
+        assert!(!holds_start_of(&part, &target, false));
+    }
+}
+
+#[cfg(test)]
+mod working_path_tests {
+    use super::*;
+
+    /// Windows counts these names in UTF-16 units, 100 and 200, and older
+    /// releases wrote their parts as `<name>.hatchzip-part`; a resume after
+    /// an upgrade must look there. Unix counts 300 and 400 bytes and refuses
+    /// them, so there they never had a part.
+    #[test]
+    fn names_an_older_release_took_keep_the_long_form() {
+        let dir = Path::new("out");
+        for n in ["\u{65e5}".repeat(100), "\u{e9}".repeat(200)] {
+            let dest = dir.join(&n);
+            let part = part_path(&dest);
+            let units = platform::name_len(std::ffi::OsStr::new(&n));
+            let long = units + PART_SUFFIX.len() <= 255;
+            assert_eq!(part == dir.join(format!("{n}{PART_SUFFIX}")), long, "{n}");
+            assert!(platform::name_len(part.file_name().unwrap()) <= 255, "{n}");
+        }
+    }
+
+    fn name(p: &Path) -> String {
+        p.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn names_with_room_get_the_suffix_and_longer_ones_a_short_name() {
+        let dir = Path::new("out/game");
+        let fits = dir.join("e".repeat(241));
+        assert_eq!(
+            name(&part_path(&fits)),
+            format!("{}{PART_SUFFIX}", "e".repeat(241))
+        );
+
+        let a = dir.join("e".repeat(255));
+        let b = dir.join(format!("{}x", "e".repeat(254)));
+        let (pa, pb) = (part_path(&a), part_path(&b));
+        assert_eq!(pa, part_path(&a), "the same every time");
+        assert_ne!(pa, pb);
+        for p in [&pa, &pb] {
+            assert_eq!(p.parent(), Some(dir));
+            assert!(name(p).len() <= 255, "{}", name(p));
+            assert!(
+                name(p).ends_with(".hatchzip-part.hatchzip-part"),
+                "{}",
+                name(p)
+            );
+            assert!(writing_suffix(Path::new(&name(p))).is_some());
+        }
+
+        // Cut on a character boundary, and the same for the pipe's and a
+        // damaged entry's names.
+        let wide = dir.join("\u{e9}".repeat(250));
+        for (p, suffix) in [
+            (part_path(&wide), PART_SUFFIX),
+            (working_path(&wide, PIPE_PART_SUFFIX), PIPE_PART_SUFFIX),
+            (damaged_path(&wide), DAMAGED_SUFFIX),
+        ] {
+            assert!(
+                platform::name_len(p.file_name().unwrap()) <= 255,
+                "{}",
+                name(&p)
+            );
+            assert!(
+                name(&p).ends_with(&format!("{suffix}{suffix}")),
+                "{}",
+                name(&p)
+            );
+        }
     }
 }
