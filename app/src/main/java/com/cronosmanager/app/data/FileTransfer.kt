@@ -58,6 +58,7 @@ data class TransferSummary(
     val completedTopLevel: Int = 0,
     val failedItems: List<TransferFailure> = emptyList(),
     val cancelled: Boolean = false,
+    val movedItems: Int = 0,
 ) {
     val hasFailures: Boolean get() = failedItems.isNotEmpty()
     val isFullSuccess: Boolean get() = !cancelled && failedItems.isEmpty()
@@ -68,7 +69,8 @@ data class TransferSummary(
             TransferKind.Move -> "Moved"
             TransferKind.Delete -> "Deleted"
         }
-        val parts = ArrayList<String>(4)
+        val parts = ArrayList<String>(5)
+        if (movedItems > 0) parts.add("$movedItems moved")
         if (addedFiles > 0) parts.add("$addedFiles added")
         if (replacedFiles > 0) parts.add("$replacedFiles replaced")
         if (skippedFiles > 0) parts.add("$skippedFiles skipped")
@@ -87,8 +89,12 @@ data class TransferSummary(
             val n = completedTopLevel.coerceAtLeast(addedFiles)
             return "Deleted $n ${if (n == 1) "item" else "items"}."
         }
-        if (addedFiles == 0 && replacedFiles == 0 && skippedFiles > 0) {
+        if (movedItems == 0 && addedFiles == 0 && replacedFiles == 0 && skippedFiles > 0) {
             return "Skipped $skippedFiles ${if (skippedFiles == 1) "file" else "files"} (already exist)."
+        }
+        if (kind == TransferKind.Move && addedFiles == 0 && replacedFiles == 0 && skippedFiles == 0) {
+            val n = movedItems.coerceAtLeast(completedTopLevel)
+            return "Moved $n ${if (n == 1) "item" else "items"}."
         }
         if (parts.isEmpty()) {
             return "$verb $completedTopLevel ${if (completedTopLevel == 1) "item" else "items"}."
@@ -118,9 +124,16 @@ object FileTransfer {
     private class Tally {
         var bytes = 0L
         var items = 0
+        var movedItems = 0
         var addedFiles = 0
         var replacedFiles = 0
         var skippedFiles = 0
+    }
+
+    /** Lazily allocates the 1 MiB stream-copy buffer only when a byte-copy fallback actually runs. */
+    private class CopyBuffer {
+        private var data: ByteArray? = null
+        fun get(): ByteArray = data ?: ByteArray(BUFFER_SIZE).also { data = it }
     }
 
     private class FatalDestinationException(message: String, cause: Throwable? = null) : IOException(message, cause)
@@ -425,7 +438,7 @@ object FileTransfer {
             }
         }
 
-        val buffer = if (kind == TransferKind.Delete) ByteArray(0) else ByteArray(BUFFER_SIZE)
+        val buffer = CopyBuffer()
         val title = when (kind) {
             TransferKind.Copy -> "Copying"
             TransferKind.Move -> "Moving"
@@ -449,6 +462,7 @@ object FileTransfer {
                     completedTopLevel = tally.items,
                     failedItems = failures,
                     cancelled = true,
+                    movedItems = tally.movedItems,
                 )
             }
             if (!src.exists() && !Files.isSymbolicLink(src.toPath())) {
@@ -491,6 +505,7 @@ object FileTransfer {
                     completedTopLevel = tally.items,
                     failedItems = failures,
                     cancelled = true,
+                    movedItems = tally.movedItems,
                 )
             } catch (fatal: FatalDestinationException) {
                 failures.add(TransferFailure(src.absolutePath, src.name, fatal.message ?: "Destination storage error."))
@@ -514,6 +529,7 @@ object FileTransfer {
             completedTopLevel = tally.items,
             failedItems = failures,
             cancelled = false,
+            movedItems = tally.movedItems,
         )
     }
 
@@ -611,7 +627,7 @@ object FileTransfer {
         move: Boolean,
         knownSize: Long?,
         tally: Tally,
-        buffer: ByteArray,
+        buffer: CopyBuffer,
         token: AtomicBoolean,
         failures: MutableList<TransferFailure>,
         step: (String) -> Unit,
@@ -684,7 +700,7 @@ object FileTransfer {
                     val target = FileOperations.uniqueTargetIn(dest, src.name, isDirectory = src.isDirectory)
                     if (move && !target.exists() && src.renameTo(target)) {
                         if (knownSize != null) tally.bytes += knownSize
-                        tally.addedFiles += countFilesFast(target)
+                        tally.movedItems++
                         return true
                     }
                     if (move) ensureCopyFallbackSpace(src, dest, token)
@@ -699,7 +715,7 @@ object FileTransfer {
         val freshTarget = File(dest, src.name)
         if (move && src.renameTo(freshTarget)) {
             if (knownSize != null) tally.bytes += knownSize
-            tally.addedFiles += countFilesFast(freshTarget)
+            tally.movedItems++
             return true
         }
         if (move) ensureCopyFallbackSpace(src, dest, token)
@@ -708,16 +724,6 @@ object FileTransfer {
             deleteTree(src, countBytes = false, tally = tally, token = token, step = step)
         }
         return failures.isEmpty()
-    }
-
-    private fun countFilesFast(f: File): Int {
-        if (f.isFile) return 1
-        if (!f.isDirectory) return 0
-        var c = 0
-        for (item in f.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }) {
-            if (item.isFile) c++
-        }
-        return c.coerceAtLeast(1)
     }
 
     private fun swapReplace(staged: File, target: File) {
@@ -737,7 +743,7 @@ object FileTransfer {
         dst: File,
         overwrite: Boolean,
         tally: Tally,
-        buffer: ByteArray,
+        buffer: CopyBuffer,
         token: AtomicBoolean,
         failures: MutableList<TransferFailure>,
         step: (String) -> Unit,
@@ -759,7 +765,7 @@ object FileTransfer {
             val dstChild = existingChild ?: File(dst, child.name)
             if (existingChild == null) {
                 if (child.renameTo(dstChild)) {
-                    tally.addedFiles += countFilesFast(dstChild)
+                    tally.movedItems++
                     step(child.name)
                 } else {
                     ensureCopyFallbackSpace(child, dst, token)
@@ -819,7 +825,7 @@ object FileTransfer {
         src: File,
         dst: File,
         tally: Tally,
-        buffer: ByteArray,
+        buffer: CopyBuffer,
         token: AtomicBoolean,
         step: (String) -> Unit,
         overwrite: Boolean = true,
@@ -845,7 +851,7 @@ object FileTransfer {
         src: File,
         dst: File,
         tally: Tally,
-        buffer: ByteArray,
+        buffer: CopyBuffer,
         token: AtomicBoolean,
         created: MutableList<File>,
         step: (String) -> Unit,
@@ -920,7 +926,7 @@ object FileTransfer {
         src: File,
         dst: File,
         tally: Tally,
-        buffer: ByteArray,
+        buffer: CopyBuffer,
         token: AtomicBoolean,
         step: (String) -> Unit,
         countAsReplaced: Boolean,
@@ -971,12 +977,13 @@ object FileTransfer {
                     if (fallback && pos < totalLen) {
                         inCh.position(pos)
                         outCh.position(pos)
+                        val ioBuf = buffer.get()
                         BufferedOutputStream(rawOut, 2 * 1024 * 1024).use { bufOut ->
                             while (true) {
                                 checkCancel(token)
-                                val n = input.read(buffer)
+                                val n = input.read(ioBuf)
                                 if (n < 0) break
-                                bufOut.write(buffer, 0, n)
+                                bufOut.write(ioBuf, 0, n)
                                 writtenLen += n
                                 tally.bytes += n
                                 step(src.name)
