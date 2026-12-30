@@ -1120,4 +1120,170 @@ class FileTransferAndOpsTest {
         assertTrue(MoveSpacePlanMath.classifySafAuthorityVolume("mega.privacy.android.app.documents", "root").startsWith("saf:"))
         assertTrue(MoveSpacePlanMath.classifySafAuthorityVolume("ch.protonmail.drive.documents", "root").startsWith("saf:"))
     }
+
+    @Test
+    fun fatFuseFilenameSanitizerFixesColonFoldersSpecialCharsAndLongNames() {
+        // Exact real-world failure case: Wolfenstein II: The New Colossus -> valid FUSE/FAT name!
+        assertEquals(
+            "Wolfenstein II_ The New Colossus",
+            FileOperations.sanitizeFatFilename("Wolfenstein II: The New Colossus", isDirectory = true),
+        )
+        assertEquals(
+            "a_b_c_d_e_f_g.foz",
+            FileOperations.sanitizeFatFilename("a:b*c?d\"e<f>g.foz", isDirectory = false),
+        )
+        // Trailing dots & spaces stripped, leading dot preserved for hidden files
+        assertEquals("folder", FileOperations.sanitizeFatFilename("folder... ", isDirectory = true))
+        assertEquals(".nomedia", FileOperations.sanitizeFatFilename(".nomedia", isDirectory = false))
+
+        // Android shared/external storage requires FAT-safe names; POSIX /data does not
+        assertTrue(FileOperations.requiresFatSafeNames(File("/storage/emulated/0/Games")))
+        assertTrue(FileOperations.requiresFatSafeNames(File("/sdcard/Games")))
+        assertTrue(FileOperations.requiresFatSafeNames(File("/storage/1234-5678/Games")))
+        assertFalse(FileOperations.requiresFatSafeNames(File("/data/local/tmp")))
+
+        // Long 250-char filename truncated safely while preserving extension; tempPartName stays short!
+        val longName = "a".repeat(250) + ".foz"
+        val safeLong = FileOperations.sanitizeFatFilename(longName, isDirectory = false)
+        assertTrue(safeLong.toByteArray(Charsets.UTF_8).size <= 240)
+        assertTrue(safeLong.endsWith(".foz"))
+        val part = FileOperations.tempPartName()
+        val part2 = FileOperations.tempPartName()
+        assertTrue(part.endsWith(".cronos-part"))
+        assertTrue(part.length < 64)
+        assertFalse(part == part2)
+        assertFalse(FileOperations.hasFatIllegalChar(part))
+        assertTrue(FileOperations.requiresFatSafeNames(File("/storage/self/primary/Games")))
+        val bak = FileOperations.boundedBackupName(longName)
+        assertTrue(bak.startsWith(".cronos-bak-"))
+        assertTrue(bak.toByteArray(Charsets.UTF_8).size <= 240)
+    }
+
+    @Test
+    fun safParentDocumentIdHandlesColonsInFilenames() {
+        assertEquals(
+            "DirectGames",
+            SafTree.parentDocumentIdOf("DirectGames", "DirectGames:Wolfenstein II: The New Colossus"),
+        )
+        assertEquals(
+            "primary:",
+            SafTree.parentDocumentIdOf("primary:", "primary:Wolfenstein II: The New Colossus"),
+        )
+        assertEquals(
+            "primary:Games",
+            SafTree.parentDocumentIdOf("primary:Games", "primary:Games/Wolfenstein II: The New Colossus"),
+        )
+        assertEquals(
+            "primary:Games/Wolfenstein II: The New Colossus",
+            SafTree.parentDocumentIdOf("primary:Games", "primary:Games/Wolfenstein II: The New Colossus/cache"),
+        )
+        assertNull(SafTree.parentDocumentIdOf("DirectGames", "DirectGames"))
+    }
+
+    @Test
+    fun safRecursiveDeleteSupportsDirectNativeBottomUpFallbackAndSurfacesRealErrors() {
+        // 1. Direct native recursive delete succeeds in 1 call (e.g. ExternalStorageProvider / FileSystemProvider)
+        val deleted1 = mutableListOf<String>()
+        SafTree.executeSafDelete(
+            target = "dir/Wolfenstein II: The New Colossus",
+            targetName = "Wolfenstein II: The New Colossus",
+            isTreeRoot = false,
+            isDirectory = { true },
+            listChildren = { error("Should not need to list when native recursive delete succeeds") },
+            deleteSingle = { id, _ -> deleted1.add(id); SafTree.DeleteAttemptOutcome(deleted = true) },
+            formatFailure = { _, n, e, _ -> "fail:$n:${e?.message}" },
+        )
+        assertEquals(listOf("dir/Wolfenstein II: The New Colossus"), deleted1)
+
+        // 2. Non-empty folder on provider that requires empty folders first -> bottom-up child delete then folder delete!
+        val tree = linkedMapOf(
+            "root/game" to mutableListOf("root/game/cache", "root/game/exe"),
+            "root/game/cache" to mutableListOf("root/game/cache/a.foz"),
+        )
+        val files = mutableSetOf("root/game/exe", "root/game/cache/a.foz")
+        val order = mutableListOf<String>()
+        SafTree.executeSafDelete(
+            target = "root/game",
+            targetName = "game",
+            isTreeRoot = false,
+            isDirectory = { it in tree },
+            listChildren = { id ->
+                val kids = tree[id].orEmpty().map { it to it.substringAfterLast('/') }
+                Result.success(kids)
+            },
+            deleteSingle = { id, parent ->
+                if (id in tree) {
+                    if (tree[id].orEmpty().isNotEmpty()) {
+                        SafTree.DeleteAttemptOutcome(deleted = false, error = java.io.IOException("Directory not empty"))
+                    } else {
+                        tree.remove(id)
+                        parent?.let { tree[it]?.remove(id) }
+                        order.add(id)
+                        SafTree.DeleteAttemptOutcome(deleted = true)
+                    }
+                } else {
+                    files.remove(id)
+                    parent?.let { tree[it]?.remove(id) }
+                    order.add(id)
+                    SafTree.DeleteAttemptOutcome(deleted = true)
+                }
+            },
+            formatFailure = { _, n, e, _ -> "fail:$n:${e?.message}" },
+        )
+        assertEquals(listOf("root/game/cache/a.foz", "root/game/cache", "root/game/exe", "root/game"), order)
+        assertTrue(tree.isEmpty() && files.isEmpty())
+
+        // 3. SecurityException (revoked SAF permission) MUST fail with real cause, NEVER return false success!
+        val secErr = runCatching {
+            SafTree.executeSafDelete(
+                target = "root/locked",
+                targetName = "locked",
+                isTreeRoot = false,
+                isDirectory = { false },
+                listChildren = { Result.success(emptyList()) },
+                deleteSingle = { _, _ -> SafTree.DeleteAttemptOutcome(deleted = false, error = SecurityException("Write revoked")) },
+                formatFailure = { _, n, e, _ -> "PERM:$n:${e?.message}" },
+            )
+        }.exceptionOrNull()
+        assertNotNull(secErr)
+        assertTrue(secErr!!.message!!.contains("Write revoked"))
+
+        // 3b. Partial recursive folder delete reports exact count of already-deleted items!
+        val partialErr = runCatching {
+            SafTree.executeSafDelete(
+                target = "root/partial",
+                targetName = "partial",
+                isTreeRoot = false,
+                isDirectory = { it == "root/partial" },
+                listChildren = {
+                    Result.success(listOf("root/partial/ok1" to "ok1", "root/partial/ok2" to "ok2", "root/partial/locked" to "locked"))
+                },
+                deleteSingle = { id, _ ->
+                    when (id) {
+                        "root/partial/ok1", "root/partial/ok2" -> SafTree.DeleteAttemptOutcome(deleted = true)
+                        else -> SafTree.DeleteAttemptOutcome(deleted = false, error = java.io.IOException("Busy"))
+                    }
+                },
+                formatFailure = { _, n, e, _ -> "Could not delete '$n': ${e?.message}" },
+            )
+        }.exceptionOrNull()
+        assertNotNull(partialErr)
+        assertTrue(partialErr!!.message!!.contains("Partially deleted 2 item(s)"))
+        assertTrue(partialErr.message!!.contains("locked"))
+
+        // 4. Attempting to delete mounted tree root fails cleanly without touching children
+        val rootErr = runCatching {
+            SafTree.executeSafDelete(
+                target = "DirectGames",
+                targetName = "DirectGames",
+                isTreeRoot = true,
+                isDirectory = { true },
+                listChildren = { error("Must not recurse into root") },
+                deleteSingle = { _, _ -> error("Must not delete root") },
+                formatFailure = { _, n, _, _ -> n },
+            )
+        }.exceptionOrNull()
+        assertNotNull(rootErr)
+        assertTrue(rootErr!!.message!!.contains("root"))
+    }
 }
