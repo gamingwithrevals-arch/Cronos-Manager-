@@ -527,9 +527,11 @@ object FileTransfer {
         onProgress: (TransferProgress) -> Unit,
     ): TransferSummary {
         if (kind != TransferKind.Delete && requestedDestination != null) {
-            val d = requestedDestination.absoluteFile.toPath().normalize()
+            val d = runCatching { requestedDestination.canonicalFile.toPath() }
+                .getOrElse { requestedDestination.absoluteFile.toPath().normalize() }
             for (src in requestedSources) {
-                val s = src.absoluteFile.toPath().normalize()
+                val s = runCatching { src.canonicalFile.toPath() }
+                    .getOrElse { src.absoluteFile.toPath().normalize() }
                 if (d == s || d.startsWith(s)) {
                     return TransferSummary(
                         failedItems = listOf(TransferFailure(src.absolutePath, src.name, "A folder cannot be copied or moved into itself.")),

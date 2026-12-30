@@ -76,7 +76,9 @@ object SafTree {
             null,
         )
         if (cursor == null) {
-            DocPresence.NotFound to null
+            // ContentResolver.query() returns null if the provider crashed or refused access without throwing;
+            // never misinterpret an inaccessible or unresponsive provider as NotFound.
+            DocPresence.UnknownError to IllegalStateException("Storage provider returned no response when checking document presence.")
         } else {
             val present = cursor.use { it.moveToFirst() }
             (if (present) DocPresence.Exists else DocPresence.NotFound) to null
@@ -87,7 +89,7 @@ object SafTree {
         DocPresence.NotFound to null
     } catch (err: Exception) {
         val msg = err.message?.lowercase().orEmpty()
-        if ("not found" in msg || "does not exist" in msg || "enoent" in msg) {
+        if ("not found" in msg || "does not exist" in msg || "enoent" in msg || "missing file" in msg) {
             DocPresence.NotFound to null
         } else {
             DocPresence.UnknownError to err
@@ -711,6 +713,92 @@ object SafTree {
             ?: throw IllegalStateException("Could not open the file for reading.")
     }
 
+    internal data class VerifiedInput(
+        val stream: InputStream,
+        val fdSize: Long?,
+    )
+
+    internal data class PumpResult(
+        val bytesRead: Long,
+        val bytesWritten: Long,
+        val eofReached: Boolean,
+    )
+
+    /**
+     * Resolves exact expected byte length from an `AssetFileDescriptor` per AOSP semantics:
+     * - When [declaredLength] >= 0, `AutoCloseInputStream` caps reads at exactly `declaredLength`.
+     * - Otherwise, if `statSize >= 0` and `startOffset in 0..statSize`, remaining slice is `statSize - startOffset`.
+     * - Otherwise (pipe, socket, or non-statable virtual stream where `statSize == UNKNOWN_LENGTH`), returns `null`.
+     */
+    internal fun resolveAfdExpectedLength(declaredLength: Long, startOffset: Long, statSize: Long): Long? = when {
+        declaredLength >= 0L -> declaredLength
+        statSize < 0L -> null
+        startOffset < 0L || startOffset > statSize -> null
+        else -> statSize - startOffset
+    }
+
+    /**
+     * Verifies stream completion, read/write equality, local temp-file length, and expected source size:
+     * - Always requires EOF reached and `bytesRead == bytesWritten`.
+     * - Always requires `localPartSize == bytesWritten` when writing a local temp file.
+     * - When `fdSize != null` (seekable file with kernel `fstat` or declared slice length), enforces
+     *   `bytesWritten == fdSize` unconditionally — including genuine 0-byte files.
+     * - When `fdSize == null` (non-statable pipe/virtual stream), enforces positive `columnSize` if present.
+     */
+    internal fun verifyTransferCounts(
+        bytesRead: Long,
+        bytesWritten: Long,
+        eofReached: Boolean,
+        fdSize: Long?,
+        columnSize: Long?,
+        localPartSize: Long? = null,
+    ): String? {
+        if (!eofReached) return "Transfer ended before stream EOF ($bytesWritten bytes written)."
+        if (bytesRead != bytesWritten) return "Read $bytesRead bytes but wrote $bytesWritten bytes."
+        if (localPartSize != null && localPartSize != bytesWritten) {
+            return "Temporary file size ($localPartSize bytes) does not match written bytes ($bytesWritten)."
+        }
+        if (fdSize != null) {
+            if (bytesWritten != fdSize) {
+                return "Wrote $bytesWritten of $fdSize bytes."
+            }
+            return null
+        }
+        if (columnSize != null && columnSize > 0L && bytesWritten != columnSize) {
+            return "Wrote $bytesWritten of $columnSize bytes."
+        }
+        return null
+    }
+
+    private fun openVerifiedInput(context: Context, docUri: Uri): Result<VerifiedInput> = runCatching {
+        val afd = try {
+            context.contentResolver.openAssetFileDescriptor(docUri, "r")
+        } catch (sec: SecurityException) {
+            throw sec
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (afd != null) {
+            try {
+                val expected = resolveAfdExpectedLength(
+                    declaredLength = afd.declaredLength,
+                    startOffset = afd.startOffset,
+                    statSize = afd.parcelFileDescriptor.statSize,
+                )
+                val stream = afd.createInputStream()
+                return@runCatching VerifiedInput(stream = stream, fdSize = expected)
+            } catch (err: Throwable) {
+                runCatching { afd.close() }
+                if (err is SecurityException || err is InterruptedException || err is CancellationException) throw err
+            }
+        }
+        VerifiedInput(stream = openInput(context, docUri).getOrThrow(), fdSize = null)
+    }
+
     fun openOutput(context: Context, docUri: Uri): Result<OutputStream> = runCatching {
         val resolver = context.contentResolver
         runCatching { resolver.openOutputStream(docUri, "wt") }.getOrNull()?.let { return@runCatching it }
@@ -894,11 +982,129 @@ object SafTree {
         }
     }
 
+    internal enum class SafDeleteMode { DeleteDocument, RemoveFromParent }
+
+    /**
+     * Pure, unit-testable single-document SAF removal engine:
+     * - [SafDeleteMode.DeleteDocument]: uses ONLY `deleteDocument()`; never calls `removeDocument()`.
+     * - [SafDeleteMode.RemoveFromParent]: uses `removeDocument()` ONLY when `FLAG_SUPPORTS_REMOVE` is
+     *   explicitly confirmed (`flags != null`) and parent is non-null; falls back to `deleteDocument()`.
+     * - Never calls `ContentResolver.delete()` (final UOE in AOSP `DocumentsProvider`).
+     * - Never lets a fallback `UnsupportedOperationException` overwrite a primary provider error.
+     * - Verifies post-call state strictly and never treats AccessDenied/UnknownError as deleted.
+     */
+    internal fun executeSingleDocumentRemoval(
+        mode: SafDeleteMode,
+        flags: Int?,
+        hasKnownParent: Boolean,
+        callDeleteDocument: () -> Result<Boolean>,
+        callRemoveDocument: () -> Result<Boolean>,
+        queryPresence: () -> Pair<DocPresence, Throwable?>,
+        isMissingFromParent: () -> Boolean?,
+    ): DeleteAttemptOutcome {
+        var primaryError: Throwable? = null
+        fun recordPrimary(t: Throwable) {
+            if (t is InterruptedException || t is CancellationException) throw t
+            if (t is SecurityException) {
+                primaryError = t
+            } else if (primaryError == null) {
+                primaryError = t
+            }
+        }
+
+        fun confirmRemovedAfterTrue(removedFromParentOnly: Boolean): DeleteAttemptOutcome {
+            if (removedFromParentOnly) {
+                val absent = isMissingFromParent()
+                if (absent == true) return DeleteAttemptOutcome(deleted = true)
+                if (absent == false) {
+                    return DeleteAttemptOutcome(
+                        deleted = false,
+                        error = IllegalStateException("Storage provider reported removal succeeded, but the item is still in its original folder."),
+                    )
+                }
+            }
+            val (presence, presenceErr) = queryPresence()
+            return when (presence) {
+                DocPresence.NotFound -> DeleteAttemptOutcome(deleted = true)
+                DocPresence.Exists -> DeleteAttemptOutcome(
+                    deleted = false,
+                    error = IllegalStateException("Storage provider reported deletion succeeded, but the item still exists."),
+                )
+                DocPresence.AccessDenied, DocPresence.UnknownError -> {
+                    // Some providers (e.g. AOSP FileSystemProvider) revoke per-document access immediately on delete;
+                    // confirm positively via parent tree listing before ever accepting as deleted.
+                    if (isMissingFromParent() == true) {
+                        DeleteAttemptOutcome(deleted = true)
+                    } else {
+                        DeleteAttemptOutcome(deleted = false, error = presenceErr)
+                    }
+                }
+            }
+        }
+
+        val confirmedSupportsRemove = flags != null && (flags and DocumentsContract.Document.FLAG_SUPPORTS_REMOVE) != 0
+        if (mode == SafDeleteMode.RemoveFromParent && confirmedSupportsRemove && hasKnownParent) {
+            val remRes = callRemoveDocument()
+            remRes.onFailure { recordPrimary(it) }
+            if (remRes.getOrDefault(false)) {
+                val verified = confirmRemovedAfterTrue(removedFromParentOnly = true)
+                if (verified.deleted) return verified
+                verified.error?.let { recordPrimary(it) }
+            }
+            if (primaryError is SecurityException) {
+                return DeleteAttemptOutcome(deleted = false, error = primaryError)
+            }
+        }
+
+        val delRes = callDeleteDocument()
+        delRes.onFailure { err ->
+            // Never overwrite a prior non-UOE error with a secondary UnsupportedOperationException.
+            if (err !is UnsupportedOperationException || primaryError == null) {
+                recordPrimary(err)
+            }
+        }
+        if (delRes.getOrDefault(false)) {
+            val verified = confirmRemovedAfterTrue(removedFromParentOnly = false)
+            if (verified.deleted) return verified
+            verified.error?.let { recordPrimary(it) }
+        }
+
+        // Only treat a false/error return as already-deleted when presence is positively NotFound
+        // and no SecurityException occurred. Never treat AccessDenied or UnknownError as deleted.
+        if (primaryError !is SecurityException) {
+            val (presence, presenceErr) = queryPresence()
+            if (presence == DocPresence.NotFound) {
+                return DeleteAttemptOutcome(deleted = true)
+            }
+            if (primaryError == null && presenceErr != null) {
+                primaryError = presenceErr
+            }
+        }
+        return DeleteAttemptOutcome(deleted = false, error = primaryError)
+    }
+
+    /** Permanent document deletion (user Delete action, COPY rollback, temp/backup cleanup). */
     fun delete(
         context: Context,
         docUri: Uri,
         parentDocUri: Uri? = null,
         checkCancel: Boolean = true,
+    ): Result<Unit> = runRemoval(context, docUri, parentDocUri, SafDeleteMode.DeleteDocument, checkCancel)
+
+    /** Source removal after a verified MOVE transfer (uses removeDocument only when FLAG_SUPPORTS_REMOVE is confirmed). */
+    fun removeMovedSource(
+        context: Context,
+        docUri: Uri,
+        parentDocUri: Uri? = null,
+        checkCancel: Boolean = true,
+    ): Result<Unit> = runRemoval(context, docUri, parentDocUri, SafDeleteMode.RemoveFromParent, checkCancel)
+
+    private fun runRemoval(
+        context: Context,
+        docUri: Uri,
+        parentDocUri: Uri?,
+        mode: SafDeleteMode,
+        checkCancel: Boolean,
     ): Result<Unit> = runCatching {
         val treeUri = treeUriOf(docUri)
         val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull()
@@ -922,68 +1128,50 @@ object SafTree {
                     items.map { Uri.parse(it.path) to it.name }
                 }
             },
-            deleteSingle = { uri, parent -> deleteSingleDocument(context, uri, parent) },
+            deleteSingle = { uri, parent -> deleteSingleDocument(context, uri, parent, mode) },
             formatFailure = { uri, name, err, stillHasChildren ->
-                describeDeleteFailure(context, uri, name, err, stillHasChildren)
+                describeDeleteFailure(context, uri, name, err, stillHasChildren, mode)
             },
             parent = parentDocUri,
             isCancelled = { checkCancel && FileTransfer.isCancelled() },
         )
     }
 
-    private fun deleteSingleDocument(context: Context, docUri: Uri, parentDocUri: Uri?): DeleteAttemptOutcome {
+    private fun isMissingFromParentListing(context: Context, docUri: Uri, parentDocUri: Uri?): Boolean? {
+        val parent = parentDocUri ?: parentDocumentUri(docUri) ?: return null
+        val treeUri = treeUriOf(parent) ?: return null
+        val parentDocId = runCatching { DocumentsContract.getDocumentId(parent) }.getOrNull()
+            ?: runCatching { DocumentsContract.getTreeDocumentId(parent) }.getOrNull()
+            ?: return null
+        val targetDocId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return null
+        val children = list(context, treeUri, parentDocId).getOrNull() ?: return null
+        return children.none { it.documentId == targetDocId || it.path == docUri.toString() }
+    }
+
+    private fun deleteSingleDocument(
+        context: Context,
+        docUri: Uri,
+        parentDocUri: Uri?,
+        mode: SafDeleteMode,
+    ): DeleteAttemptOutcome {
         val resolver = context.contentResolver
-        var firstError: Throwable? = null
-        fun recordError(t: Throwable) {
-            if (t is InterruptedException || t is CancellationException) throw t
-            if (firstError == null || t is SecurityException || t is UnsupportedOperationException) {
-                firstError = t
-            }
-        }
-
-        // 1. Standard DocumentsContract.deleteDocument
-        try {
-            if (DocumentsContract.deleteDocument(resolver, docUri)) {
-                return DeleteAttemptOutcome(deleted = true)
-            }
-        } catch (t: Throwable) {
-            recordError(t)
-        }
-
-        // 2. DocumentsContract.removeDocument (API 24+) with explicit & computed parent candidates
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val candidates = listOfNotNull(
-                parentDocUri,
-                parentDocumentUri(docUri),
-                treeUriOf(docUri)?.let { rootDocumentUri(it) },
-            ).distinct()
-            for (parent in candidates) {
-                try {
-                    if (DocumentsContract.removeDocument(resolver, docUri, parent)) {
-                        return DeleteAttemptOutcome(deleted = true)
-                    }
-                } catch (t: Throwable) {
-                    recordError(t)
+        val (_, flags) = queryNameAndFlags(context, docUri)
+        val resolvedParent = parentDocUri ?: parentDocumentUri(docUri)
+        return executeSingleDocumentRemoval(
+            mode = mode,
+            flags = flags,
+            hasKnownParent = resolvedParent != null,
+            callDeleteDocument = { runCatching { DocumentsContract.deleteDocument(resolver, docUri) } },
+            callRemoveDocument = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && resolvedParent != null) {
+                    runCatching { DocumentsContract.removeDocument(resolver, docUri, resolvedParent) }
+                } else {
+                    Result.success(false)
                 }
-            }
-        }
-
-        // 3. Direct ContentResolver.delete fallback
-        try {
-            if (resolver.delete(docUri, null, null) > 0) {
-                return DeleteAttemptOutcome(deleted = true)
-            }
-        } catch (t: Throwable) {
-            recordError(t)
-        }
-
-        // 4. Verify presence strictly via SAF — NEVER bypass SAF permissions with direct File deletion,
-        //    and NEVER treat SecurityException as "not found / deleted"!
-        val (presence, presenceErr) = checkPresence(context, docUri)
-        if (presence == DocPresence.NotFound && firstError !is SecurityException) {
-            return DeleteAttemptOutcome(deleted = true)
-        }
-        return DeleteAttemptOutcome(deleted = false, error = firstError ?: presenceErr)
+            },
+            queryPresence = { checkPresence(context, docUri) },
+            isMissingFromParent = { isMissingFromParentListing(context, docUri, resolvedParent) },
+        )
     }
 
     private fun describeDeleteFailure(
@@ -992,32 +1180,37 @@ object SafTree {
         name: String,
         err: Throwable?,
         stillHasChildren: Boolean,
+        mode: SafDeleteMode,
     ): String {
         val treeUri = treeUriOf(docUri)
         val hasWriteGrant = treeUri == null || canWrite(context, treeUri)
         val (_, flags) = queryNameAndFlags(context, docUri)
-        val supportsDel = flags == null ||
-            (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) != 0 ||
-            (flags and DocumentsContract.Document.FLAG_SUPPORTS_REMOVE) != 0
+        val deleteFlagExplicitlyOff = flags != null && (flags and DocumentsContract.Document.FLAG_SUPPORTS_DELETE) == 0
+        val removeFlagExplicitlyOff = flags != null && (flags and DocumentsContract.Document.FLAG_SUPPORTS_REMOVE) == 0
         val rawMsg = err?.message?.trim().orEmpty()
+        val verb = if (mode == SafDeleteMode.RemoveFromParent) "removing" else "deleting"
 
         return when {
             err is SecurityException || !hasWriteGrant -> {
                 val detail = if (rawMsg.isNotBlank()) " ($rawMsg)" else ""
-                "Permission denied deleting '$name'$detail. Remove and re-add this storage with write access."
-            }
-            err is UnsupportedOperationException || !supportsDel -> {
-                "This storage provider does not support deleting '$name' (read-only or delete flag disabled)."
+                "Permission denied $verb '$name'$detail. Remove and re-add this storage with write access."
             }
             stillHasChildren -> {
                 val detail = if (rawMsg.isNotBlank()) ": $rawMsg" else ""
-                "Could not delete '$name' because some files inside it could not be removed$detail."
+                "Could not delete '$name' because some items inside it could not be removed$detail."
+            }
+            err is UnsupportedOperationException || (deleteFlagExplicitlyOff && (mode == SafDeleteMode.DeleteDocument || removeFlagExplicitlyOff)) -> {
+                val detail = if (rawMsg.isNotBlank()) " ($rawMsg)" else ""
+                "This storage provider does not allow $verb '$name' (delete flag disabled or unsupported)$detail."
             }
             rawMsg.isNotBlank() -> {
                 "Could not delete '$name': $rawMsg"
             }
+            flags != null && !deleteFlagExplicitlyOff -> {
+                "The storage provider rejected deleteDocument() for '$name' even though delete is advertised (folder may be protected, in use, or non-empty)."
+            }
             else -> {
-                "The storage provider refused to delete '$name' (it may be read-only, locked, or unsupported by this app's provider)."
+                "The storage provider refused to delete '$name' (no error detail returned)."
             }
         }
     }
@@ -1210,7 +1403,7 @@ object SafTree {
                             copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, existingUri, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
                         }
                         if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
-                            delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                            removeMovedSource(context, srcDocUri, srcParentDocUri).getOrThrow()
                         }
                     }
                     return existingUri
@@ -1224,14 +1417,14 @@ object SafTree {
                             copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, existingUri, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
                         }
                         if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
-                            delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                            removeMovedSource(context, srcDocUri, srcParentDocUri).getOrThrow()
                         }
                         return existingUri
                     } else if (!isDirectory && !existing.directory) {
                         onFile(name)
                         val resultUri = overwriteDocFromDoc(context, srcDocUri, destParentDocUri, existingUri, targetName, buffer, onBytes)
                         cachedChildren[targetName] = FileItem(targetName, resultUri.toString(), false, 0L, 0L, false)
-                        if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                        if (move) removeMovedSource(context, srcDocUri, srcParentDocUri).getOrThrow()
                         return resultUri
                     } else {
                         val msg = if (existing.directory) {
@@ -1265,7 +1458,7 @@ object SafTree {
                 copyTreeToTreeInternal(context, srcTreeUri, childId, srcDocUri, child.name, child.directory, folder, policy, move, subCache, buffer, createdDocs, onBytes, onFile)
             }
             if (move && list(context, srcTreeUri, srcDocId).getOrNull()?.isEmpty() == true) {
-                delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+                removeMovedSource(context, srcDocUri, srcParentDocUri).getOrThrow()
             }
             folder
         } else {
@@ -1279,7 +1472,7 @@ object SafTree {
                 throw e
             }
             cachedChildren?.put(targetName, FileItem(targetName, target.toString(), false, 0L, 0L, false))
-            if (move) delete(context, srcDocUri, srcParentDocUri).getOrThrow()
+            if (move) removeMovedSource(context, srcDocUri, srcParentDocUri).getOrThrow()
             target
         }
     }
@@ -1309,13 +1502,12 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ): Uri {
-        val stamp = System.nanoTime()
         return executeSafeOverwrite(
             targetName = targetName,
             existingId = existingUri,
             providerSupportsRename = supportsRename(context, existingUri),
-            stagedName = ".cronos-stage-$stamp-$targetName",
-            backupName = ".cronos-bak-$stamp-$targetName",
+            stagedName = FileOperations.boundedStageName(targetName),
+            backupName = FileOperations.boundedBackupName(targetName),
             createStaged = { name -> createFile(context, destParentDocUri, name).getOrThrow() },
             writeAndVerifyStaged = { staged -> writeDocToDoc(context, srcDocUri, staged, buffer, onBytes) },
             renameDoc = { uri, newName -> DocumentsContract.renameDocument(context.contentResolver, uri, newName) },
@@ -1331,16 +1523,23 @@ object SafTree {
         buffer: ByteArray,
         onBytes: (Long) -> Unit,
     ) {
-        val expectedSize = queryDocumentSize(context, srcDocUri)
-        val written = openInput(context, srcDocUri).getOrThrow().use { input ->
+        val columnSize = queryDocumentSize(context, srcDocUri)
+        val verifiedIn = openVerifiedInput(context, srcDocUri).getOrThrow()
+        val result = verifiedIn.stream.use { input ->
             openOutput(context, targetUri).getOrThrow().use { rawOut ->
                 BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
                     pump(input, output, buffer, onBytes)
                 }
             }
         }
-        if (expectedSize != null && written != expectedSize) {
-            throw IOException("Incomplete SAF transfer (wrote $written of $expectedSize bytes).")
+        verifyTransferCounts(
+            bytesRead = result.bytesRead,
+            bytesWritten = result.bytesWritten,
+            eofReached = result.eofReached,
+            fdSize = verifiedIn.fdSize,
+            columnSize = columnSize,
+        )?.let { problem ->
+            throw IOException("Incomplete SAF transfer: $problem")
         }
     }
 
@@ -1465,13 +1664,12 @@ object SafTree {
         if (!source.isFile || !source.canRead()) {
             throw IOException("Cannot read source file ${source.name}.")
         }
-        val stamp = System.nanoTime()
         return executeSafeOverwrite(
             targetName = targetName,
             existingId = existingUri,
             providerSupportsRename = supportsRename(context, existingUri),
-            stagedName = ".cronos-stage-$stamp-$targetName",
-            backupName = ".cronos-bak-$stamp-$targetName",
+            stagedName = FileOperations.boundedStageName(targetName),
+            backupName = FileOperations.boundedBackupName(targetName),
             createStaged = { name -> createFile(context, parentDocUri, name).getOrThrow() },
             writeAndVerifyStaged = { staged -> writeLocalToDoc(context, source, staged, buffer, onBytes) },
             renameDoc = { uri, newName -> DocumentsContract.renameDocument(context.contentResolver, uri, newName) },
@@ -1504,7 +1702,7 @@ object SafTree {
                 destDir = destDir,
                 policy = policy,
                 move = move,
-                parentDocUri = null,
+                parentDocUri = parentDocumentUri(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)),
                 buffer = buffer,
                 createdLocal = createdLocal,
                 reservedSiblingNames = HashSet(),
@@ -1622,26 +1820,34 @@ object SafTree {
                 throw e
             }
             if (move && list(context, treeUri, docId).getOrNull()?.isEmpty() == true) {
-                delete(context, docUri, parentDocUri).getOrThrow()
+                removeMovedSource(context, docUri, parentDocUri).getOrThrow()
             }
         } else {
             onFile(name)
-            val expectedSize = queryDocumentSize(context, docUri)
+            val columnSize = queryDocumentSize(context, docUri)
             val parentDir = target.parentFile ?: destDir
             val part = File(parentDir, FileOperations.tempPartName())
             try {
-                val written = openInput(context, docUri).getOrThrow().use { input ->
+                val verifiedIn = openVerifiedInput(context, docUri).getOrThrow()
+                val result = verifiedIn.stream.use { input ->
                     FileOutputStream(part).use { rawOut ->
-                        val count = BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
+                        val pumped = BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
                             pump(input, output, buffer, onBytes)
                         }
                         runCatching { rawOut.fd.sync() }
-                        count
+                        pumped
                     }
                 }
                 val partLen = part.length()
-                if (partLen != written || (expectedSize != null && written != expectedSize)) {
-                    throw IOException("Incomplete download for $name (wrote $partLen bytes).")
+                verifyTransferCounts(
+                    bytesRead = result.bytesRead,
+                    bytesWritten = result.bytesWritten,
+                    eofReached = result.eofReached,
+                    fdSize = verifiedIn.fdSize,
+                    columnSize = columnSize,
+                    localPartSize = partLen,
+                )?.let { problem ->
+                    throw IOException("Incomplete download for $name: $problem")
                 }
                 if (target.exists()) {
                     val backup = File(parentDir, FileOperations.boundedBackupName(target.name))
@@ -1674,22 +1880,28 @@ object SafTree {
                 }
                 throw e
             }
-            if (move) delete(context, docUri, parentDocUri).getOrThrow()
+            if (move) removeMovedSource(context, docUri, parentDocUri).getOrThrow()
         }
         return target
     }
 
     private fun writeLocalToDoc(context: Context, source: File, targetUri: Uri, buffer: ByteArray, onBytes: (Long) -> Unit) {
         val expectedSize = source.length().coerceAtLeast(0L)
-        val written = FileInputStream(source).use { input ->
+        val result = FileInputStream(source).use { input ->
             openOutput(context, targetUri).getOrThrow().use { rawOut ->
                 BufferedOutputStream(rawOut, WRITE_BUFFER_SIZE).use { output ->
                     pump(input, output, buffer, onBytes)
                 }
             }
         }
-        if (written != expectedSize) {
-            throw IOException("Incomplete write for ${source.name} (wrote $written of $expectedSize bytes).")
+        verifyTransferCounts(
+            bytesRead = result.bytesRead,
+            bytesWritten = result.bytesWritten,
+            eofReached = result.eofReached,
+            fdSize = expectedSize,
+            columnSize = expectedSize,
+        )?.let { problem ->
+            throw IOException("Incomplete write for ${source.name}: $problem")
         }
     }
 
@@ -1716,18 +1928,25 @@ object SafTree {
         }
     }
 
-    private fun pump(input: InputStream, output: OutputStream, buffer: ByteArray, onBytes: (Long) -> Unit): Long {
-        var total = 0L
+    private fun pump(input: InputStream, output: OutputStream, buffer: ByteArray, onBytes: (Long) -> Unit): PumpResult {
+        var totalRead = 0L
+        var totalWritten = 0L
+        var eof = false
         while (true) {
             if (FileTransfer.isCancelled()) throw InterruptedException("Cancelled")
             val n = input.read(buffer)
-            if (n < 0) break
+            if (n < 0) {
+                eof = true
+                break
+            }
+            if (n == 0) continue
+            totalRead += n.toLong()
             output.write(buffer, 0, n)
-            total += n.toLong()
+            totalWritten += n.toLong()
             onBytes(n.toLong())
         }
         output.flush()
-        return total
+        return PumpResult(bytesRead = totalRead, bytesWritten = totalWritten, eofReached = eof)
     }
 
     private fun requireName(name: String) {

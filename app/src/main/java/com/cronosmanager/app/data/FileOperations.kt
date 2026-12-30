@@ -23,12 +23,14 @@ object FileOperations {
 
     fun createFolder(parent: File, name: String): Result<File> = runCatching {
         problemWith(name)?.let { throw IllegalArgumentException(it) }
-        if (!parent.isDirectory) throw IllegalStateException("The parent folder does not exist.")
         val target = File(parent, name)
-        if (target.exists()) throw IllegalStateException("A file with that name already exists.")
         if (PrivilegedFileAccess.supports(target.absolutePath)) {
             PrivilegedFileAccess.createFolder(target.absolutePath).getOrThrow()
-        } else if (!target.mkdirs()) {
+            return@runCatching target
+        }
+        if (!parent.isDirectory) throw IllegalStateException("The parent folder does not exist.")
+        if (target.exists()) throw IllegalStateException("A file with that name already exists.")
+        if (!target.mkdirs()) {
             throw IllegalStateException("The folder could not be created.")
         }
         target
@@ -36,20 +38,22 @@ object FileOperations {
 
     fun rename(file: File, name: String): Result<File> = runCatching {
         problemWith(name)?.let { throw IllegalArgumentException(it) }
+        if (file.name == name) return@runCatching file
+        val target = File(file.parentFile, name)
+        if (PrivilegedFileAccess.supports(file.absolutePath) || PrivilegedFileAccess.supports(target.absolutePath)) {
+            PrivilegedFileAccess.rename(file.absolutePath, target.absolutePath).getOrThrow()
+            return@runCatching target
+        }
         if (!file.exists() && !Files.isSymbolicLink(file.toPath())) {
             throw FileNotFoundException("The item no longer exists.")
         }
-        if (file.name == name) return@runCatching file
-        val target = File(file.parentFile, name)
         val caseOnlySameFile = file.name.equals(name, ignoreCase = true) &&
             target.exists() &&
             runCatching { Files.isSameFile(file.toPath(), target.toPath()) }.getOrDefault(false)
         if (target.exists() && !caseOnlySameFile) {
             throw IllegalStateException("A file with that name already exists.")
         }
-        if (PrivilegedFileAccess.supports(file.absolutePath) || PrivilegedFileAccess.supports(target.absolutePath)) {
-            PrivilegedFileAccess.rename(file.absolutePath, target.absolutePath).getOrThrow()
-        } else if (caseOnlySameFile) {
+        if (caseOnlySameFile) {
             var temp = File(file.parentFile, ".cronos-case-${System.nanoTime()}-${file.name}")
             var attempt = 0
             while (temp.exists() && attempt < 32) {
@@ -235,13 +239,18 @@ object FileOperations {
     fun tempPartName(): String =
         ".cronos-${System.nanoTime().toString(36)}-${tempSeq.incrementAndGet().toString(36)}.cronos-part"
 
-    /** Bounded `.cronos-bak-<digits>-<name>` filename guaranteed <= 240 UTF-8 bytes and FAT-safe. */
-    fun boundedBackupName(targetName: String): String {
-        val prefix = ".cronos-bak-${System.nanoTime()}${tempSeq.incrementAndGet()}-"
+    private fun boundedPrefixedName(tag: String, targetName: String): String {
+        val prefix = "$tag${System.nanoTime()}${tempSeq.incrementAndGet()}-"
         val budget = (240 - prefix.toByteArray(Charsets.UTF_8).size).coerceAtLeast(16)
         val safeTail = truncateUtf8PreservingExtension(sanitizeFatFilename(targetName, isDirectory = false), isDirectory = false, maxBytes = budget)
         return "$prefix$safeTail"
     }
+
+    /** Bounded `.cronos-bak-<digits>-<name>` filename guaranteed <= 240 UTF-8 bytes and FAT-safe. */
+    fun boundedBackupName(targetName: String): String = boundedPrefixedName(".cronos-bak-", targetName)
+
+    /** Bounded `.cronos-stage-<digits>-<name>` filename guaranteed <= 240 UTF-8 bytes and FAT-safe. */
+    fun boundedStageName(targetName: String): String = boundedPrefixedName(".cronos-stage-", targetName)
 
     private fun truncateUtf8PreservingExtension(name: String, isDirectory: Boolean, maxBytes: Int): String {
         if (name.toByteArray(Charsets.UTF_8).size <= maxBytes) return name

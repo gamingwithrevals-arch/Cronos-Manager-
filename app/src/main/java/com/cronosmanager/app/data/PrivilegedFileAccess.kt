@@ -392,7 +392,13 @@ object PrivilegedFileAccess {
             .let { FileSort.sort(it, options.sort, options.descending) }
     }
     fun createFolder(path: String): Result<Unit> = runScriptResult(
-        "mkdir \"${'$'}1\"",
+        """
+            p=${'$'}1
+            while [ "${'$'}p" != "/" ] && [ "${'$'}{p%/}" != "${'$'}p" ]; do p=${'$'}{p%/}; done
+            if [ -z "${'$'}p" ] || [ "${'$'}p" = "/" ]; then echo 'Invalid folder path.' >&2; exit 2; fi
+            if [ -e "${'$'}p" ] || [ -L "${'$'}p" ]; then echo 'A file with that name already exists.' >&2; exit 4; fi
+            mkdir -- "${'$'}p"
+        """.trimIndent(),
         listOf(path),
     )
 
@@ -405,14 +411,17 @@ object PrivilegedFileAccess {
         """
             src=${'$'}1
             dst=${'$'}2
+            while [ "${'$'}src" != "/" ] && [ "${'$'}{src%/}" != "${'$'}src" ]; do src=${'$'}{src%/}; done
+            while [ "${'$'}dst" != "/" ] && [ "${'$'}{dst%/}" != "${'$'}dst" ]; do dst=${'$'}{dst%/}; done
+            if [ ! -e "${'$'}src" ] && [ ! -L "${'$'}src" ]; then echo 'The item no longer exists.' >&2; exit 2; fi
             if [ -e "${'$'}dst" ] || [ -L "${'$'}dst" ]; then
                 if [ "${'$'}src" -ef "${'$'}dst" ] && [ "${'$'}src" != "${'$'}dst" ]; then
                     dir=${'$'}{src%/*}
                     base=${'$'}{src##*/}
                     tmp="${'$'}dir/.cronos-case-${'$'}${'$'}-${'$'}base"
-                    mv "${'$'}src" "${'$'}tmp" || exit 3
-                    if ! mv "${'$'}tmp" "${'$'}dst"; then
-                        mv "${'$'}tmp" "${'$'}src"
+                    mv -- "${'$'}src" "${'$'}tmp" || exit 3
+                    if ! mv -- "${'$'}tmp" "${'$'}dst"; then
+                        mv -- "${'$'}tmp" "${'$'}src" || true
                         exit 4
                     fi
                     exit 0
@@ -420,13 +429,18 @@ object PrivilegedFileAccess {
                 echo 'A file with that name already exists.' >&2
                 exit 4
             fi
-            mv "${'$'}src" "${'$'}dst"
+            mv -- "${'$'}src" "${'$'}dst"
         """.trimIndent(),
         listOf(source, target),
     )
 
     fun delete(path: String, cancelToken: AtomicBoolean? = null): Result<Unit> = runScriptResult(
-        "if [ -z \"${'$'}1\" ] || [ \"${'$'}1\" = \"/\" ]; then echo 'Refusing to delete root path.' >&2; exit 2; fi; rm -rf \"${'$'}1\"",
+        """
+            p=${'$'}1
+            while [ "${'$'}p" != "/" ] && [ "${'$'}{p%/}" != "${'$'}p" ]; do p=${'$'}{p%/}; done
+            if [ -z "${'$'}p" ] || [ "${'$'}p" = "/" ]; then echo 'Refusing to delete root path.' >&2; exit 2; fi
+            rm -rf -- "${'$'}p"
+        """.trimIndent(),
         listOf(path),
         timeoutMillis = TRANSFER_TIMEOUT_MILLIS,
         cancelToken = cancelToken,
