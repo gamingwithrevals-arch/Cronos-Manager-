@@ -17,7 +17,7 @@ import org.junit.Test
  * Pure-JVM unit tests for PdfEngine and PdfStorageBridge.
  * Uses distinct page widths instead of Android-asset Standard-14 fonts so tests do not
  * depend on PDFBoxResourceLoader.init(context).
- * Watermark, page numbers, and PdfRenderer image export are verified on Android runtime.
+ * Watermark, page numbers, text extraction (PDFTextStripper), and PdfRenderer image export require Android assets/runtime.
  */
 class PdfEngineTest {
 
@@ -66,10 +66,6 @@ class PdfEngineTest {
         assertFalse(info.isEncrypted)
         assertFalse(info.hasDigitalSignatures)
         assertEquals("Original Title", info.metadata.title)
-
-        // Blank-page text extraction should succeed cleanly without crashing
-        val text = PdfEngine.extractText(src)
-        assertNotNull(text)
 
         val edited = File(dir, "edited.pdf")
         val count = PdfEngine.editMetadata(
