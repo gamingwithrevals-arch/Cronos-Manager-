@@ -122,6 +122,7 @@ import com.cronosmanager.app.ui.theme.SolidSurface
 import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
+import com.cronosmanager.app.pdf.PdfToolsSheet
 import com.cronosmanager.app.util.formatBytes
 import java.io.File
 import java.io.FileInputStream
@@ -215,6 +216,7 @@ private fun PdfViewerScreen(
     var chromeVisible by remember { mutableStateOf(true) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showToolkitSheet by remember { mutableStateOf(false) }
     var jumpInput by remember { mutableStateOf("") }
 
     val darkFilter = remember {
@@ -592,9 +594,22 @@ private fun PdfViewerScreen(
                 showToolsSheet = false
                 printPdfFile(context, file)
             }
+            PdfSheetActionRow(Icons.Rounded.AutoStories, "PDF Toolkit", "Unlock, rotate, split, watermark, sign & more") {
+                showToolsSheet = false
+                showToolkitSheet = true
+            }
             Spacer(Modifier.height(10.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth()) { showToolsSheet = false }
         }
+    }
+
+    if (showToolkitSheet) {
+        PdfToolsSheet(
+            sourceLocation = path,
+            destDirLocation = file.parent.orEmpty(),
+            displayName = file.name,
+            onDismiss = { showToolkitSheet = false },
+        )
     }
 
     val totalJumpPages = session?.pageCount ?: 0
