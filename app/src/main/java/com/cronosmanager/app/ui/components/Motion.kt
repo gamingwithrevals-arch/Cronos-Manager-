@@ -11,7 +11,6 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -31,7 +30,18 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.abs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +91,16 @@ object CronosMotion {
     val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
     val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
     val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
+    // Reverse-engineered from React Bits (RubberSegment, SwipeRow, SwipeToast, StatusMark)
+    val ReactBitsEaseOut = CubicBezierEasing(0.23f, 1.0f, 0.32f, 1.0f)
+    val ReactBitsMorphEase = CubicBezierEasing(0.77f, 0.0f, 0.175f, 1.0f)
+
+    /** React Bits rubberband resistance formula: (over * dim * c) / (dim + c * |over|). */
+    fun rubberband(over: Float, dim: Float, c: Float = 0.55f): Float {
+        if (dim <= 0f) return 0f
+        return (over * dim * c) / (dim + c * abs(over))
+    }
 
     // Apple-calibrated damped springs (smooth, fluid, velocity-preserving, zero cartoon bounce)
     fun <T> iosNavSpring(): SpringSpec<T> = spring(dampingRatio = 0.92f, stiffness = 350f)
@@ -141,6 +161,98 @@ object CronosMotion {
 /**
  * GPU-only immediate tactile spring press animation (zero layout recomposition, 120Hz safe).
  */
+private class TactilePressNode(
+    var interactionSource: MutableInteractionSource,
+    var enabled: Boolean,
+    var pressedScale: Float,
+    var alphaDrop: Float,
+) : Modifier.Node(), LayoutModifierNode {
+    private val progress = Animatable(0f)
+    private var collectJob: Job? = null
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    fun update(
+        interactionSource: MutableInteractionSource,
+        enabled: Boolean,
+        pressedScale: Float,
+        alphaDrop: Float,
+    ) {
+        val sourceChanged = this.interactionSource != interactionSource
+        this.interactionSource = interactionSource
+        this.enabled = enabled
+        this.pressedScale = pressedScale
+        this.alphaDrop = alphaDrop
+        if (sourceChanged && isAttached) {
+            startCollecting()
+        }
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            interactionSource.interactions.collectLatest { interaction ->
+                val target = when {
+                    !enabled || !MotionPrefs.enabled -> 0f
+                    interaction is PressInteraction.Press -> 1f
+                    interaction is PressInteraction.Release || interaction is PressInteraction.Cancel -> 0f
+                    else -> return@collectLatest
+                }
+                if (MotionPrefs.enabled) {
+                    progress.animateTo(target, CronosMotion.iosMicroSpring())
+                } else {
+                    progress.snapTo(target)
+                }
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            placeable.placeWithLayer(0, 0) {
+                val p = progress.value
+                val s = 1f - (1f - pressedScale) * p
+                scaleX = s
+                scaleY = s
+                alpha = 1f - alphaDrop * p
+            }
+        }
+    }
+}
+
+private data class TactilePressElement(
+    val interactionSource: MutableInteractionSource,
+    val enabled: Boolean,
+    val pressedScale: Float,
+    val alphaDrop: Float,
+) : ModifierNodeElement<TactilePressNode>() {
+    override fun create(): TactilePressNode =
+        TactilePressNode(interactionSource, enabled, pressedScale, alphaDrop)
+
+    override fun update(node: TactilePressNode) {
+        node.update(interactionSource, enabled, pressedScale, alphaDrop)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "tactilePress"
+        properties["enabled"] = enabled
+        properties["pressedScale"] = pressedScale
+    }
+}
+
+/**
+ * Reusable Modifier.Node press feedback attached to an existing [MutableInteractionSource].
+ */
+fun Modifier.tactilePress(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+    alphaDrop: Float = 0.10f,
+): Modifier = this then TactilePressElement(interactionSource, enabled, pressedScale, alphaDrop)
+
 fun Modifier.bounceClick(
     enabled: Boolean = true,
     pressedScale: Float = 0.96f,
@@ -148,22 +260,14 @@ fun Modifier.bounceClick(
     onClick: () -> Unit,
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     val haptics = LocalHapticFeedback.current
-    val active = pressed && enabled && MotionPrefs.enabled
-    val pressProgress by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
-        label = "bouncePress",
-    )
-
     this
-        .graphicsLayer {
-            val s = 1f - (1f - pressedScale) * pressProgress
-            scaleX = s
-            scaleY = s
-            alpha = 1f - 0.10f * pressProgress
-        }
+        .tactilePress(
+            interactionSource = interactionSource,
+            enabled = enabled,
+            pressedScale = pressedScale,
+            alphaDrop = 0.10f,
+        )
         .clickable(
             interactionSource = interactionSource,
             indication = null,
@@ -177,7 +281,7 @@ fun Modifier.bounceClick(
 
 /**
  * Immediate GPU-only tactile press feedback for list rows & grid cards supporting tap & long-press.
- * Zero layout passes during 120Hz scrolling.
+ * Uses TactilePressNode (Modifier.Node) for lightweight graphicsLayer updates during scrolling.
  */
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tactileCombinedClick(
@@ -187,21 +291,13 @@ fun Modifier.tactileCombinedClick(
     onLongClick: () -> Unit,
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val active = pressed && enabled && MotionPrefs.enabled
-    val pressProgress by animateFloatAsState(
-        targetValue = if (active) 1f else 0f,
-        animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
-        label = "rowTactilePress",
-    )
-
     this
-        .graphicsLayer {
-            val s = 1f - (1f - pressedScale) * pressProgress
-            scaleX = s
-            scaleY = s
-            alpha = 1f - 0.08f * pressProgress
-        }
+        .tactilePress(
+            interactionSource = interactionSource,
+            enabled = enabled,
+            pressedScale = pressedScale,
+            alphaDrop = 0.08f,
+        )
         .combinedClickable(
             interactionSource = interactionSource,
             indication = null,
