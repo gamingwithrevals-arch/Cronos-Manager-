@@ -128,6 +128,8 @@ fun PdfToolsSheet(
 
     var mode by remember { mutableStateOf(PdfToolMode.MENU) }
     var inspectInfo by remember { mutableStateOf<PdfInspectInfo?>(null) }
+    var requiresUserPassword by remember { mutableStateOf(false) }
+    var inspectError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -157,19 +159,33 @@ fun PdfToolsSheet(
     }
 
     LaunchedEffect(sourceLocation) {
+        requiresUserPassword = false
+        inspectError = null
         PdfEngine.ensureInitialized(context)
-        withContext(Dispatchers.IO) {
+        val outcome = withContext(Dispatchers.IO) {
             runCatching {
                 PdfStorageBridge.withScopedWorkDir(context.cacheDir) { workDir ->
                     val staged = PdfStorageBridge.stageInputForReading(context, sourceLocation, workDir)
                     PdfEngine.inspect(staged)
                 }
-            }.onSuccess { info ->
-                inspectInfo = info
-                metaTitle = info.metadata.title.orEmpty()
-                metaAuthor = info.metadata.author.orEmpty()
-                metaSubject = info.metadata.subject.orEmpty()
-                metaKeywords = info.metadata.keywords.orEmpty()
+            }
+        }
+        outcome.onSuccess { info ->
+            inspectInfo = info
+            requiresUserPassword = false
+            inspectError = null
+            metaTitle = info.metadata.title.orEmpty()
+            metaAuthor = info.metadata.author.orEmpty()
+            metaSubject = info.metadata.subject.orEmpty()
+            metaKeywords = info.metadata.keywords.orEmpty()
+        }.onFailure { err ->
+            inspectInfo = null
+            if (err is PdfException.IncorrectPassword) {
+                requiresUserPassword = true
+                inspectError = null
+            } else {
+                requiresUserPassword = false
+                inspectError = err.message ?: "Could not inspect PDF."
             }
         }
     }
@@ -285,7 +301,7 @@ fun PdfToolsSheet(
             Spacer(Modifier.height(8.dp))
             Text(msg, style = MaterialTheme.typography.bodySmall, color = Color(0xFF4ADE80))
         }
-        errorMessage?.let { err ->
+        (errorMessage ?: inspectError)?.let { err ->
             Spacer(Modifier.height(8.dp))
             Text(err, style = MaterialTheme.typography.bodySmall, color = Color(0xFFF87171))
         }
@@ -301,9 +317,9 @@ fun PdfToolsSheet(
         ) {
             when (mode) {
                 PdfToolMode.MENU -> {
-                    val isEncrypted = inspectInfo?.isEncrypted == true
+                    val showUnlock = requiresUserPassword || inspectInfo?.isEncrypted == true
                     PdfToolMode.entries.filter { tool ->
-                        tool != PdfToolMode.MENU && (tool != PdfToolMode.UNLOCK || isEncrypted)
+                        tool != PdfToolMode.MENU && (tool != PdfToolMode.UNLOCK || showUnlock)
                     }.forEach { tool ->
                         PdfToolkitRow(tool.icon, tool.title, tool.subtitle) {
                             errorMessage = null
@@ -315,17 +331,35 @@ fun PdfToolsSheet(
                 }
 
                 PdfToolMode.UNLOCK -> {
-                    OutlinedTextField(
-                        value = passwordInput,
-                        onValueChange = { passwordInput = it },
-                        label = { Text("PDF password (leave blank for owner-only)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    PrimaryButton("Unlock to New Copy", Modifier.fillMaxWidth(), enabled = !busy) {
-                        runPdfTask("${baseName}_unlocked.pdf") { stagedIn, stagedOut, cancel, onProg ->
-                            PdfEngine.unlock(stagedIn, stagedOut, passwordInput, cancel, onProg)
+                    val isOwnerOnly = inspectInfo?.ownerRestrictedOnly == true
+                    if (isOwnerOnly) {
+                        Text(
+                            text = "Owner restrictions detected. Tap below to create an unrestricted copy without a password.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                        PrimaryButton("Unlock in One Tap", Modifier.fillMaxWidth(), enabled = !busy) {
+                            runPdfTask("${baseName}_unlocked.pdf") { stagedIn, stagedOut, cancel, onProg ->
+                                PdfEngine.unlock(stagedIn, stagedOut, "", cancel, onProg)
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = passwordInput,
+                            onValueChange = { passwordInput = it },
+                            label = { Text("Enter PDF password") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        PrimaryButton(
+                            "Unlock to New Copy",
+                            Modifier.fillMaxWidth(),
+                            enabled = !busy && (!requiresUserPassword || passwordInput.isNotEmpty()),
+                        ) {
+                            runPdfTask("${baseName}_unlocked.pdf") { stagedIn, stagedOut, cancel, onProg ->
+                                PdfEngine.unlock(stagedIn, stagedOut, passwordInput, cancel, onProg)
+                            }
                         }
                     }
                 }

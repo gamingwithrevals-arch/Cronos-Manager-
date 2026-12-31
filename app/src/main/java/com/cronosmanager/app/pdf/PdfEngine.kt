@@ -135,7 +135,11 @@ object PdfEngine {
         }
     }
 
-    private fun loadDocument(file: File, password: String?): PDDocument {
+    private fun loadDocument(
+        file: File,
+        password: String?,
+        allowEmptyFallback: Boolean = false,
+    ): PDDocument {
         if (!file.isFile) {
             throw PdfException.CorruptDocument("PDF file not found: ${file.name}")
         }
@@ -143,6 +147,13 @@ object PdfEngine {
         return try {
             PDDocument.load(file, pw, MemoryUsageSetting.setupTempFileOnly())
         } catch (e: InvalidPasswordException) {
+            if (allowEmptyFallback && pw.isNotEmpty()) {
+                try {
+                    return PDDocument.load(file, "", MemoryUsageSetting.setupTempFileOnly())
+                } catch (_: InvalidPasswordException) {
+                    // Genuine user-password-protected PDF: do not treat as owner-restriction lock.
+                }
+            }
             throw PdfException.IncorrectPassword("Incorrect password for ${file.name}.", e)
         } catch (e: IOException) {
             val msg = e.message.orEmpty().lowercase()
@@ -225,6 +236,7 @@ object PdfEngine {
                 isEncrypted = doc.isEncrypted,
                 hasDigitalSignatures = hasSigs,
                 metadata = extractMetadata(doc),
+                ownerRestrictedOnly = doc.isEncrypted && password.isNullOrEmpty(),
             )
         }
     }
@@ -245,7 +257,7 @@ object PdfEngine {
         onProgress(0, 2)
         val pageCount: Int
         try {
-            loadDocument(source, password).use { doc ->
+            loadDocument(source, password, allowEmptyFallback = true).use { doc ->
                 checkCancelled(cancelFlag)
                 pageCount = doc.numberOfPages
                 doc.isAllSecurityToBeRemoved = true
