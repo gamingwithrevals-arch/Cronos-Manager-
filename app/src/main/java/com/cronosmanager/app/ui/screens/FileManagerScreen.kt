@@ -3289,6 +3289,36 @@ fun FileManagerScreen(
                         openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_IMAGE).onFailure { message = it.message } }
                     }
                 }
+                if (isImg) {
+                    ActionSheetRow(Icons.Rounded.PictureAsPdf, "Convert to PDF", CronosCyan) {
+                        openAsItem = null
+                        message = "Converting ${target.name} to PDF…"
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    com.cronosmanager.app.pdf.PdfEngine.ensureInitialized(context)
+                                    com.cronosmanager.app.pdf.PdfStorageBridge.withScopedWorkDir(context.cacheDir) { workDir ->
+                                        val stagedIn = com.cronosmanager.app.pdf.PdfStorageBridge.stageInputForReading(context, target.path, workDir)
+                                        val stagedOut = File(workDir, "image_to_pdf.pdf")
+                                        com.cronosmanager.app.pdf.PdfEngine.imagesToPdf(listOf(stagedIn), stagedOut)
+                                        val destDir = if (SafStorage.isSaf(target.path)) {
+                                            com.cronosmanager.app.data.SafTree.parentDocumentUri(Uri.parse(target.path))?.toString().orEmpty()
+                                        } else {
+                                            File(target.path).parent.orEmpty()
+                                        }
+                                        val stem = com.cronosmanager.app.pdf.PdfStorageBridge.splitStemAndExt(target.name).first
+                                        com.cronosmanager.app.pdf.PdfStorageBridge.commitOutput(context, stagedOut, destDir, "${stem}.pdf")
+                                    }
+                                }
+                            }
+                            res.onSuccess { commit ->
+                                message = "Saved ${commit.displayName}"
+                            }.onFailure { err ->
+                                message = err.message ?: "Image to PDF failed."
+                            }
+                        }
+                    }
+                }
                 if (isSvg) {
                     ActionSheetRow(Icons.Rounded.Code, "SVG vector viewer", CronosCyan) {
                         openStagedOrDirect { p -> FileOpener.openAsViewer(context, p, ViewerActivity.MODE_SVG).onFailure { message = it.message } }
