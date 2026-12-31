@@ -94,6 +94,8 @@ import com.cronosmanager.app.ui.components.LocalContentHazeState
 import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
+import com.cronosmanager.app.ui.components.CronosStatusState
+import com.cronosmanager.app.ui.components.CronosSwipeToast
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.CronosBottomSheetSurface
 import com.cronosmanager.app.ui.components.GlassModalCard
@@ -494,7 +496,22 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 .align(Alignment.BottomCenter)
                 .safeDrawingPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom),
-        )
+        ) { data ->
+            val msg = data.visuals.message
+            val low = msg.lowercase()
+            val toastStatus = when {
+                low.contains("fail") || low.contains("error") || low.contains("denied") || low.contains("cannot") || low.contains("couldn't") ->
+                    CronosStatusState.Failed
+                low.contains("continu") || low.contains("prepar") || low.contains("check") || low.contains("background") ->
+                    CronosStatusState.Running
+                else -> CronosStatusState.Done
+            }
+            CronosSwipeToast(
+                message = msg,
+                status = toastStatus,
+                onDismiss = { data.dismiss() },
+            )
+        }
 
         // All CronosBottomSheet popups rendered in-window with real GPU smoked-black Haze blur
         sheetHost.entries.forEach { entry ->
