@@ -3247,7 +3247,36 @@ fun FileManagerScreen(
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 if (isPdf) {
                     ActionSheetRow(Icons.Rounded.PictureAsPdf, "PDF reader", CronosCyan) {
-                        openStagedOrDirect { p -> FileOpener.openAsPdf(context, p).onFailure { message = it.message } }
+                        if (SafStorage.isSaf(target.path)) {
+                            openAsItem = null
+                            message = "Preparing ${target.name}…"
+                            scope.launch {
+                                val safUri = Uri.parse(target.path)
+                                val safParentUri = SafTree.parentDocumentUri(safUri)?.toString()
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val stageDir = File(context.cacheDir, "pdf_saf_view").apply { mkdirs() }
+                                        val staged = File(stageDir, "${System.currentTimeMillis()}_${target.name}")
+                                        SafTree.openInput(context, safUri).getOrThrow().use { ins ->
+                                            staged.outputStream().use { out -> ins.copyTo(out, 64 * 1024) }
+                                        }
+                                        staged
+                                    }
+                                }.onSuccess { staged ->
+                                    message = null
+                                    FileOpener.openAsPdf(
+                                        context = context,
+                                        path = staged.absolutePath,
+                                        destDirLocation = safParentUri,
+                                        displayName = target.name,
+                                    ).onFailure { message = it.message }
+                                }.onFailure { err ->
+                                    message = err.message ?: "Could not open ${target.name} from storage."
+                                }
+                            }
+                        } else {
+                            openStagedOrDirect { p -> FileOpener.openAsPdf(context, p).onFailure { message = it.message } }
+                        }
                     }
                 }
                 if (isOfficeDoc) {
