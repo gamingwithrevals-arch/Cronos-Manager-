@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.ui.components.CronosElasticSlider
 import com.cronosmanager.app.data.AppPrefs
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -40,8 +41,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -410,14 +409,11 @@ private fun BottomControls(
             .navigationBarsPadding()
             .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
-        Slider(
+        CronosElasticSlider(
             value = fraction,
             onValueChange = { if (duration > 0) onSeek((it * duration).toLong()) },
-            colors = SliderDefaults.colors(
-                thumbColor = CronosCyan,
-                activeTrackColor = CronosBlue,
-                inactiveTrackColor = Color.White.copy(alpha = 0.2f),
-            ),
+            activeColor = CronosCyan,
+            trackColor = Color.White.copy(alpha = 0.2f),
         )
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(

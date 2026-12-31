@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import com.cronosmanager.app.ui.components.CronosElasticSlider
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import java.io.ByteArrayOutputStream
 import android.annotation.SuppressLint
@@ -33,8 +34,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -278,12 +277,12 @@ fun FontViewerScreen(path: String, onClose: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Size ${previewSp.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = CronosCyan, modifier = Modifier.width(74.dp))
-                        Slider(
+                        CronosElasticSlider(
                             value = previewSp,
                             onValueChange = { previewSp = it },
                             valueRange = 12f..56f,
                             modifier = Modifier.weight(1f),
-                            colors = SliderDefaults.colors(thumbColor = CronosCyan, activeTrackColor = CronosBlue),
+                            activeColor = CronosCyan,
                         )
                     }
 
