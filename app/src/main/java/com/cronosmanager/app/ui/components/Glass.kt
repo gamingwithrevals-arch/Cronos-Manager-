@@ -48,7 +48,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -850,7 +849,7 @@ fun PrimaryButton(
             .heightIn(min = 50.dp)
             .clip(shape)
             .background(Brush.horizontalGradient(listOf(startBg, endBg)))
-            .border(0.8.dp, rimColor, shape)
+            .border(0.9.dp, if (enabled) cronosSpecularBorder(IsLightTheme) else Brush.linearGradient(listOf(rimColor, rimColor)), shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
@@ -894,7 +893,7 @@ fun SecondaryButton(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(shape)
-            .background(GlassWhite.copy(alpha = if (enabled) 0.07f else 0.04f))
+            .background(if (IsLightTheme) Color.Black.copy(alpha = if (enabled) 0.055f else 0.03f) else GlassWhite.copy(alpha = if (enabled) 0.08f else 0.04f))
             .border(0.8.dp, glassHairlineColor(if (enabled) 0.12f else 0.07f), shape)
             .bounceClick(enabled = enabled, pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
@@ -1126,15 +1125,19 @@ fun CheckingOverlay(
     ) {
         GlassModalCard(modifier = Modifier.widthIn(max = 320.dp).sheetSlideIn(), useHaze = true) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(34.dp),
+                CronosLatticeLoader(
+                    modifier = Modifier.size(30.dp),
+                    status = CronosStatusState.Running,
                     color = CronosCyan,
-                    strokeWidth = 3.dp,
-                    trackColor = glassTrackColor(0.08f),
                 )
                 Spacer(Modifier.width(15.dp))
                 Column {
-                    Text(message, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    CronosShimmerText(
+                        text = message,
+                        style = MaterialTheme.typography.titleMedium,
+                        baseColor = TextPrimary,
+                        shineColor = CronosCyan,
+                    )
                     Spacer(Modifier.height(2.dp))
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
