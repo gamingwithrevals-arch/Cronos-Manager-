@@ -3,6 +3,7 @@ package com.cronosmanager.app.pdf
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
@@ -14,6 +15,9 @@ import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
@@ -64,6 +68,7 @@ data class PdfInspectInfo(
     val isEncrypted: Boolean,
     val hasDigitalSignatures: Boolean,
     val metadata: PdfMetadata,
+    val ownerRestrictedOnly: Boolean = false,
 )
 
 enum class PdfPageNumberPosition {
@@ -92,6 +97,12 @@ data class PdfPageNumberConfig(
     val marginPoints: Float = 24f,
     val startNumber: Int = 1,
 )
+
+enum class PdfCompressionTier(val maxDimensionPx: Int, val jpegQuality: Int) {
+    LOW(1280, 55),
+    MEDIUM(1600, 72),
+    HIGH(2048, 86),
+}
 
 enum class PdfImageExportFormat(val extension: String, val compressFormat: Bitmap.CompressFormat) {
     PNG("png", Bitmap.CompressFormat.PNG),
@@ -819,4 +830,227 @@ object PdfEngine {
             stripper.getText(doc)
         }
     }
+
+    /** Extracts text from a single 1-based [pageNumber] (no OCR). */
+    fun extractPageText(
+        source: File,
+        pageNumber: Int,
+        password: String? = null,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+    ): String {
+        checkCancelled(cancelFlag)
+        return loadDocument(source, password).use { doc ->
+            val total = doc.numberOfPages
+            if (total == 0) return ""
+            val p = pageNumber.coerceIn(1, total)
+            val stripper = PDFTextStripper().apply {
+                startPage = p
+                endPage = p
+            }
+            stripper.getText(doc)
+        }
+    }
+
+    /** Encrypts [source] with a password using PDFBox StandardProtectionPolicy (AES-256). */
+    fun protectPdf(
+        source: File,
+        output: File,
+        userPassword: String,
+        ownerPassword: String = userPassword,
+        password: String? = null,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+    ): Int {
+        checkCancelled(cancelFlag)
+        require(userPassword.isNotBlank()) { "Password cannot be blank." }
+        require(source.canonicalPath != output.canonicalPath) { "Output path must differ from source." }
+        try {
+            val pageCount: Int
+            loadDocument(source, password).use { doc ->
+                checkCancelled(cancelFlag)
+                pageCount = doc.numberOfPages
+                if (doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
+                val perms = AccessPermission()
+                val policy = StandardProtectionPolicy(ownerPassword, userPassword, perms).apply {
+                    encryptionKeyLength = 256
+                }
+                doc.protect(policy)
+                doc.save(output)
+            }
+            checkCancelled(cancelFlag)
+            if (!output.isFile || output.length() <= 0L) {
+                throw PdfException.ValidationFailed("Protected PDF was not written or is empty.")
+            }
+            return pageCount
+        } catch (e: Throwable) {
+            output.delete()
+            throw e
+        }
+    }
+
+    /** Compresses [source] into a smaller PDF by rendering pages at [tier] scale/JPEG quality. */
+    fun compressPdf(
+        source: File,
+        output: File,
+        tier: PdfCompressionTier = PdfCompressionTier.MEDIUM,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): Int {
+        checkCancelled(cancelFlag)
+        require(source.canonicalPath != output.canonicalPath) { "Output path must differ from source." }
+        val imgDir = File(output.parentFile ?: source.parentFile, "compress_tmp_${System.nanoTime()}")
+        try {
+            val rendered = pdfToImages(
+                source = source,
+                outputDir = imgDir,
+                baseName = "c",
+                format = PdfImageExportFormat.JPEG,
+                quality = tier.jpegQuality,
+                maxDimensionPx = tier.maxDimensionPx,
+                cancelFlag = cancelFlag,
+                onProgress = { done, total -> onProgress(done, total + 1) },
+            )
+            val count = imagesToPdf(rendered, output, cancelFlag) { _, _ -> }
+            onProgress(rendered.size + 1, rendered.size + 1)
+            return count
+        } catch (e: Throwable) {
+            output.delete()
+            throw e
+        } finally {
+            imgDir.deleteRecursively()
+        }
+    }
+
+    /** Converts pages of [source] to grayscale PDF pages using AOSP PdfRenderer + PDFBox. */
+    fun grayscalePdf(
+        source: File,
+        output: File,
+        maxDimensionPx: Int = 1800,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): Int {
+        checkCancelled(cancelFlag)
+        require(source.canonicalPath != output.canonicalPath) { "Output path must differ from source." }
+        val grayDir = File(output.parentFile ?: source.parentFile, "gray_tmp_${System.nanoTime()}")
+        grayDir.mkdirs()
+        try {
+            val grayFiles = ArrayList<File>()
+            ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val total = renderer.pageCount
+                    for (i in 0 until total) {
+                        checkCancelled(cancelFlag)
+                        renderer.openPage(i).use { page ->
+                            val scale = min(
+                                2.0f,
+                                maxDimensionPx.toFloat() / max(page.width, page.height).coerceAtLeast(1).toFloat(),
+                            ).coerceAtLeast(0.1f)
+                            val w = (page.width * scale).roundToInt().coerceIn(1, maxDimensionPx)
+                            val h = (page.height * scale).roundToInt().coerceIn(1, maxDimensionPx)
+                            val colorBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            val grayBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(colorBmp).drawColor(Color.WHITE)
+                                page.render(colorBmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val paint = Paint().apply {
+                                    colorFilter = android.graphics.ColorMatrixColorFilter(
+                                        android.graphics.ColorMatrix().apply { setSaturation(0f) },
+                                    )
+                                }
+                                Canvas(grayBmp).drawBitmap(colorBmp, 0f, 0f, paint)
+                                val outImg = File(grayDir, "gray_${i + 1}.jpg")
+                                FileOutputStream(outImg).use { fos ->
+                                    grayBmp.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                                    fos.flush()
+                                }
+                                grayFiles.add(outImg)
+                            } finally {
+                                colorBmp.recycle()
+                                grayBmp.recycle()
+                            }
+                        }
+                        onProgress(i + 1, total + 1)
+                    }
+                }
+            }
+            val count = imagesToPdf(grayFiles, output, cancelFlag)
+            onProgress(grayFiles.size + 1, grayFiles.size + 1)
+            return count
+        } catch (e: Throwable) {
+            output.delete()
+            throw e
+        } finally {
+            grayDir.deleteRecursively()
+        }
+    }
+
+    /** Extracts embedded XObject images from [source] into [outputDir]. */
+    fun extractEmbeddedImages(
+        source: File,
+        outputDir: File,
+        baseName: String,
+        password: String? = null,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+    ): List<File> {
+        checkCancelled(cancelFlag)
+        if (!outputDir.isDirectory && !outputDir.mkdirs()) {
+            throw IOException("Could not create image output folder: ${outputDir.absolutePath}")
+        }
+        val extracted = ArrayList<File>()
+        try {
+            loadDocument(source, password).use { doc ->
+                var counter = 1
+                for (page in doc.pages) {
+                    checkCancelled(cancelFlag)
+                    val resources = page.resources ?: continue
+                    for (name in resources.xObjectNames) {
+                        checkCancelled(cancelFlag)
+                        val xObj = resources.getXObject(name)
+                        if (xObj is PDImageXObject) {
+                            val ext = xObj.suffix?.lowercase() ?: "png"
+                            val outFile = PdfStorageBridge.resolveUniqueLocalFile(
+                                outputDir,
+                                "${baseName}_img_${counter++}.$ext",
+                            )
+                            val stream = xObj.createInputStream()
+                            stream.use { ins ->
+                                FileOutputStream(outFile).use { fos -> ins.copyTo(fos, 64 * 1024) }
+                            }
+                            extracted.add(outFile)
+                        }
+                    }
+                }
+            }
+            return extracted
+        } catch (e: Throwable) {
+            extracted.forEach { it.delete() }
+            throw e
+        }
+    }
+
+    /** Repairs/rebuilds PDF structure into a validated copy (strips stale encryption if present). */
+    fun repairPdf(
+        source: File,
+        output: File,
+        password: String? = null,
+        cancelFlag: AtomicBoolean = AtomicBoolean(false),
+    ): Int {
+        checkCancelled(cancelFlag)
+        require(source.canonicalPath != output.canonicalPath) { "Output path must differ from source." }
+        try {
+            val count: Int
+            loadDocument(source, password).use { doc ->
+                checkCancelled(cancelFlag)
+                count = doc.numberOfPages
+                if (doc.isEncrypted) doc.isAllSecurityToBeRemoved = true
+                doc.save(output)
+            }
+            checkCancelled(cancelFlag)
+            validateOutputPdf(output, expectedPageCount = count)
+            return count
+        } catch (e: Throwable) {
+            output.delete()
+            throw e
+        }
+    }
 }
+

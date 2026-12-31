@@ -93,6 +93,11 @@ import kotlinx.coroutines.withContext
 private enum class PdfToolMode(val title: String, val subtitle: String, val icon: ImageVector) {
     MENU("PDF Toolkit", "Choose a native PDF action", Icons.Rounded.PictureAsPdf),
     UNLOCK("Unlock PDF", "Remove password into a verified unencrypted copy", Icons.Rounded.LockOpen),
+    PROTECT("Protect PDF", "Encrypt with AES-256 password into a new copy", Icons.Rounded.LockOpen),
+    COMPRESS("Compress PDF", "Shrink file size (Low / Medium / High)", Icons.Rounded.AutoFixHigh),
+    GRAYSCALE("Grayscale PDF", "Convert pages to black & white for printing", Icons.Rounded.Image),
+    EXTRACT_IMAGES("Extract Images", "Save embedded photos & graphics from PDF", Icons.Rounded.Image),
+    REPAIR("Repair PDF", "Rebuild PDF structure into a verified copy", Icons.Rounded.EditNote),
     ROTATE("Rotate Pages", "Rotate selected or all pages by 90°, 180°, or 270°", Icons.Rounded.RotateRight),
     REARRANGE("Rearrange Pages", "Reorder pages into a new PDF copy", Icons.Rounded.SwapVert),
     DELETE("Delete Pages", "Remove selected pages from a new copy", Icons.Rounded.DeleteOutline),
@@ -133,6 +138,8 @@ fun PdfToolsSheet(
     var pagesInput by remember { mutableStateOf("") }
     var rotateDeg by remember { mutableIntStateOf(90) }
     var exportAsJpeg by remember { mutableStateOf(false) }
+    var compressTier by remember { mutableStateOf(PdfCompressionTier.MEDIUM) }
+    var protectPassword by remember { mutableStateOf("") }
     var watermarkText by remember { mutableStateOf("CONFIDENTIAL") }
     var pageNumFormat by remember { mutableStateOf("{page} / {total}") }
     var metaTitle by remember { mutableStateOf("") }
@@ -294,7 +301,10 @@ fun PdfToolsSheet(
         ) {
             when (mode) {
                 PdfToolMode.MENU -> {
-                    PdfToolMode.entries.filter { it != PdfToolMode.MENU }.forEach { tool ->
+                    val isEncrypted = inspectInfo?.isEncrypted == true
+                    PdfToolMode.entries.filter { tool ->
+                        tool != PdfToolMode.MENU && (tool != PdfToolMode.UNLOCK || isEncrypted)
+                    }.forEach { tool ->
                         PdfToolkitRow(tool.icon, tool.title, tool.subtitle) {
                             errorMessage = null
                             statusMessage = null
@@ -646,6 +656,105 @@ fun PdfToolsSheet(
                                 password = passwordInput.ifEmpty { null },
                                 cancelFlag = cancel,
                             )
+                        }
+                    }
+                }
+
+                PdfToolMode.PROTECT -> {
+                    OutlinedTextField(
+                        value = protectPassword,
+                        onValueChange = { protectPassword = it },
+                        label = { Text("Set password (AES-256)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PrimaryButton("Save Protected Copy", Modifier.fillMaxWidth(), enabled = !busy && protectPassword.isNotBlank()) {
+                        runPdfTask("${baseName}_protected.pdf") { stagedIn, stagedOut, cancel, _ ->
+                            PdfEngine.protectPdf(
+                                source = stagedIn,
+                                output = stagedOut,
+                                userPassword = protectPassword,
+                                password = passwordInput.ifEmpty { null },
+                                cancelFlag = cancel,
+                            )
+                        }
+                    }
+                }
+
+                PdfToolMode.COMPRESS -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        PdfCompressionTier.entries.forEach { tier ->
+                            val selected = compressTier == tier
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) CronosCyan.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
+                                    .clickable { compressTier = tier }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(tier.name, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    PrimaryButton("Compress to New Copy", Modifier.fillMaxWidth(), enabled = !busy) {
+                        runPdfTask("${baseName}_compressed.pdf") { stagedIn, stagedOut, cancel, onProg ->
+                            PdfEngine.compressPdf(stagedIn, stagedOut, compressTier, cancel, onProg)
+                        }
+                    }
+                }
+
+                PdfToolMode.GRAYSCALE -> {
+                    PrimaryButton("Convert to Grayscale Copy", Modifier.fillMaxWidth(), enabled = !busy) {
+                        runPdfTask("${baseName}_grayscale.pdf") { stagedIn, stagedOut, cancel, onProg ->
+                            PdfEngine.grayscalePdf(stagedIn, stagedOut, cancelFlag = cancel, onProgress = onProg)
+                        }
+                    }
+                }
+
+                PdfToolMode.EXTRACT_IMAGES -> {
+                    PrimaryButton("Extract Embedded Images", Modifier.fillMaxWidth(), enabled = !busy) {
+                        val cancel = AtomicBoolean(false)
+                        activeCancel = cancel
+                        busy = true
+                        errorMessage = null
+                        statusMessage = null
+                        progress = 0 to 1
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    PdfStorageBridge.withScopedWorkDir(context.cacheDir) { workDir ->
+                                        val stagedIn = PdfStorageBridge.stageInputForReading(context, sourceLocation, workDir, cancel)
+                                        val imgDir = File(workDir, "extracted_imgs")
+                                        val imgs = PdfEngine.extractEmbeddedImages(stagedIn, imgDir, baseName, passwordInput.ifEmpty { null }, cancel)
+                                        imgs.map { img ->
+                                            PdfStorageBridge.commitOutput(context, img, destDirLocation, img.name, cancel)
+                                        }
+                                    }
+                                }
+                            }
+                            busy = false
+                            activeCancel = null
+                            progress = null
+                            res.onSuccess { commits ->
+                                statusMessage = if (commits.isEmpty()) {
+                                    "No embedded images found in this PDF."
+                                } else {
+                                    "Extracted ${commits.size} embedded image(s)."
+                                }
+                            }.onFailure { err ->
+                                errorMessage = err.message ?: "Image extraction failed."
+                            }
+                        }
+                    }
+                }
+
+                PdfToolMode.REPAIR -> {
+                    PrimaryButton("Repair into Clean Copy", Modifier.fillMaxWidth(), enabled = !busy) {
+                        runPdfTask("${baseName}_repaired.pdf") { stagedIn, stagedOut, cancel, _ ->
+                            PdfEngine.repairPdf(stagedIn, stagedOut, passwordInput.ifEmpty { null }, cancel)
                         }
                     }
                 }
