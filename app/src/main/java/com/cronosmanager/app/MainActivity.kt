@@ -14,7 +14,9 @@ import com.cronosmanager.app.data.VolumeMonitor
 import com.cronosmanager.app.ui.CronosApp
 import com.cronosmanager.app.ui.screens.BrowseRequest
 import com.cronosmanager.app.ui.screens.BrowseRequests
+import androidx.compose.runtime.LaunchedEffect
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
+import com.cronosmanager.app.ui.theme.IsLightTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,6 +28,15 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             CronosManagerTheme {
+                val light = IsLightTheme
+                LaunchedEffect(light) {
+                    val style = if (light) {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                }
                 CronosApp()
             }
         }
