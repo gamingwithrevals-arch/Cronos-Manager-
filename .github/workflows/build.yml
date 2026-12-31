@@ -232,16 +232,16 @@ jobs:
           ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > release-deps.txt
           grep -iE 'bouncycastle|pdfbox' release-deps.txt || true
           for ART in bcprov-jdk15to18 bcpkix-jdk15to18 bcutil-jdk15to18; do
-            if ! grep -q "org.bouncycastle:${ART}:.*-> 1.87" release-deps.txt && ! grep -q "org.bouncycastle:${ART}:1.87" release-deps.txt; then
+            if ! grep -qE -- "org\.bouncycastle:${ART}:([^[:space:]]+ -> )?1\.87(\b|[[:space:]])" release-deps.txt; then
               echo "::error::Expected org.bouncycastle:${ART}:1.87 in releaseRuntimeClasspath"
               exit 1
             fi
           done
-          if grep -E 'org\.bouncycastle:[^:]+:1\.72\b' release-deps.txt | grep -qv '-> 1\.87'; then
-            echo "::error::Vulnerable Bouncy Castle 1.72 resolved in releaseRuntimeClasspath!"
+          if grep -E -- 'org\.bouncycastle:[^[:space:]]+' release-deps.txt | grep -qvE -- '-> 1\.87(\b|[[:space:]])|:1\.87(\b|[[:space:]])'; then
+            echo "::error::Unexpected or vulnerable Bouncy Castle version resolved in releaseRuntimeClasspath!"
             exit 1
           fi
-          if grep -qE 'org\.bouncycastle:(bcprov|bcpkix|bcutil)-(jdk18on|jdk15on)|bcprov-ext' release-deps.txt; then
+          if grep -qE -- 'org\.bouncycastle:(bcprov|bcpkix|bcutil)-(jdk18on|jdk15on)|bcprov-ext' release-deps.txt; then
             echo "::error::Conflicting Bouncy Castle provider artifact detected in releaseRuntimeClasspath!"
             exit 1
           fi
