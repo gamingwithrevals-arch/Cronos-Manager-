@@ -264,13 +264,7 @@ fun CronosSpringCheck(
 
     Box(
         modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = boxScale
-                scaleY = boxScale
-            }
-            .clip(RoundedCornerShape(cornerRadius))
-            .border(1.5.dp, if (checked) fillColor else borderColor, RoundedCornerShape(cornerRadius))
+            .size(40.dp)
             .semantics { role = Role.Checkbox }
             .clickable(
                 enabled = enabled,
@@ -282,6 +276,17 @@ fun CronosSpringCheck(
             },
         contentAlignment = Alignment.Center,
     ) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = boxScale
+                    scaleY = boxScale
+                }
+                .clip(RoundedCornerShape(cornerRadius))
+                .border(1.5.dp, if (checked) fillColor else borderColor, RoundedCornerShape(cornerRadius)),
+            contentAlignment = Alignment.Center,
+        ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (held > 0.01f) {
                 val r = cornerRadius.toPx()
@@ -313,6 +318,7 @@ fun CronosSpringCheck(
                     style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }
+        }
         }
     }
 }
@@ -901,6 +907,13 @@ fun CronosElasticSlider(
             .fillMaxWidth()
             .height(32.dp)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val f = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
+                    onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                }
+            }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
