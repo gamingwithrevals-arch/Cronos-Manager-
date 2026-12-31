@@ -224,7 +224,30 @@ jobs:
             echo "NEW_CERT_SHA256=$NEW_FP"
           } >> "$GITHUB_ENV"
 
-      - name: Run unit tests and build release APK
+      - name: Verify PDFBox & Bouncy Castle releaseRuntimeClasspath security gate
+        if: steps.native.outcome == 'success'
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath > release-deps.txt
+          grep -iE 'bouncycastle|pdfbox' release-deps.txt || true
+          for ART in bcprov-jdk15to18 bcpkix-jdk15to18 bcutil-jdk15to18; do
+            if ! grep -q "org.bouncycastle:${ART}:.*-> 1.87" release-deps.txt && ! grep -q "org.bouncycastle:${ART}:1.87" release-deps.txt; then
+              echo "::error::Expected org.bouncycastle:${ART}:1.87 in releaseRuntimeClasspath"
+              exit 1
+            fi
+          done
+          if grep -E 'org\.bouncycastle:[^:]+:1\.72\b' release-deps.txt | grep -qv '-> 1\.87'; then
+            echo "::error::Vulnerable Bouncy Castle 1.72 resolved in releaseRuntimeClasspath!"
+            exit 1
+          fi
+          if grep -qE 'org\.bouncycastle:(bcprov|bcpkix|bcutil)-(jdk18on|jdk15on)|bcprov-ext' release-deps.txt; then
+            echo "::error::Conflicting Bouncy Castle provider artifact detected in releaseRuntimeClasspath!"
+            exit 1
+          fi
+          echo "PASS: All three Bouncy Castle artifacts resolved cleanly to 1.87 with zero conflicts."
+
+      - name: Run unit tests, duplicate-class check, and build release APK
         id: gradle_release
         if: steps.native.outcome == 'success' && github.event_name != 'pull_request' && steps.signing_check.outputs.ready == 'true'
         continue-on-error: true
@@ -235,7 +258,9 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace 2>&1 | tee gradle-build.log
+          ./gradlew :app:testDebugUnitTest :app:checkReleaseDuplicateClasses :app:assembleRelease --stacktrace 2>&1 | tee gradle-build.log
+          echo "=== Release APK Exact Byte Sizes ==="
+          find app/build/outputs/apk/release -name '*.apk' -exec stat -c '%s bytes  %n' {} + | sort
 
       - name: Run unit tests and build debug APK (Pull Request)
         id: gradle_debug
