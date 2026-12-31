@@ -123,6 +123,8 @@ import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.pdf.PdfToolsSheet
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import com.cronosmanager.app.pdf.PdfEngine
 import com.cronosmanager.app.pdf.PdfStorageBridge
