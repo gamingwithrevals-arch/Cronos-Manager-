@@ -506,11 +506,13 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     CronosStatusState.Running
                 else -> CronosStatusState.Done
             }
-            CronosSwipeToast(
-                message = msg,
-                status = toastStatus,
-                onDismiss = { data.dismiss() },
-            )
+            key(data) {
+                CronosSwipeToast(
+                    message = msg,
+                    status = toastStatus,
+                    onDismiss = { data.dismiss() },
+                )
+            }
         }
 
         // All CronosBottomSheet popups rendered in-window with real GPU smoked-black Haze blur
