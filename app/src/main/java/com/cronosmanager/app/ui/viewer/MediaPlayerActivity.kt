@@ -1,6 +1,19 @@
 package com.cronosmanager.app.ui.viewer
 
 import com.cronosmanager.app.ui.components.CronosElasticSlider
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import com.cronosmanager.app.media.LoadedSubtitle
+import com.cronosmanager.app.media.SubtitleEngine
+import com.cronosmanager.app.media.VideoCapabilityProbe
+import com.cronosmanager.app.media.VideoFileReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.cronosmanager.app.data.AppPrefs
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -136,6 +149,7 @@ class MediaPlayerActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -162,6 +176,44 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
 
     val name = File(playlist.getOrElse(index) { playlist.first() }).name
     val isVideo = MediaKinds.isVideo(name)
+    val currentFile = File(playlist.getOrElse(index) { playlist.first() })
+    var loadedSubtitle by remember { mutableStateOf<LoadedSubtitle?>(null) }
+    var customSubtitleUri by remember { mutableStateOf<Uri?>(null) }
+    var customSubtitleName by remember { mutableStateOf<String?>(null) }
+    var subStyle by remember { mutableStateOf(SubtitleStyleState()) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
+    var showInfoSheet by remember { mutableStateOf(false) }
+    var videoReport by remember { mutableStateOf<VideoFileReport?>(null) }
+    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+
+    val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            customSubtitleUri = uri
+            customSubtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "external.srt"
+        }
+    }
+
+    LaunchedEffect(currentFile.absolutePath, subStyle.encodingCode, customSubtitleUri) {
+        if (!isVideo) {
+            loadedSubtitle = null
+            return@LaunchedEffect
+        }
+        loadedSubtitle = withContext(Dispatchers.IO) {
+            val extUri = customSubtitleUri
+            if (extUri != null) {
+                SubtitleEngine.loadFromUri(context, extUri, customSubtitleName ?: "subtitle.srt", subStyle.encodingCode)
+            } else {
+                val match = SubtitleEngine.findBestMatchingSubtitle(currentFile)
+                match?.let { SubtitleEngine.loadFromFile(it, subStyle.encodingCode) }
+            }
+        }
+    }
+
+    LaunchedEffect(showInfoSheet, currentFile.absolutePath) {
+        if (showInfoSheet) {
+            videoReport = withContext(Dispatchers.IO) { VideoCapabilityProbe.inspect(currentFile) }
+        }
+    }
 
     DisposableEffect(isVideo, isPlaying) {
         view.keepScreenOn = isVideo && isPlaying
@@ -235,10 +287,23 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
                         this.player = exo
                     }
                 },
-                update = { playerView -> playerView.player = exo },
+                update = { playerView -> playerView.player = exo; playerView.resizeMode = resizeMode },
             )
         } else {
             AudioCover(name = name, index = index, total = playlist.size)
+        }
+
+        if (isVideo) {
+            val activeCue = remember(loadedSubtitle, position, subStyle.offsetMs, subStyle.fpsSync) {
+                loadedSubtitle?.let {
+                    SubtitleEngine.findCueAt(it.cues, position, subStyle.offsetMs, subStyle.fpsSync)
+                }
+            }
+            CronosSubtitleOverlay(
+                text = activeCue,
+                style = subStyle,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
 
         error?.let {
@@ -334,6 +399,22 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
         if (controlsVisible) {
             TopBar(
                 title = if (isVideo) name else "Now playing",
+                isVideo = isVideo,
+                hasSubtitle = loadedSubtitle != null,
+                onSubtitles = { showSubtitleSheet = true },
+                onToggleAspect = {
+                    resizeMode = when (resizeMode) {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    gestureHud = when (resizeMode) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom (Full Screen)"
+                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch Fill"
+                        else -> "Original Fit"
+                    }
+                },
+                onInfo = { showInfoSheet = true },
                 onClose = onClose,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -356,11 +437,55 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+
+        if (showSubtitleSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showSubtitleSheet = false },
+                containerColor = Color(0xF0141418),
+            ) {
+                SubtitleControlSheetContent(
+                    loaded = loadedSubtitle,
+                    style = subStyle,
+                    onStyleChange = { subStyle = it },
+                    onPickExternalSubtitle = { subPicker.launch(arrayOf("*/*")) },
+                    onClearSubtitle = {
+                        customSubtitleUri = null
+                        customSubtitleName = null
+                        loadedSubtitle = null
+                    },
+                    onSnapSyncNow = {
+                        loadedSubtitle?.let { sub ->
+                            val snapped = SubtitleEngine.estimateSnapOffsetMs(sub.cues, position, subStyle.offsetMs, subStyle.fpsSync)
+                            subStyle = subStyle.copy(offsetMs = snapped)
+                        }
+                    },
+                    onEncodingChange = { enc -> subStyle = subStyle.copy(encodingCode = enc) },
+                )
+            }
+        }
+
+        if (showInfoSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showInfoSheet = false },
+                containerColor = Color(0xF0141418),
+            ) {
+                videoReport?.let { VideoInfoSheetContent(it) }
+            }
+        }
     }
 }
 
 @Composable
-private fun TopBar(title: String, onClose: () -> Unit, modifier: Modifier) {
+private fun TopBar(
+    title: String,
+    isVideo: Boolean,
+    hasSubtitle: Boolean,
+    onSubtitles: () -> Unit,
+    onToggleAspect: () -> Unit,
+    onInfo: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier,
+) {
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -383,6 +508,30 @@ private fun TopBar(title: String, onClose: () -> Unit, modifier: Modifier) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
+        )
+        if (isVideo) {
+            Spacer(Modifier.width(6.dp))
+            RoundControl(
+                icon = Icons.Rounded.Subtitles,
+                description = "Subtitles",
+                size = 38.dp,
+                filled = hasSubtitle,
+                onClick = onSubtitles,
+            )
+            Spacer(Modifier.width(6.dp))
+            RoundControl(
+                icon = Icons.Rounded.AspectRatio,
+                description = "Aspect ratio",
+                size = 38.dp,
+                onClick = onToggleAspect,
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        RoundControl(
+            icon = Icons.Rounded.Info,
+            description = "Media info",
+            size = 38.dp,
+            onClick = onInfo,
         )
     }
 }
