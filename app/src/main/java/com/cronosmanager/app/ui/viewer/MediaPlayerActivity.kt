@@ -6,10 +6,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Subtitles
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import com.cronosmanager.app.ui.components.CronosBottomSheet
+import com.cronosmanager.app.ui.components.CronosSmokedActivityHost
 import com.cronosmanager.app.media.LoadedSubtitle
 import com.cronosmanager.app.media.SubtitleEngine
+import com.cronosmanager.app.media.SubtitleFpsSync
 import com.cronosmanager.app.media.VideoCapabilityProbe
 import com.cronosmanager.app.media.VideoFileReport
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +139,9 @@ class MediaPlayerActivity : ComponentActivity() {
 
         setContent {
             CronosManagerTheme {
-                MediaRoot(playlist = playlist, startIndex = startIndex, onClose = { finish() })
+                CronosSmokedActivityHost {
+                    MediaRoot(playlist = playlist, startIndex = startIndex, onClose = { finish() })
+                }
             }
         }
     }
@@ -149,7 +152,6 @@ class MediaPlayerActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Unit) {
     val context = LocalContext.current
@@ -180,7 +182,19 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
     var loadedSubtitle by remember { mutableStateOf<LoadedSubtitle?>(null) }
     var customSubtitleUri by remember { mutableStateOf<Uri?>(null) }
     var customSubtitleName by remember { mutableStateOf<String?>(null) }
-    var subStyle by remember { mutableStateOf(SubtitleStyleState()) }
+    var subStyle by remember { mutableStateOf(SubtitlePrefsStore.load(context)) }
+    val updateSubStyle: (SubtitleStyleState) -> Unit = { next ->
+        subStyle = next
+        SubtitlePrefsStore.save(context, next)
+    }
+
+    LaunchedEffect(currentFile.absolutePath) {
+        customSubtitleUri = null
+        customSubtitleName = null
+        if (subStyle.offsetMs != 0L || subStyle.fpsSync != SubtitleFpsSync.NONE) {
+            subStyle = subStyle.copy(offsetMs = 0L, fpsSync = SubtitleFpsSync.NONE)
+        }
+    }
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showInfoSheet by remember { mutableStateOf(false) }
     var videoReport by remember { mutableStateOf<VideoFileReport?>(null) }
@@ -439,14 +453,13 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
         }
 
         if (showSubtitleSheet) {
-            ModalBottomSheet(
+            CronosBottomSheet(
                 onDismissRequest = { showSubtitleSheet = false },
-                containerColor = Color(0xF0141418),
             ) {
                 SubtitleControlSheetContent(
                     loaded = loadedSubtitle,
                     style = subStyle,
-                    onStyleChange = { subStyle = it },
+                    onStyleChange = updateSubStyle,
                     onPickExternalSubtitle = { subPicker.launch(arrayOf("*/*")) },
                     onClearSubtitle = {
                         customSubtitleUri = null
@@ -459,15 +472,14 @@ private fun MediaRoot(playlist: List<String>, startIndex: Int, onClose: () -> Un
                             subStyle = subStyle.copy(offsetMs = snapped)
                         }
                     },
-                    onEncodingChange = { enc -> subStyle = subStyle.copy(encodingCode = enc) },
+                    onEncodingChange = { enc -> updateSubStyle(subStyle.copy(encodingCode = enc)) },
                 )
             }
         }
 
         if (showInfoSheet) {
-            ModalBottomSheet(
+            CronosBottomSheet(
                 onDismissRequest = { showInfoSheet = false },
-                containerColor = Color(0xF0141418),
             ) {
                 videoReport?.let { VideoInfoSheetContent(it) }
             }

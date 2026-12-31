@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.viewer
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +67,51 @@ val SUBTITLE_COLOR_PRESETS = listOf(
     Color(0xFF80DEEA),
     Color(0xFFA5D6A7),
 )
+
+/**
+ * Lightweight SharedPreferences persistence for subtitle appearance and default encoding.
+ * Per-video timing (offsetMs / fpsSync) intentionally stays session-scoped so one movie's
+ * delay never skews another video.
+ */
+object SubtitlePrefsStore {
+    private const val PREF_NAME = "cronos_subtitle_prefs"
+    private const val KEY_ENABLED = "sub_enabled"
+    private const val KEY_FONT_SIZE = "sub_font_size"
+    private const val KEY_BOLD = "sub_bold"
+    private const val KEY_ITALIC = "sub_italic"
+    private const val KEY_COLOR = "sub_color_argb"
+    private const val KEY_BG_ALPHA = "sub_bg_alpha"
+    private const val KEY_BOTTOM_PAD = "sub_bottom_pad"
+    private const val KEY_ENCODING = "sub_encoding"
+
+    fun load(context: Context): SubtitleStyleState {
+        val sp = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return SubtitleStyleState(
+            enabled = sp.getBoolean(KEY_ENABLED, true),
+            fontSizeSp = sp.getFloat(KEY_FONT_SIZE, 20f).coerceIn(14f, 36f),
+            bold = sp.getBoolean(KEY_BOLD, false),
+            italic = sp.getBoolean(KEY_ITALIC, false),
+            textColor = Color(sp.getInt(KEY_COLOR, Color.White.toArgb())),
+            bgAlpha = sp.getFloat(KEY_BG_ALPHA, 0.55f).coerceIn(0f, 0.85f),
+            bottomPaddingPercent = sp.getFloat(KEY_BOTTOM_PAD, 0.09f).coerceIn(0.04f, 0.40f),
+            encodingCode = sp.getString(KEY_ENCODING, "auto") ?: "auto",
+        )
+    }
+
+    fun save(context: Context, state: SubtitleStyleState) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, state.enabled)
+            .putFloat(KEY_FONT_SIZE, state.fontSizeSp)
+            .putBoolean(KEY_BOLD, state.bold)
+            .putBoolean(KEY_ITALIC, state.italic)
+            .putInt(KEY_COLOR, state.textColor.toArgb())
+            .putFloat(KEY_BG_ALPHA, state.bgAlpha)
+            .putFloat(KEY_BOTTOM_PAD, state.bottomPaddingPercent)
+            .putString(KEY_ENCODING, state.encodingCode)
+            .apply()
+    }
+}
 
 @Composable
 fun CronosSubtitleOverlay(
@@ -118,7 +165,7 @@ fun SubtitleControlSheetContent(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -271,7 +318,7 @@ fun VideoInfoSheetContent(report: VideoFileReport) {
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("Media & Codec Info", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
