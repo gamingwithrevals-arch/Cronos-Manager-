@@ -135,10 +135,21 @@ object FileOpener {
     )
     private val FONT_EXTS = setOf("ttf", "otf", "ttc", "woff", "woff2")
 
-    fun openAsPdf(context: Context, path: String): Result<Unit> = runCatching {
+    fun openAsPdf(
+        context: Context,
+        path: String,
+        destDirLocation: String? = null,
+        displayName: String? = null,
+    ): Result<Unit> = runCatching {
         context.startActivity(
             Intent(context, PdfViewerActivity::class.java).apply {
                 putExtra(PdfViewerActivity.EXTRA_PATH, path)
+                if (!destDirLocation.isNullOrBlank()) {
+                    putExtra(PdfViewerActivity.EXTRA_DEST_DIR, destDirLocation)
+                }
+                if (!displayName.isNullOrBlank()) {
+                    putExtra(PdfViewerActivity.EXTRA_DISPLAY_NAME, displayName)
+                }
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             },
         )
