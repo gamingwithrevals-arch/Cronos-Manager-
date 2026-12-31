@@ -511,6 +511,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     message = msg,
                     status = toastStatus,
                     onDismiss = { data.dismiss() },
+                    hazeState = contentHazeState,
                 )
             }
         }
