@@ -123,6 +123,9 @@ import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.pdf.PdfToolsSheet
+import androidx.compose.foundation.text.selection.SelectionContainer
+import com.cronosmanager.app.pdf.PdfEngine
+import com.cronosmanager.app.pdf.PdfStorageBridge
 import com.cronosmanager.app.util.formatBytes
 import java.io.File
 import java.io.FileInputStream
@@ -225,6 +228,8 @@ private fun PdfViewerScreen(
     var showJumpDialog by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
     var showToolkitSheet by remember { mutableStateOf(false) }
+    var showCopyTextSheet by remember { mutableStateOf(false) }
+    var pageCopyText by remember { mutableStateOf<String?>(null) }
     var jumpInput by remember { mutableStateOf("") }
 
     val darkFilter = remember {
@@ -606,6 +611,21 @@ private fun PdfViewerScreen(
                 showToolsSheet = false
                 showToolkitSheet = true
             }
+            PdfSheetActionRow(Icons.Rounded.Description, "Copy page text", "Select and copy text from page $currentPage") {
+                showToolsSheet = false
+                pageCopyText = "Extracting text…"
+                showCopyTextSheet = true
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val txt = runCatching {
+                        PdfEngine.ensureInitialized(context)
+                        PdfStorageBridge.withScopedWorkDir(context.cacheDir) { workDir ->
+                            val staged = PdfStorageBridge.stageInputForReading(context, path, workDir)
+                            PdfEngine.extractPageText(staged, currentPage)
+                        }
+                    }.getOrElse { "(Could not extract text: ${it.message})" }
+                    pageCopyText = txt.ifBlank { "(No embedded text on this page.)" }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             SecondaryButton("Close", Modifier.fillMaxWidth()) { showToolsSheet = false }
         }
@@ -618,6 +638,23 @@ private fun PdfViewerScreen(
             displayName = explicitDisplayName ?: file.name,
             onDismiss = { showToolkitSheet = false },
         )
+    }
+
+    if (showCopyTextSheet) {
+        CronosBottomSheet(onDismissRequest = { showCopyTextSheet = false }, glow = CronosCyan) {
+            Text("Page $currentPage text", style = MaterialTheme.typography.titleLarge, color = TextPrimary, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            SelectionContainer {
+                Text(
+                    text = pageCopyText.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            SecondaryButton("Close", Modifier.fillMaxWidth()) { showCopyTextSheet = false }
+        }
     }
 
     val totalJumpPages = session?.pageCount ?: 0
