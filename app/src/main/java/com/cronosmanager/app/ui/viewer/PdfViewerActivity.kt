@@ -142,6 +142,8 @@ class PdfViewerActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         val path = intent.getStringExtra(EXTRA_PATH).orEmpty()
+        val explicitDestDir = intent.getStringExtra(EXTRA_DEST_DIR)?.takeIf { it.isNotBlank() }
+        val explicitDisplayName = intent.getStringExtra(EXTRA_DISPLAY_NAME)?.takeIf { it.isNotBlank() }
         if (path.isBlank()) {
             finish()
             return
@@ -151,6 +153,8 @@ class PdfViewerActivity : ComponentActivity() {
                 CronosSmokedActivityHost {
                     PdfViewerScreen(
                         path = path,
+                        explicitDestDir = explicitDestDir,
+                        explicitDisplayName = explicitDisplayName,
                         onBack = { finish() },
                     )
                 }
@@ -160,6 +164,8 @@ class PdfViewerActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_PATH = "path"
+        const val EXTRA_DEST_DIR = "dest_dir"
+        const val EXTRA_DISPLAY_NAME = "display_name"
     }
 }
 
@@ -190,6 +196,8 @@ private class PdfSession(
 @Composable
 private fun PdfViewerScreen(
     path: String,
+    explicitDestDir: String? = null,
+    explicitDisplayName: String? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -606,8 +614,8 @@ private fun PdfViewerScreen(
     if (showToolkitSheet) {
         PdfToolsSheet(
             sourceLocation = path,
-            destDirLocation = file.parent.orEmpty(),
-            displayName = file.name,
+            destDirLocation = explicitDestDir ?: file.parent.orEmpty(),
+            displayName = explicitDisplayName ?: file.name,
             onDismiss = { showToolkitSheet = false },
         )
     }
