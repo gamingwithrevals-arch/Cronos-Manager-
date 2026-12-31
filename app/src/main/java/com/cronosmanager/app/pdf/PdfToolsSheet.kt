@@ -1,5 +1,8 @@
 package com.cronosmanager.app.pdf
 
+import com.cronosmanager.app.ui.theme.IsLightTheme
+import com.cronosmanager.app.ui.components.bounceClick
+import com.cronosmanager.app.ui.components.CronosSegmentedPill
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,7 +15,6 @@ import android.graphics.Path as AndroidPath
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -372,22 +374,13 @@ fun PdfToolsSheet(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(90, 180, 270).forEach { deg ->
-                            val selected = rotateDeg == deg
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) CronosCyan.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
-                                    .clickable { rotateDeg = deg }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text("${deg}°", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
+                    val rotOptions = listOf(90, 180, 270)
+                    CronosSegmentedPill(
+                        items = rotOptions,
+                        selectedIndex = rotOptions.indexOf(rotateDeg).coerceAtLeast(0),
+                        onSelect = { rotateDeg = rotOptions[it] },
+                        labelOf = { "${it}°" },
+                    )
                     PrimaryButton("Rotate to New Copy", Modifier.fillMaxWidth(), enabled = !busy) {
                         runPdfTask("${baseName}_rotated.pdf") { stagedIn, stagedOut, cancel, onProg ->
                             val total = PdfEngine.inspect(stagedIn, passwordInput.ifEmpty { null }, cancel).pageCount
@@ -494,21 +487,13 @@ fun PdfToolsSheet(
                 }
 
                 PdfToolMode.PDF_TO_IMAGES -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(false to "PNG", true to "JPEG").forEach { (isJpg, lbl) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (exportAsJpeg == isJpg) CronosCyan.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
-                                    .clickable { exportAsJpeg = isJpg }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(lbl, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
+                    val fmtOptions = listOf("PNG", "JPEG")
+                    CronosSegmentedPill(
+                        items = fmtOptions,
+                        selectedIndex = if (exportAsJpeg) 1 else 0,
+                        onSelect = { exportAsJpeg = (it == 1) },
+                        labelOf = { it },
+                    )
                     PrimaryButton("Export Pages as Images", Modifier.fillMaxWidth(), enabled = !busy) {
                         val cancel = AtomicBoolean(false)
                         activeCancel = cancel
@@ -717,22 +702,13 @@ fun PdfToolsSheet(
                 }
 
                 PdfToolMode.COMPRESS -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        PdfCompressionTier.entries.forEach { tier ->
-                            val selected = compressTier == tier
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (selected) CronosCyan.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.06f))
-                                    .clickable { compressTier = tier }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(tier.name, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
+                    val tiers = PdfCompressionTier.entries
+                    CronosSegmentedPill(
+                        items = tiers,
+                        selectedIndex = tiers.indexOf(compressTier).coerceAtLeast(0),
+                        onSelect = { compressTier = tiers[it] },
+                        labelOf = { it.name },
+                    )
                     PrimaryButton("Compress to New Copy", Modifier.fillMaxWidth(), enabled = !busy) {
                         runPdfTask("${baseName}_compressed.pdf") { stagedIn, stagedOut, cancel, onProg ->
                             PdfEngine.compressPdf(stagedIn, stagedOut, compressTier, cancel, onProg)
@@ -827,7 +803,7 @@ fun PdfToolsSheet(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
+                                    .bounceClick {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         cm?.setPrimaryClip(ClipData.newPlainText("PDF Text", txt))
                                         statusMessage = "Copied extracted text to clipboard."
@@ -847,7 +823,7 @@ fun PdfToolsSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.05f))
+                                .background(if (IsLightTheme) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.05f))
                                 .padding(10.dp),
                         )
                     }
@@ -879,8 +855,8 @@ private fun PdfToolkitRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.05f))
-            .clickable(onClick = onClick)
+            .background(if (IsLightTheme) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.05f))
+            .bounceClick(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
