@@ -37,3 +37,10 @@
 
 -dontwarn org.lsposed.hiddenapibypass.**
 -keep class org.lsposed.hiddenapibypass.** { *; }
+
+# PDFBox Android + Bouncy Castle (pinned 1.87)
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn com.tom_roush.fontbox.**
+-dontwarn org.bouncycastle.**
+-keep class com.tom_roush.pdfbox.pdmodel.encryption.** { *; }
+-keep class org.bouncycastle.jce.provider.BouncyCastleProvider { *; }

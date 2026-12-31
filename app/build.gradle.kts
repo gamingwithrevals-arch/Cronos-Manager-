@@ -126,6 +126,7 @@ android {
                 "DebugProbesKt.bin",
                 "kotlin-tooling-metadata.json",
                 "META-INF/INDEX.LIST",
+                "META-INF/BCKEY.*",
             )
         }
     }
@@ -180,6 +181,18 @@ dependencies {
     implementation(libs.android.apksig)
     implementation(libs.haze)
     implementation(libs.hiddenapibypass)
+    implementation(libs.pdfbox.android)
+    constraints {
+        implementation(libs.bcprov.jdk15to18) {
+            because("Override vulnerable transitive Bouncy Castle 1.72 pulled by pdfbox-android 2.0.27.0")
+        }
+        implementation(libs.bcpkix.jdk15to18) {
+            because("Override vulnerable transitive Bouncy Castle 1.72 pulled by pdfbox-android 2.0.27.0")
+        }
+        implementation(libs.bcutil.jdk15to18) {
+            because("Override vulnerable transitive Bouncy Castle 1.72 pulled by pdfbox-android 2.0.27.0")
+        }
+    }
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation("junit:junit:4.13.2")
