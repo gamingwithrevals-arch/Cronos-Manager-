@@ -42,7 +42,7 @@ object PdfStorageBridge {
     private const val STREAM_BUFFER_BYTES = 64 * 1024
 
     /** Creates an isolated temporary work directory and guarantees recursive cleanup in `finally`. */
-    inline fun <T> withScopedWorkDir(cacheDir: File, block: (File) -> T): T {
+    fun <T> withScopedWorkDir(cacheDir: File, block: (File) -> T): T {
         val workRoot = File(cacheDir, WORK_ROOT_NAME)
         val workDir = File(workRoot, UUID.randomUUID().toString())
         if (!workDir.isDirectory && !workDir.mkdirs()) {
@@ -162,7 +162,6 @@ object PdfStorageBridge {
         stagedOutput: File,
         destDirLocation: String,
         desiredFileName: String,
-        mimeType: String = "application/pdf",
         cancelFlag: AtomicBoolean = AtomicBoolean(false),
     ): PdfCommitResult {
         if (cancelFlag.get()) throw PdfException.Cancelled()
@@ -173,7 +172,7 @@ object PdfStorageBridge {
         return if (!SafStorage.isSaf(destDirLocation)) {
             commitToLocalDir(stagedOutput, File(destDirLocation), desiredFileName, sizeBytes, cancelFlag)
         } else {
-            commitToSafDir(context, stagedOutput, Uri.parse(destDirLocation), desiredFileName, mimeType, sizeBytes, cancelFlag)
+            commitToSafDir(context, stagedOutput, Uri.parse(destDirLocation), desiredFileName, sizeBytes, cancelFlag)
         }
     }
 
@@ -226,7 +225,6 @@ object PdfStorageBridge {
         stagedOutput: File,
         destDirUri: Uri,
         desiredFileName: String,
-        mimeType: String,
         sizeBytes: Long,
         cancelFlag: AtomicBoolean,
     ): PdfCommitResult {
@@ -239,7 +237,7 @@ object PdfStorageBridge {
             .mapTo(HashSet()) { it.name }
         val uniqueName = resolveUniqueNameInSet(desiredFileName, existingNames)
 
-        val createdUri = SafTree.createFile(context, destDirUri, uniqueName, mimeType).getOrElse { err ->
+        val createdUri = SafTree.createFile(context, destDirUri, uniqueName).getOrElse { err ->
             throw IOException("Could not create '$uniqueName' in selected storage: ${err.message}", err)
         }
 
