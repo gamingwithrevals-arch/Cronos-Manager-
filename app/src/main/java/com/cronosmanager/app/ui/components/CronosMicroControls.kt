@@ -95,6 +95,8 @@ import com.cronosmanager.app.ui.theme.IsLightTheme
 import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeChild
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -802,6 +804,7 @@ fun CronosSwipeToast(
     modifier: Modifier = Modifier,
     accentColor: Color = CronosCyan,
     durationMs: Int = 3200,
+    hazeState: HazeState? = LocalContentHazeState.current,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -818,14 +821,27 @@ fun CronosSwipeToast(
         }
     }
 
-    val bg = if (IsLightTheme) Color(0xF2FFFFFF) else Color(0xEB18181B)
+    val shape = RoundedCornerShape(16.dp)
+    val fallbackBg = if (IsLightTheme) Color(0xF2FFFFFF) else Color(0xEB18181B)
+    val surfaceMod = if (hazeState != null) {
+        Modifier
+            .clip(shape)
+            .hazeChild(
+                state = hazeState,
+                style = cronosSheetHazeStyle(IsLightTheme),
+            )
+            .border(0.9.dp, cronosSpecularBorder(IsLightTheme), shape)
+    } else {
+        Modifier
+            .clip(shape)
+            .background(fallbackBg)
+            .border(1.dp, accentColor.copy(alpha = 0.32f), shape)
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
             .offset { IntOffset(0, dragY.value.roundToInt()) }
-            .clip(RoundedCornerShape(16.dp))
-            .background(bg)
-            .border(1.dp, accentColor.copy(alpha = 0.32f), RoundedCornerShape(16.dp))
+            .then(surfaceMod)
             .pointerInput(dismissThreshold) {
                 detectVerticalDragGestures(
                     onDragEnd = {
