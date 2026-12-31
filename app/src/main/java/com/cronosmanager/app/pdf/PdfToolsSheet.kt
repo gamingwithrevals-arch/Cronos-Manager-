@@ -3,6 +3,7 @@ package com.cronosmanager.app.pdf
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
@@ -67,11 +68,15 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cronosmanager.app.data.SafStorage
+import com.cronosmanager.app.data.SafTree
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
@@ -138,6 +143,7 @@ fun PdfToolsSheet(
     var sigPageInput by remember { mutableStateOf("1") }
     val inkStrokes = remember { mutableStateListOf<List<Offset>>() }
     var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var signaturePadSize by remember { mutableStateOf(IntSize.Zero) }
 
     val baseName = remember(displayName) {
         PdfStorageBridge.splitStemAndExt(displayName).first.ifBlank { "document" }
@@ -165,6 +171,18 @@ fun PdfToolsSheet(
         desiredName: String,
         work: (stagedInput: File, stagedOutput: File, cancel: AtomicBoolean, onProg: (Int, Int) -> Unit) -> Unit,
     ) {
+        if (destDirLocation.isBlank()) {
+            errorMessage = "Destination folder is unavailable. Re-open the file from storage and try again."
+            return
+        }
+        if (SafStorage.isSaf(destDirLocation)) {
+            val destUri = Uri.parse(destDirLocation)
+            val treeUri = SafTree.treeUriOf(destUri) ?: destUri
+            if (!SafTree.canWrite(context, treeUri)) {
+                errorMessage = "Write permission for this storage folder is missing or expired. Re-select the folder in Files."
+                return
+            }
+        }
         val cancel = AtomicBoolean(false)
         activeCancel = cancel
         busy = true
@@ -502,6 +520,7 @@ fun PdfToolsSheet(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color.White)
                             .border(1.dp, CronosCyan.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .onSizeChanged { signaturePadSize = it }
                             .pointerInput(Unit) {
                                 detectDragGestures(
                                     onDragStart = { pt -> currentStroke = listOf(pt) },
@@ -544,9 +563,10 @@ fun PdfToolsSheet(
                         ) {
                             val targetPage = ((sigPageInput.toIntOrNull() ?: 1) - 1).coerceAtLeast(0)
                             val strokesSnapshot = inkStrokes.toList()
+                            val padSizeSnapshot = signaturePadSize
                             runPdfTask("${baseName}_signed.pdf") { stagedIn, stagedOut, cancel, _ ->
                                 val sigPng = File(stagedOut.parentFile, "sig_stamp.png")
-                                renderStrokesToPng(strokesSnapshot, sigPng)
+                                renderStrokesToPng(strokesSnapshot, padSizeSnapshot, sigPng)
                                 PdfEngine.applyVisualSignature(
                                     source = stagedIn,
                                     output = stagedOut,
@@ -763,24 +783,37 @@ private fun parsePageRanges(spec: String, totalPages: Int): List<IntRange> {
     return ranges
 }
 
-private fun renderStrokesToPng(strokes: List<List<Offset>>, outFile: File) {
-    val bmp = Bitmap.createBitmap(600, 240, Bitmap.Config.ARGB_8888)
+private fun renderStrokesToPng(strokes: List<List<Offset>>, padSize: IntSize, outFile: File) {
+    val fallbackMaxX = strokes.flatten().maxOfOrNull { it.x }?.coerceAtLeast(1f) ?: 600f
+    val fallbackMaxY = strokes.flatten().maxOfOrNull { it.y }?.coerceAtLeast(1f) ?: 240f
+    val srcW = if (padSize.width > 0) padSize.width.toFloat() else fallbackMaxX
+    val srcH = if (padSize.height > 0) padSize.height.toFloat() else fallbackMaxY
+
+    val bmpW = 900
+    val bmpH = ((bmpW * (srcH / srcW)).toInt()).coerceIn(180, 540)
+    val scaleX = bmpW.toFloat() / srcW
+    val scaleY = bmpH.toFloat() / srcH
+    val strokeScale = minOf(scaleX, scaleY).coerceIn(0.5f, 3.0f)
+
+    val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
     try {
         val canvas = AndroidCanvas(bmp)
         canvas.drawColor(AndroidColor.TRANSPARENT)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = AndroidColor.rgb(15, 23, 42)
             style = Paint.Style.STROKE
-            strokeWidth = 6f
+            strokeWidth = (6f * strokeScale).coerceIn(3f, 14f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
+        val maxX = (bmpW - 1).toFloat()
+        val maxY = (bmpH - 1).toFloat()
         for (stroke in strokes) {
             if (stroke.size < 2) continue
             val p = AndroidPath().apply {
-                moveTo(stroke.first().x.coerceIn(0f, 599f), stroke.first().y.coerceIn(0f, 239f))
+                moveTo((stroke.first().x * scaleX).coerceIn(0f, maxX), (stroke.first().y * scaleY).coerceIn(0f, maxY))
                 stroke.drop(1).forEach { pt ->
-                    lineTo(pt.x.coerceIn(0f, 599f), pt.y.coerceIn(0f, 239f))
+                    lineTo((pt.x * scaleX).coerceIn(0f, maxX), (pt.y * scaleY).coerceIn(0f, maxY))
                 }
             }
             canvas.drawPath(p, paint)
