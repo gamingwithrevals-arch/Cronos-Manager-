@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosElasticSlider
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.CronosMotion
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,8 +45,6 @@ import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -296,7 +296,7 @@ fun ThemeScreen(
                     Text("Crisp white surfaces that adapt to your custom accent color.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
-                Switch(
+                CronosSquishSwitch(
                     checked = AppPrefs.lightMode,
                     onCheckedChange = { AppPrefs.setLightMode(context, it) },
                 )
@@ -311,7 +311,7 @@ fun ThemeScreen(
                     Text("True pitch-black backdrop for OLED displays.", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
-                Switch(
+                CronosSquishSwitch(
                     checked = AppPrefs.amoled,
                     onCheckedChange = { AppPrefs.setAmoled(context, it) },
                 )
@@ -480,7 +480,7 @@ internal fun HsvColorWheelPicker(
                 color = TextSecondary,
             )
             Spacer(Modifier.width(10.dp))
-            Slider(
+            CronosElasticSlider(
                 value = value,
                 onValueChange = { newV -> emit(hue, sat, newV.coerceIn(0.25f, 1f)) },
                 valueRange = 0.25f..1f,

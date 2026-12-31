@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.data.hasUsageStatsPermission
 import com.cronosmanager.app.ui.theme.GlassWhite
@@ -54,7 +55,6 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -644,7 +644,7 @@ private fun SettingSwitch(
             Text(detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        CronosSquishSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
     if (!last) Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.07f)))
 }

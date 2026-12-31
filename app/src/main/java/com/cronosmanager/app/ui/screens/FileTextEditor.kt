@@ -1,10 +1,10 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import java.io.FileInputStream
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.material3.Switch
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -1241,7 +1241,7 @@ fun FileTextEditor(
                     Text("Wrap long lines", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                     Text("Fits text neatly inside the screen", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                 }
-                Switch(checked = wordWrap, onCheckedChange = { wordWrap = it })
+                CronosSquishSwitch(checked = wordWrap, onCheckedChange = { wordWrap = it })
             }
             Spacer(Modifier.height(6.dp))
             Row(
@@ -1260,7 +1260,7 @@ fun FileTextEditor(
                         color = TextSecondary,
                     )
                 }
-                Switch(checked = showLineNumbers, onCheckedChange = { showLineNumbers = it })
+                CronosSquishSwitch(checked = showLineNumbers, onCheckedChange = { showLineNumbers = it })
             }
             Spacer(Modifier.height(8.dp))
             Row(

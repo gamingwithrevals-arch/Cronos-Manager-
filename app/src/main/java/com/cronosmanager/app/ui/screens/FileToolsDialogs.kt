@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.data.BatchRenamePreview
@@ -45,7 +46,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -270,7 +270,7 @@ fun BatchRenameDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Add numbering (_01, _02)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                    Switch(checked = useNumbering, onCheckedChange = { useNumbering = it })
+                    CronosSquishSwitch(checked = useNumbering, onCheckedChange = { useNumbering = it })
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -278,7 +278,7 @@ fun BatchRenameDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("Keep file extension", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                    Switch(checked = keepExtension, onCheckedChange = { keepExtension = it })
+                    CronosSquishSwitch(checked = keepExtension, onCheckedChange = { keepExtension = it })
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(

@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -2028,6 +2029,6 @@ private fun LanShareToggleRow(
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         }
         Spacer(Modifier.width(10.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        CronosSquishSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

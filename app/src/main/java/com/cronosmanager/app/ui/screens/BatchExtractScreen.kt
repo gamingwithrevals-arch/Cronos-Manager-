@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import kotlinx.coroutines.CancellationException
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassMarkerColor
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -900,7 +900,7 @@ private fun BatchSettingsCard(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            Switch(checked = keepArchive, enabled = enabled, onCheckedChange = onKeepArchive)
+            CronosSquishSwitch(checked = keepArchive, enabled = enabled, onCheckedChange = onKeepArchive)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -917,7 +917,7 @@ private fun BatchSettingsCard(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            Switch(checked = verifyFirst, enabled = enabled, onCheckedChange = onVerifyFirst)
+            CronosSquishSwitch(checked = verifyFirst, enabled = enabled, onCheckedChange = onVerifyFirst)
         }
     }
 }

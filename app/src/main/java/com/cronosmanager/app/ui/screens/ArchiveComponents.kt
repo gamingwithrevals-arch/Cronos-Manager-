@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import com.cronosmanager.app.ui.components.cronosExpandExit
 import com.cronosmanager.app.ui.components.cronosExpandEnter
 import com.cronosmanager.app.ui.components.CronosMotion
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -518,7 +518,7 @@ fun ArchiveUnifiedSettingsCard(
                 )
             }
             Spacer(Modifier.width(10.dp))
-            Switch(checked = keepArchive, enabled = canChangeOptions, onCheckedChange = onKeepArchive)
+            CronosSquishSwitch(checked = keepArchive, enabled = canChangeOptions, onCheckedChange = onKeepArchive)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -595,7 +595,7 @@ fun ArchiveUnifiedSettingsCard(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
-                    Switch(checked = skipDamaged, enabled = enabled, onCheckedChange = onSkipDamaged)
+                    CronosSquishSwitch(checked = skipDamaged, enabled = enabled, onCheckedChange = onSkipDamaged)
                 }
 
                 if (showNameEncoding) {

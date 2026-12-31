@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,7 +39,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -813,7 +813,7 @@ private fun ApkToggleLine(
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = TextSecondary, fontSize = 10.sp)
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        CronosSquishSwitch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
     if (!last) {
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassWhite.copy(alpha = 0.08f)))

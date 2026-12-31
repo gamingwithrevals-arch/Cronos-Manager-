@@ -1,5 +1,7 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSpringCheck
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicInteger
 import com.cronosmanager.app.util.isPotentialMisnamedArchive
@@ -66,7 +68,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import com.cronosmanager.app.data.ArchivePickClip
 import com.cronosmanager.app.data.ArchiveClipboard
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Checkbox
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -163,7 +164,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberUpdatedState
@@ -3668,7 +3668,7 @@ fun FileManagerScreen(
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(
+                        CronosSpringCheck(
                             checked = checked,
                             onCheckedChange = { on ->
                                 selectedSplits.value = if (on) selectedSplits.value + split.entryName else selectedSplits.value - split.entryName
@@ -3693,7 +3693,7 @@ fun FileManagerScreen(
                             Text("Include ${preview.obbs.size} OBB file(s)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                             Text(formatBytes(preview.obbs.sumOf { it.size }), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                         }
-                        Switch(checked = includeObb.value, onCheckedChange = { includeObb.value = it })
+                        CronosSquishSwitch(checked = includeObb.value, onCheckedChange = { includeObb.value = it })
                     }
                 }
             }
@@ -6231,7 +6231,7 @@ private fun BrowserActionsDialog(
                         Text("Show hidden files", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                         Text("Display dot-files and hidden folders", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
-                    Switch(checked = showHidden, onCheckedChange = onToggleHidden)
+                    CronosSquishSwitch(checked = showHidden, onCheckedChange = onToggleHidden)
                 }
 
                 if (bookmarkCount > 0) {
@@ -6886,7 +6886,7 @@ private fun InfoDialog(
                                     color = TextSecondary,
                                 )
                             }
-                            Switch(
+                            CronosSquishSwitch(
                                 checked = snap.readOnly,
                                 enabled = !attrBusy,
                                 onCheckedChange = { want ->

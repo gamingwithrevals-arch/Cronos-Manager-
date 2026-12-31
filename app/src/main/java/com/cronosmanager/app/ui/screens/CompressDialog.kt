@@ -1,5 +1,6 @@
 package com.cronosmanager.app.ui.screens
 
+import com.cronosmanager.app.ui.components.CronosSquishSwitch
 import com.cronosmanager.app.data.Compressor
 import com.cronosmanager.app.ui.components.cronosExpandExit
 import com.cronosmanager.app.ui.components.cronosExpandEnter
@@ -939,7 +940,7 @@ fun CompressDialog(
                             )
                         }
                         Spacer(Modifier.width(10.dp))
-                        Switch(
+                        CronosSquishSwitch(
                             checked = rawSingleFile,
                             enabled = !busy,
                             onCheckedChange = { nextRaw ->
@@ -994,7 +995,7 @@ fun CompressDialog(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
-                    Switch(
+                    CronosSquishSwitch(
                         checked = keepSources,
                         enabled = !busy,
                         onCheckedChange = {
@@ -1101,7 +1102,7 @@ fun CompressDialog(
                                         color = TextPrimary,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Switch(
+                                    CronosSquishSwitch(
                                         checked = encryptHeaders,
                                         enabled = !busy,
                                         onCheckedChange = { encryptHeaders = it },
