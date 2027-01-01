@@ -167,21 +167,8 @@ private fun Context.findAppActivity(): Activity? {
 fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val appContext = LocalContext.current
     remember { AppPrefs.load(appContext) }
-    val extraction by viewModel.extraction.collectAsState()
-    val batchState by BatchExtractor.state.collectAsState()
-    val activeTransfer by LiveTaskStore.transfer.collectAsState()
-    val activeCompression by LiveTaskStore.compression.collectAsState()
-    val cacheProgress by CacheCleaner.progress.collectAsState()
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
-    val xapkState by XapkInstaller.state.collectAsState()
-    val lanTransferState by LanTransferManager.state.collectAsState()
-    val lanServerStatus by LanShare.status.collectAsState()
-    val lanServerActivity by LanShare.activity.collectAsState()
     val animateNav = MotionPrefs.enabled
-
-    var wasRunning by remember { mutableStateOf(false) }
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
     val nav = rememberNavController()
     var archiveSheetPath by remember { mutableStateOf<String?>(null) }
     var batchSheetOpen by remember { mutableStateOf(false) }
@@ -209,9 +196,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         Routes.Settings -> MainTab.Settings
         else -> null
     }
-    val hasActiveTasks = extraction.running || extraction.paused || batchState.running || activeTransfer != null || activeCompression != null || cacheProgress?.running == true || lanTransferState.active || lanServerActivity.activeTransfer != null
-    val hasLiveBackgroundWork = hasActiveTasks || lanServerStatus.running
-    KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null || activeCompression != null)
+    CronosBackgroundServiceHost(viewModel = viewModel)
 
     LaunchedEffect(homeExitArmed) {
         if (homeExitArmed) {
@@ -221,9 +206,10 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     }
 
     BackHandler(enabled = currentRoute == Routes.Home) {
+        val liveWork = isAnyBackgroundWorkActive(viewModel)
         if (homeExitArmed) {
             val activity = appContext.findAppActivity()
-            if (hasLiveBackgroundWork) {
+            if (liveWork) {
                 activity?.moveTaskToBack(true)
             } else {
                 activity?.finish()
@@ -231,7 +217,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             homeExitArmed = false
         } else {
             homeExitArmed = true
-            val exitHint = if (hasLiveBackgroundWork) {
+            val exitHint = if (liveWork) {
                 "Tasks running in background — press back again to minimize."
             } else {
                 "Press back again to exit."
@@ -258,56 +244,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
         }
     }
 
-    val anyExtractionRunning = extraction.running || batchState.running
-    val batchDoneCount = batchState.items.count {
-        it.status != com.cronosmanager.app.data.BatchStatus.Waiting &&
-            it.status != com.cronosmanager.app.data.BatchStatus.Working
-    }
-    val batchPercent = if (batchState.items.isNotEmpty()) {
-        (batchDoneCount * 100) / batchState.items.size
-    } else {
-        0
-    }
 
-    LaunchedEffect(anyExtractionRunning) {
-        if (anyExtractionRunning) {
-            wasRunning = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            runCatching { ExtractionService.start(appContext) }
-        } else if (wasRunning) {
-            wasRunning = false
-            runCatching { ExtractionService.stop(appContext) }
-            when {
-                extraction.success -> ExtractionNotifications.finished(appContext, "Extraction complete", extraction.output)
-                extraction.paused -> ExtractionNotifications.finished(appContext, "Extraction paused", "Open the app to resume.")
-                extraction.errorMessage != null -> ExtractionNotifications.finished(appContext, "Extraction stopped", extraction.errorMessage.orEmpty())
-                batchState.finished && batchState.items.isNotEmpty() -> ExtractionNotifications.finished(
-                    appContext,
-                    "Batch extraction finished",
-                    "$batchDoneCount of ${batchState.items.size} archives processed.",
-                )
-            }
-        }
-    }
-
-    LaunchedEffect(percentNow, extraction.running, batchDoneCount, batchState.running) {
-        when {
-            extraction.running -> ExtractionNotifications.update(
-                appContext,
-                percentNow,
-                "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}",
-            )
-            batchState.running -> ExtractionNotifications.update(
-                appContext,
-                batchPercent,
-                "Batch: $batchDoneCount of ${batchState.items.size} archives done",
-            )
-        }
-    }
 
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
@@ -427,7 +364,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                     TasksScreen(
                         viewModel = viewModel,
                         onOpenExtractScreen = {
-                            val activePath = extraction.archive.ifBlank { viewModel.currentCheck?.archive }
+                            val activePath = viewModel.extraction.value.archive.ifBlank { viewModel.currentCheck?.archive }
                             if (!activePath.isNullOrBlank()) {
                                 archiveSheetPath = activePath
                             }
@@ -457,8 +394,10 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             }
         }
 
-        // Live Haze source layer for smoked-blur BottomNav, floating [+] FAB & CronosBottomSheet overlays
-        Box(Modifier.fillMaxSize().haze(state = contentHazeState)) {
+        // Live Haze source layer for smoked-blur chrome; skipped in PureMaterial (zero wasted offscreen pass)
+        val hazeEnabled = AppPrefs.themeMode != ThemeMode.PureMaterial
+        val rootContentMod = if (hazeEnabled) Modifier.fillMaxSize().haze(state = contentHazeState) else Modifier.fillMaxSize()
+        Box(rootContentMod) {
             when {
                 AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                 AppPrefs.amoled && !AppPrefs.lightMode -> Box(Modifier.fillMaxSize().background(Color.Black))
@@ -475,10 +414,10 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             enter = if (animateNav) slideInVertically(CronosMotion.iosSheetOffsetSpring()) { it } + fadeIn(tween(160)) else EnterTransition.None,
             exit = if (animateNav) slideOutVertically(CronosMotion.iosDismissOffsetSpring()) { it } + fadeOut(tween(120)) else ExitTransition.None,
         ) {
-            BottomNav(
+            CronosBottomNavHost(
+                viewModel = viewModel,
                 selected = currentTab ?: lastTab,
                 onSelect = { navigateTab(nav, it) },
-                hasActiveTasks = hasActiveTasks,
                 hazeState = contentHazeState,
             )
         }
@@ -489,56 +428,14 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             activeFabSlot.draw(this, contentHazeState)
         }
 
-        val mediaState by PlaybackEngine.state.collectAsState()
-        val showMiniPlayer = mediaState.hasActiveAudio && sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome
-        val miniPlayerBottom = when {
-            currentTab == null -> 12.dp
-            compactHeight -> 70.dp
-            else -> 92.dp
-        }
-        AnimatedVisibility(
-            visible = showMiniPlayer,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .safeDrawingPadding()
-                .padding(start = 12.dp, end = 12.dp, bottom = miniPlayerBottom),
-            enter = cronosDockEnter(),
-            exit = cronosDockExit(),
-        ) {
-            MiniPlayerBar(hazeState = contentHazeState)
-        }
-
-        val snackbarBottom = when {
-            showMiniPlayer -> miniPlayerBottom + 72.dp
-            currentTab == null -> 16.dp
-            compactHeight -> 76.dp
-            else -> 98.dp
-        }
-        SnackbarHost(
-            hostState = snackbar,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .safeDrawingPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom),
-        ) { data ->
-            val msg = data.visuals.message
-            val low = msg.lowercase()
-            val toastStatus = when {
-                low.contains("fail") || low.contains("error") || low.contains("denied") || low.contains("cannot") || low.contains("couldn't") ->
-                    CronosStatusState.Failed
-                low.contains("continu") || low.contains("prepar") || low.contains("check") || low.contains("background") ->
-                    CronosStatusState.Running
-                else -> CronosStatusState.Done
-            }
-            key(data) {
-                CronosSwipeToast(
-                    message = msg,
-                    status = toastStatus,
-                    onDismiss = { data.dismiss() },
-                    hazeState = contentHazeState,
-                )
-            }
-        }
+        CronosMiniPlayerAndToastOverlay(
+            currentTab = currentTab,
+            compactHeight = compactHeight,
+            hideOverlay = sheetHost.entries.isNotEmpty() || chromeHost.hideBottomChrome,
+            snackbar = snackbar,
+            hazeState = contentHazeState,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
 
         // All CronosBottomSheet popups rendered in-window with real GPU smoked-black Haze blur
         sheetHost.entries.forEach { entry ->
@@ -558,74 +455,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             CheckingOverlay()
         }
 
-        val showXapkModal = xapkState.active || xapkState.done || xapkState.error != null
-        var lastXapkState by remember { mutableStateOf(xapkState) }
-        if (showXapkModal) lastXapkState = xapkState
-        if (showXapkModal) {
-            BackHandler(enabled = true) {
-                if (!xapkState.active) XapkInstaller.dismiss()
-            }
-        }
-        AnimatedVisibility(
-            visible = showXapkModal,
-            enter = cronosOverlayEnter(),
-            exit = cronosOverlayExit(),
-        ) {
-            val shownXapk = lastXapkState
-            val xapkScrimInteraction = remember { MutableInteractionSource() }
-            val xapkCardInteraction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (IsLightTheme) 0.28f else 0.48f))
-                    .clickable(interactionSource = xapkScrimInteraction, indication = null) {
-                        if (!shownXapk.active) XapkInstaller.dismiss()
-                    }
-                    .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                GlassModalCard(
-                    modifier = Modifier
-                        .widthIn(max = 380.dp)
-                        .fillMaxWidth()
-                        .dialogPopIn()
-                        .clickable(interactionSource = xapkCardInteraction, indication = null, onClick = {}),
-                    glow = if (shownXapk.error != null) Danger else CronosCyan,
-                    useHaze = true,
-                ) {
-                    Text(
-                        text = shownXapk.title.ifBlank { "Installing app bundle" },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = shownXapk.error ?: shownXapk.stage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (shownXapk.error != null) Danger else TextSecondary,
-                    )
-                    if (shownXapk.active) {
-                        Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(
-                            progress = { shownXapk.progress.coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = CronosCyan,
-                            trackColor = glassTrackColor(0.08f),
-                        )
-                    } else {
-                        Spacer(Modifier.height(16.dp))
-                        PrimaryButton(
-                            text = if (shownXapk.done) "Done" else "Close",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { XapkInstaller.dismiss() },
-                        )
-                    }
-                }
-            }
-        }
+        CronosXapkModalOverlay()
     }
 
     LaunchedEffect(viewModel.lastCheckFailure, archiveSheetPath) {
@@ -639,7 +469,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val activeSheetArchive = archiveSheetPath
     if (activeSheetArchive != null && currentRoute != Routes.browser(BrowserMode.Folder)) {
         val dismissArchiveSheet = {
-            val stillExtracting = extraction.running
+            val stillExtracting = viewModel.extraction.value.running
             archiveSheetPath = null
             if (stillExtracting) {
                 scope.launch {
@@ -798,4 +628,249 @@ private fun mainTabIndex(route: String?): Int = when (route) {
     Routes.Tasks -> 2
     Routes.Settings -> 3
     else -> 0
+}
+
+private fun isAnyBackgroundWorkActive(viewModel: CronosViewModel): Boolean {
+    val ext = viewModel.extraction.value
+    val batch = BatchExtractor.state.value
+    val transfer = LiveTaskStore.transfer.value
+    val comp = LiveTaskStore.compression.value
+    val cache = CacheCleaner.progress.value
+    val lanTx = LanTransferManager.state.value
+    val lanSrv = LanShare.status.value
+    val lanAct = LanShare.activity.value
+    return ext.running || ext.paused || batch.running || transfer != null || comp != null ||
+        cache?.running == true || lanTx.active || lanAct.activeTransfer != null || lanSrv.running
+}
+
+/**
+ * Isolated leaf collector for background extraction notifications & KeepScreenOn.
+ * Prevents background progress updates from recomposing root CronosApp or NavHost.
+ */
+@Composable
+private fun CronosBackgroundServiceHost(viewModel: CronosViewModel) {
+    val appContext = LocalContext.current
+    val extraction by viewModel.extraction.collectAsState()
+    val batchState by BatchExtractor.state.collectAsState()
+    val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val activeCompression by LiveTaskStore.compression.collectAsState()
+
+    var wasRunning by remember { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val percentNow = (extraction.fraction.coerceIn(0f, 1f) * 100f).toInt()
+
+    KeepScreenOn(active = extraction.running || batchState.running || activeTransfer != null || activeCompression != null)
+
+    val anyExtractionRunning = extraction.running || batchState.running
+    val batchDoneCount = batchState.items.count {
+        it.status != com.cronosmanager.app.data.BatchStatus.Waiting &&
+            it.status != com.cronosmanager.app.data.BatchStatus.Working
+    }
+    val batchPercent = if (batchState.items.isNotEmpty()) {
+        (batchDoneCount * 100) / batchState.items.size
+    } else {
+        0
+    }
+
+    LaunchedEffect(anyExtractionRunning) {
+        if (anyExtractionRunning) {
+            wasRunning = true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            runCatching { ExtractionService.start(appContext) }
+        } else if (wasRunning) {
+            wasRunning = false
+            runCatching { ExtractionService.stop(appContext) }
+            when {
+                extraction.success -> ExtractionNotifications.finished(appContext, "Extraction complete", extraction.output)
+                extraction.paused -> ExtractionNotifications.finished(appContext, "Extraction paused", "Open the app to resume.")
+                extraction.errorMessage != null -> ExtractionNotifications.finished(appContext, "Extraction stopped", extraction.errorMessage.orEmpty())
+                batchState.finished && batchState.items.isNotEmpty() -> ExtractionNotifications.finished(
+                    appContext,
+                    "Batch extraction finished",
+                    "$batchDoneCount of ${batchState.items.size} archives processed.",
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(percentNow, extraction.running, batchDoneCount, batchState.running) {
+        when {
+            extraction.running -> ExtractionNotifications.update(
+                appContext,
+                percentNow,
+                "$percentNow% · ${etaText(extraction.done, extraction.total, extraction.speed)}",
+            )
+            batchState.running -> ExtractionNotifications.update(
+                appContext,
+                batchPercent,
+                "Batch: $batchDoneCount of ${batchState.items.size} archives done",
+            )
+        }
+    }
+}
+
+/** Isolated leaf collector for BottomNav's active-task indicator dot. */
+@Composable
+private fun CronosBottomNavHost(
+    viewModel: CronosViewModel,
+    selected: MainTab,
+    onSelect: (MainTab) -> Unit,
+    hazeState: HazeState,
+) {
+    val extraction by viewModel.extraction.collectAsState()
+    val batchState by BatchExtractor.state.collectAsState()
+    val activeTransfer by LiveTaskStore.transfer.collectAsState()
+    val activeCompression by LiveTaskStore.compression.collectAsState()
+    val cacheProgress by CacheCleaner.progress.collectAsState()
+    val lanTransferState by LanTransferManager.state.collectAsState()
+    val lanServerActivity by LanShare.activity.collectAsState()
+    val hasActiveTasks = extraction.running || extraction.paused || batchState.running ||
+        activeTransfer != null || activeCompression != null || cacheProgress?.running == true ||
+        lanTransferState.active || lanServerActivity.activeTransfer != null
+
+    BottomNav(
+        selected = selected,
+        onSelect = onSelect,
+        hasActiveTasks = hasActiveTasks,
+        hazeState = hazeState,
+    )
+}
+
+/** Isolated leaf collector for MiniPlayerBar & SnackbarHost. */
+@Composable
+private fun CronosMiniPlayerAndToastOverlay(
+    currentTab: MainTab?,
+    compactHeight: Boolean,
+    hideOverlay: Boolean,
+    snackbar: SnackbarHostState,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier,
+) {
+    val mediaState by PlaybackEngine.state.collectAsState()
+    val showMiniPlayer = mediaState.hasActiveAudio && !hideOverlay
+    val miniPlayerBottom = when {
+        currentTab == null -> 12.dp
+        compactHeight -> 70.dp
+        else -> 92.dp
+    }
+    val snackbarBottom = when {
+        showMiniPlayer -> miniPlayerBottom + 72.dp
+        currentTab == null -> 16.dp
+        compactHeight -> 76.dp
+        else -> 98.dp
+    }
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        AnimatedVisibility(
+            visible = showMiniPlayer,
+            modifier = Modifier
+                .safeDrawingPadding()
+                .padding(start = 12.dp, end = 12.dp, bottom = miniPlayerBottom),
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            MiniPlayerBar(hazeState = hazeState)
+        }
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .safeDrawingPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = snackbarBottom),
+        ) { data ->
+            val msg = data.visuals.message
+            val low = msg.lowercase()
+            val toastStatus = when {
+                low.contains("fail") || low.contains("error") || low.contains("denied") || low.contains("cannot") || low.contains("couldn't") ->
+                    CronosStatusState.Failed
+                low.contains("continu") || low.contains("prepar") || low.contains("check") || low.contains("background") ->
+                    CronosStatusState.Running
+                else -> CronosStatusState.Done
+            }
+            key(data) {
+                CronosSwipeToast(
+                    message = msg,
+                    status = toastStatus,
+                    onDismiss = { data.dismiss() },
+                    hazeState = hazeState,
+                )
+            }
+        }
+    }
+}
+
+/** Isolated leaf collector for XAPK install modal. */
+@Composable
+private fun CronosXapkModalOverlay() {
+    val xapkState by XapkInstaller.state.collectAsState()
+    val showXapkModal = xapkState.active || xapkState.done || xapkState.error != null
+    var lastXapkState by remember { mutableStateOf(xapkState) }
+    if (showXapkModal) lastXapkState = xapkState
+    if (showXapkModal) {
+        BackHandler(enabled = true) {
+            if (!xapkState.active) XapkInstaller.dismiss()
+        }
+    }
+    AnimatedVisibility(
+        visible = showXapkModal,
+        enter = cronosOverlayEnter(),
+        exit = cronosOverlayExit(),
+    ) {
+        val shownXapk = lastXapkState
+        val xapkScrimInteraction = remember { MutableInteractionSource() }
+        val xapkCardInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (IsLightTheme) 0.28f else 0.48f))
+                .clickable(interactionSource = xapkScrimInteraction, indication = null) {
+                    if (!shownXapk.active) XapkInstaller.dismiss()
+                }
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassModalCard(
+                modifier = Modifier
+                    .widthIn(max = 380.dp)
+                    .fillMaxWidth()
+                    .dialogPopIn()
+                    .clickable(interactionSource = xapkCardInteraction, indication = null, onClick = {}),
+                glow = if (shownXapk.error != null) Danger else CronosCyan,
+                useHaze = true,
+            ) {
+                Text(
+                    text = shownXapk.title.ifBlank { "Installing app bundle" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = shownXapk.error ?: shownXapk.stage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (shownXapk.error != null) Danger else TextSecondary,
+                )
+                if (shownXapk.active) {
+                    Spacer(Modifier.height(12.dp))
+                    LinearProgressIndicator(
+                        progress = { shownXapk.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = CronosCyan,
+                        trackColor = glassTrackColor(0.08f),
+                    )
+                } else {
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        text = if (shownXapk.done) "Done" else "Close",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { XapkInstaller.dismiss() },
+                    )
+                }
+            }
+        }
+    }
 }
