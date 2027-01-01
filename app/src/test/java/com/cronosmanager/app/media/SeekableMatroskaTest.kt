@@ -254,23 +254,23 @@ class SeekableMatroskaTest {
     fun subtitleSanitizer_stripsMarkupWhilePreservingLegitimateDialogue() {
         assertEquals(
             "[Joe] And by then, it was too late.",
-            PlaybackEngine.sanitizeEmbeddedCueText("""[Joe] <span style="style2">And by then, it was too late.</span>"""),
+            sanitizeEmbeddedCueText("""[Joe] <span style="style2">And by then, it was too late.</span>"""),
         )
         assertEquals(
             "Line 1\nLine 2",
-            PlaybackEngine.sanitizeEmbeddedCueText("<i>Line 1</i><br/><b>Line 2</b>"),
+            sanitizeEmbeddedCueText("<i>Line 1</i><br/><b>Line 2</b>"),
         )
         assertEquals(
             "x < y and y > z <3 {note}",
-            PlaybackEngine.sanitizeEmbeddedCueText("x < y and y > z <3 {note}"),
+            sanitizeEmbeddedCueText("x < y and y > z <3 {note}"),
         )
         assertEquals(
             "Clean ASS line",
-            PlaybackEngine.sanitizeEmbeddedCueText("""{\an8\pos(100,200)}Clean ASS line"""),
+            sanitizeEmbeddedCueText("""{\an8\pos(100,200)}Clean ASS line"""),
         )
         assertEquals(
             """A & B "quoted" 'single' <tag>""",
-            PlaybackEngine.sanitizeEmbeddedCueText("A &amp; B &quot;quoted&quot; &#39;single&#39; &lt;tag&gt;"),
+            sanitizeEmbeddedCueText("A &amp; B &quot;quoted&quot; &#39;single&#39; &lt;tag&gt;"),
         )
     }
 }
