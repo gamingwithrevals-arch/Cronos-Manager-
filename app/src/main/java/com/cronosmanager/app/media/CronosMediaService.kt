@@ -34,7 +34,9 @@ class CronosMediaService : Service() {
                     override fun onPause() = PlaybackEngine.pause()
                     override fun onSkipToNext() = PlaybackEngine.skipNext()
                     override fun onSkipToPrevious() = PlaybackEngine.skipPrevious()
-                    override fun onSeekTo(pos: Long) = PlaybackEngine.seekTo(pos)
+                    override fun onSeekTo(pos: Long) {
+            PlaybackEngine.seekTo(pos)
+        }
                     override fun onStop() {
                         PlaybackEngine.stopAndDismiss()
                         stopSelf()
