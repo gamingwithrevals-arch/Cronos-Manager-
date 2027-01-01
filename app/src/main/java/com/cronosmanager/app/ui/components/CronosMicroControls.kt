@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,11 +88,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.Danger
 import com.cronosmanager.app.ui.theme.GlassWhite
 import com.cronosmanager.app.ui.theme.IsLightTheme
+import com.cronosmanager.app.ui.theme.SolidSurface
+import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
@@ -289,6 +294,9 @@ fun CronosSpringCheck(
                 .border(1.5.dp, if (checked) fillColor else borderColor, RoundedCornerShape(cornerRadius)),
             contentAlignment = Alignment.Center,
         ) {
+        val cbFullPath = remember { Path() }
+        val cbDstPath = remember { Path() }
+        val cbMeasure = remember { PathMeasure() }
         Canvas(modifier = Modifier.fillMaxSize()) {
             if (held > 0.01f) {
                 val r = cornerRadius.toPx()
@@ -305,17 +313,15 @@ fun CronosSpringCheck(
             if (tickDraw > 0.01f) {
                 val w = this.size.width
                 val h = this.size.height
-                val fullPath = Path().apply {
-                    moveTo(w * 0.24f, h * 0.52f)
-                    lineTo(w * 0.43f, h * 0.71f)
-                    lineTo(w * 0.76f, h * 0.32f)
-                }
-                val dst = Path()
-                val pm = PathMeasure()
-                pm.setPath(fullPath, false)
-                pm.getSegment(0f, pm.length * tickDraw, dst, true)
+                cbFullPath.reset()
+                cbFullPath.moveTo(w * 0.24f, h * 0.52f)
+                cbFullPath.lineTo(w * 0.43f, h * 0.71f)
+                cbFullPath.lineTo(w * 0.76f, h * 0.32f)
+                cbDstPath.reset()
+                cbMeasure.setPath(cbFullPath, false)
+                cbMeasure.getSegment(0f, cbMeasure.length * tickDraw, cbDstPath, true)
                 drawPath(
-                    path = dst,
+                    path = cbDstPath,
                     color = checkColor,
                     style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
@@ -539,19 +545,23 @@ fun CronosStatusMark(
         animationSpec = if (MotionPrefs.enabled) tween(240, easing = CronosMotion.ReactBitsMorphEase) else tween(0),
         label = "statusDraw",
     )
-    val spinAngle = if (status == CronosStatusState.Running && MotionPrefs.enabled) {
+    val spinAngleState = if (status == CronosStatusState.Running && MotionPrefs.enabled) {
         val inf = rememberInfiniteTransition(label = "statusSpin")
         inf.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing)),
             label = "statusAngle",
-        ).value
+        )
     } else {
-        0f
+        null
     }
+    val glyphFullPath = remember { Path() }
+    val glyphDstPath = remember { Path() }
+    val glyphMeasure = remember { PathMeasure() }
 
     Canvas(modifier = modifier.size(size)) {
+        val spinAngle = spinAngleState?.value ?: 0f
         val sw = this.size.minDimension * 0.11f
         val pad = sw
         val arcSize = Size(this.size.width - pad * 2, this.size.height - pad * 2)
@@ -596,16 +606,14 @@ fun CronosStatusMark(
                 if (drawProgress > 0.01f) {
                     val w = this.size.width
                     val h = this.size.height
-                    val p = Path().apply {
-                        moveTo(w * 0.30f, h * 0.51f)
-                        lineTo(w * 0.44f, h * 0.64f)
-                        lineTo(w * 0.71f, h * 0.36f)
-                    }
-                    val dst = Path()
-                    val pm = PathMeasure()
-                    pm.setPath(p, false)
-                    pm.getSegment(0f, pm.length * drawProgress, dst, true)
-                    drawPath(dst, activeColor, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    glyphFullPath.reset()
+                    glyphFullPath.moveTo(w * 0.30f, h * 0.51f)
+                    glyphFullPath.lineTo(w * 0.44f, h * 0.64f)
+                    glyphFullPath.lineTo(w * 0.71f, h * 0.36f)
+                    glyphDstPath.reset()
+                    glyphMeasure.setPath(glyphFullPath, false)
+                    glyphMeasure.getSegment(0f, glyphMeasure.length * drawProgress, glyphDstPath, true)
+                    drawPath(glyphDstPath, activeColor, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             }
             CronosStatusState.Failed -> {
@@ -655,22 +663,23 @@ fun CronosLatticeLoader(
     errorColor: Color = Danger,
     size: Dp = 24.dp,
 ) {
-    val phase = if (status == CronosStatusState.Running && MotionPrefs.enabled) {
+    val phaseState = if (status == CronosStatusState.Running && MotionPrefs.enabled) {
         val inf = rememberInfiniteTransition(label = "lattice")
         inf.animateFloat(
             initialValue = 0f,
             targetValue = 8f,
             animationSpec = infiniteRepeatable(tween(960, easing = LinearEasing)),
             label = "latticePhase",
-        ).value
+        )
     } else {
-        0f
+        null
     }
     val orbitOrder = remember { intArrayOf(0, 1, 2, 7, -1, 3, 6, 5, 4) }
     val doneCells = remember { setOf(2, 3, 5, 7) }
     val errorCells = remember { setOf(0, 2, 4, 6, 8) }
 
     Canvas(modifier = modifier.size(size)) {
+        val phase = phaseState?.value ?: 0f
         val gap = this.size.minDimension * 0.12f
         val cell = (this.size.minDimension - gap * 2f) / 3f
         val r = cell * 0.32f
@@ -822,8 +831,8 @@ fun CronosSwipeToast(
     }
 
     val shape = RoundedCornerShape(16.dp)
-    val fallbackBg = if (IsLightTheme) Color(0xF2FFFFFF) else Color(0xEB18181B)
-    val surfaceMod = if (hazeState != null) {
+    val fallbackBg = if (AppPrefs.themeMode == ThemeMode.PureMaterial) SolidSurface else if (IsLightTheme) Color(0xF2FFFFFF) else Color(0xEB18181B)
+    val surfaceMod = if (hazeState != null && AppPrefs.themeMode != ThemeMode.PureMaterial) {
         Modifier
             .clip(shape)
             .hazeChild(
@@ -831,6 +840,11 @@ fun CronosSwipeToast(
                 style = cronosSheetHazeStyle(IsLightTheme),
             )
             .border(0.9.dp, cronosSpecularBorder(IsLightTheme), shape)
+    } else if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        Modifier
+            .clip(shape)
+            .background(fallbackBg)
+            .border(0.8.dp, SolidSurfaceRim, shape)
     } else {
         Modifier
             .clip(shape)
@@ -904,6 +918,7 @@ fun CronosElasticSlider(
     var widthPx by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
     var overscroll by remember { mutableFloatStateOf(0f) }
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
 
     val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f))
         .coerceIn(0f, 1f)
@@ -927,7 +942,7 @@ fun CronosElasticSlider(
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     val f = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                    onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                    latestOnValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
                 }
             }
             .pointerInput(enabled, valueRange) {
@@ -937,7 +952,7 @@ fun CronosElasticSlider(
                         dragging = true
                         overscroll = 0f
                         val f = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                        onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                        latestOnValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
                     },
                     onDragEnd = {
                         dragging = false
@@ -956,7 +971,7 @@ fun CronosElasticSlider(
                             else -> 0f
                         }
                         val f = (rawX / widthPx.toFloat()).coerceIn(0f, 1f)
-                        onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                        latestOnValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
                     },
                 )
             },
@@ -1047,27 +1062,30 @@ fun Modifier.cronosAnimatedBorder(
     colors: List<Color> = listOf(CronosCyan, CronosBlue, Color.Transparent, CronosCyan),
 ): Modifier {
     if (!active) return this
-    val angle = if (MotionPrefs.enabled) {
+    val angleState = if (MotionPrefs.enabled) {
         val inf = rememberInfiniteTransition(label = "borderGlow")
         inf.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing)),
             label = "borderGlowAngle",
-        ).value
+        )
     } else {
-        0f
+        null
     }
     return this.drawWithCache {
         val strokePx = borderWidth.toPx()
+        val stroke = Stroke(width = strokePx)
         val r = cornerRadius.toPx()
+        val cr = CornerRadius(r, r)
+        val sweepBrush = Brush.sweepGradient(colors)
         onDrawWithContent {
             drawContent()
-            rotate(angle) {
+            rotate(angleState?.value ?: 0f) {
                 drawRoundRect(
-                    brush = Brush.sweepGradient(colors),
-                    cornerRadius = CornerRadius(r, r),
-                    style = Stroke(width = strokePx),
+                    brush = sweepBrush,
+                    cornerRadius = cr,
+                    style = stroke,
                 )
             }
         }
@@ -1160,10 +1178,12 @@ fun CronosShimmerText(
         label = "shimmerPhase",
     )
     // ShinyText smooth easing: 0.5 - cos(PI * t) / 2
+    // Kept as a tiny isolated leaf Text without forcing an offscreen GPU FBO + render-target switch.
+    val shimmerColors = remember(baseColor, shineColor) { listOf(baseColor, shineColor, baseColor) }
     val smooth = (0.5 - cos(PI * t) / 2.0).toFloat()
     val shift = -200f + smooth * 600f
     val brush = Brush.linearGradient(
-        colors = listOf(baseColor, shineColor, baseColor),
+        colors = shimmerColors,
         start = Offset(shift, 0f),
         end = Offset(shift + 180f, 0f),
     )

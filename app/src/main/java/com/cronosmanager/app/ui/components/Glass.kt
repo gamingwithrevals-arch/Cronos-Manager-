@@ -70,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -509,21 +510,34 @@ fun CronosBottomSheetSurface(
         windowBlurTier == WindowBlurTier.SamsungSemBlur
     val hasActiveWindowBlur = (windowBlurTier == WindowBlurTier.AndroidCrossWindow) ||
         (useSemBlur && semBlurApplied)
-    val slideStartPx = with(density) { 84.dp.toPx() }
+    val slideStartPx = with(density) { 96.dp.toPx() }
     val maxOverscrollPx = with(density) { 16.dp.toPx() }
-    val semEntrance = remember { Animatable(if (MotionPrefs.enabled && useSemBlur) slideStartPx else 0f) }
+    val entranceProgress = remember { Animatable(if (MotionPrefs.enabled) 0f else 1f) }
+    var entranceCancelled by remember { mutableStateOf(!MotionPrefs.enabled) }
+    var entranceJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
         if (MotionPrefs.enabled) {
-            if (useSemBlur) {
-                launch {
-                    semEntrance.animateTo(0f, CronosMotion.iosSheetSpring())
-                }
+            entranceJob = launch {
+                entranceProgress.animateTo(1f, CronosMotion.iosSheetSpring())
+                entranceCancelled = true
             }
             scrimProgress.animateTo(1f, tween(170, easing = CronosMotion.EmphasizedDecelerate))
         } else {
-            semEntrance.snapTo(0f)
+            entranceProgress.snapTo(1f)
             scrimProgress.snapTo(1f)
+        }
+    }
+
+    fun cancelEntranceForTakeover() {
+        if (!entranceCancelled) {
+            val remainingEnterPx = (1f - entranceProgress.value) * slideStartPx
+            entranceCancelled = true
+            entranceJob?.cancel()
+            entranceJob = null
+            if (remainingEnterPx > 0.5f) {
+                dragPx += remainingEnterPx
+            }
         }
     }
 
@@ -531,6 +545,7 @@ fun CronosBottomSheetSurface(
         if (dismissing) return 0f
         settleJob?.cancel()
         settleJob = null
+        cancelEntranceForTakeover()
         val prev = dragPx
         val candidate = prev + delta
         // iOS-style upward rubber-band only on direct sheet drag; nested scroll clamps cleanly at 0f
@@ -550,6 +565,7 @@ fun CronosBottomSheetSurface(
 
     fun animateToDismiss(initialVelocity: Float = 0f) {
         if (dismissing) return
+        cancelEntranceForTakeover()
         dismissing = true
         settleJob?.cancel()
         val start = dragPx
@@ -737,32 +753,42 @@ fun CronosBottomSheetSurface(
                 .heightIn(max = maxSheetHeight)
                 .then(
                     if (useSemBlur) {
-                        Modifier.offset { IntOffset(0, (dragPx + semEntrance.value).roundToInt()) }
+                        Modifier.offset {
+                            val enterY = if (entranceCancelled) 0f else (1f - entranceProgress.value) * slideStartPx
+                            IntOffset(0, (dragPx + enterY).roundToInt())
+                        }
                     } else {
-                        Modifier
-                            .sheetSlideIn()
-                            .graphicsLayer {
-                                translationY = dragPx
-                                val dragFrac = if (sheetHeightPx > 0f && dragPx > 0f) {
-                                    (dragPx / sheetHeightPx).coerceIn(0f, 1f)
-                                } else {
-                                    0f
-                                }
-                                val dragScale = 1f - (dragFrac * 0.025f)
-                                scaleX = dragScale
-                                scaleY = dragScale
+                        Modifier.graphicsLayer {
+                            val t = if (entranceCancelled) 1f else entranceProgress.value
+                            val enterY = (1f - t) * slideStartPx
+                            val enterScale = if (t < 0.999f) 0.965f + (0.035f * t) else 1f
+                            val dragFrac = if (sheetHeightPx > 0f && dragPx > 0f) {
+                                (dragPx / sheetHeightPx).coerceIn(0f, 1f)
+                            } else {
+                                0f
                             }
+                            val combinedScale = enterScale * (1f - dragFrac * 0.025f)
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+                            alpha = if (t < 0.999f) (t * 1.6f).coerceIn(0f, 1f) else 1f
+                            translationY = enterY + dragPx
+                            scaleX = combinedScale
+                            scaleY = combinedScale
+                        }
                     },
                 )
                 .onGloballyPositioned { coords ->
-                    sheetHeightPx = coords.size.height.toFloat()
-                    val pos = coords.positionInRoot() - scrimOrigin
-                    sheetCutout = Rect(
-                        left = pos.x,
-                        top = pos.y,
-                        right = pos.x + coords.size.width.toFloat(),
-                        bottom = pos.y + coords.size.height.toFloat(),
-                    )
+                    val h = coords.size.height.toFloat()
+                    if (sheetHeightPx != h) sheetHeightPx = h
+                    if (hasActiveWindowBlur) {
+                        val pos = coords.positionInRoot() - scrimOrigin
+                        val nextRect = Rect(
+                            left = pos.x,
+                            top = pos.y,
+                            right = pos.x + coords.size.width.toFloat(),
+                            bottom = pos.y + h,
+                        )
+                        if (sheetCutout != nextRect) sheetCutout = nextRect
+                    }
                 }
                 .nestedScroll(nestedScrollConnection)
                 .draggable(
@@ -1068,29 +1094,39 @@ fun PlanBar(
     val required = (needed + keepFree).coerceAtLeast(1L)
     val scale = maxOf(maxOf(free, required), 1L).toFloat()
     val spec = if (MotionPrefs.enabled) spring<Float>(dampingRatio = 0.80f, stiffness = 360f) else tween(0)
-    val needFraction by animateFloatAsState(targetValue = (needed.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planNeed")
-    val keepFraction by animateFloatAsState(targetValue = (keepFree.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planKeep")
-    val freeFraction by animateFloatAsState(targetValue = (free.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planFree")
+    val needFractionState = animateFloatAsState(targetValue = (needed.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planNeed")
+    val keepFractionState = animateFloatAsState(targetValue = (keepFree.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planKeep")
+    val freeFractionState = animateFloatAsState(targetValue = (free.toFloat() / scale).coerceIn(0f, 1f), animationSpec = spec, label = "planFree")
+    val trackColor = glassTrackColor(0.08f)
+    val needColors = remember(fits, CronosBlue, CronosCyan) {
+        if (fits) listOf(CronosBlue, CronosCyan) else listOf(Danger.copy(alpha = 0.90f), Warning)
+    }
 
-    Canvas(modifier = modifier.fillMaxWidth().height(12.dp)) {
-        val radius = size.height / 2f
-        drawRoundRect(
-            color = glassTrackColor(0.08f),
-            cornerRadius = CornerRadius(radius),
-        )
-        val needWidth = size.width * needFraction
-        val keepWidth = size.width * keepFraction
-        if (needWidth > 0f) {
-            drawRoundRect(
-                brush = if (fits) {
-                    Brush.horizontalGradient(listOf(CronosBlue, CronosCyan))
-                } else {
-                    Brush.horizontalGradient(listOf(Danger.copy(alpha = 0.90f), Warning))
-                },
-                size = Size(needWidth.coerceAtLeast(0f), size.height),
-                cornerRadius = CornerRadius(radius),
-            )
-        }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(12.dp)
+            .drawWithCache {
+                val radius = size.height / 2f
+                val cr = CornerRadius(radius)
+                val needBrush = Brush.horizontalGradient(needColors)
+                onDrawBehind {
+                    val needFraction = needFractionState.value
+                    val keepFraction = keepFractionState.value
+                    val freeFraction = freeFractionState.value
+                    drawRoundRect(
+                        color = trackColor,
+                        cornerRadius = cr,
+                    )
+                    val needWidth = size.width * needFraction
+                    val keepWidth = size.width * keepFraction
+                    if (needWidth > 0f) {
+                        drawRoundRect(
+                            brush = needBrush,
+                            size = Size(needWidth.coerceAtLeast(0f), size.height),
+                            cornerRadius = cr,
+                        )
+                    }
         if (keepWidth > 0f) {
             val gap = if (needWidth > 0f) 2.dp.toPx() else 0f
             drawRoundRect(
@@ -1107,7 +1143,9 @@ fun PlanBar(
             end = Offset(freeX, size.height),
             strokeWidth = 1.8.dp.toPx(),
         )
-    }
+                    }
+            },
+    )
 }
 
 @Composable

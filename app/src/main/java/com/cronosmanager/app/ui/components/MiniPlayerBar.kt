@@ -49,10 +49,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.media.PlaybackEngine
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.IsLightTheme
+import com.cronosmanager.app.ui.theme.SolidSurface
+import com.cronosmanager.app.ui.theme.SolidSurfaceRim
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.viewer.MediaPlayerActivity
@@ -81,14 +85,25 @@ fun MiniPlayerBar(
     val shape = RoundedCornerShape(22.dp)
     val isLight = IsLightTheme
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .offset { IntOffset(dragX.value.roundToInt(), 0) }
+    val surfaceMod = if (AppPrefs.themeMode == ThemeMode.PureMaterial) {
+        Modifier
+            .shadow(elevation = if (isLight) 10.dp else 16.dp, shape = shape, clip = false)
+            .clip(shape)
+            .background(SolidSurface)
+            .border(0.8.dp, SolidSurfaceRim, shape)
+    } else {
+        Modifier
             .shadow(elevation = if (isLight) 10.dp else 18.dp, shape = shape, clip = false)
             .clip(shape)
             .hazeChild(state = hazeState, style = cronosSheetHazeStyle(isLight))
             .border(0.9.dp, cronosSpecularBorder(isLight), shape)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .offset { IntOffset(dragX.value.roundToInt(), 0) }
+            .then(surfaceMod)
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragEnd = {

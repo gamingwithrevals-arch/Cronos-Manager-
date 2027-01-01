@@ -146,7 +146,7 @@ fun BottomNav(
     }
     val tabs = MainTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
-    val animatedIndex by animateFloatAsState(
+    val animatedIndexState = animateFloatAsState(
         targetValue = selectedIndex.toFloat(),
         animationSpec = if (MotionPrefs.enabled) CronosMotion.iosLiquidSpring() else tween(0),
         label = "navIndicator",
@@ -195,9 +195,10 @@ fun BottomNav(
                         .width(slotWidth)
                         .height(itemHeight)
                         .graphicsLayer {
-                            translationX = animatedIndex * slotPx
+                            val idx = animatedIndexState.value
+                            translationX = idx * slotPx
                             if (MotionPrefs.enabled) {
-                                val travel = abs(selectedIndex.toFloat() - animatedIndex)
+                                val travel = abs(selectedIndex.toFloat() - idx)
                                 scaleX = 1f + (travel * 0.08f).coerceAtMost(0.14f)
                                 scaleY = 1f - (travel * 0.04f).coerceAtMost(0.06f)
                             }
@@ -250,7 +251,7 @@ private fun BottomNavItem(
         animationSpec = CronosMotion.fastTween(),
         label = "tabLabel",
     )
-    val iconScale by animateFloatAsState(
+    val iconScaleState = animateFloatAsState(
         targetValue = if (selected && MotionPrefs.enabled) 1.10f else 1f,
         animationSpec = if (MotionPrefs.enabled) CronosMotion.iosMicroSpring() else tween(0),
         label = "tabIconScale",
@@ -276,8 +277,9 @@ private fun BottomNavItem(
                     modifier = Modifier
                         .size(19.dp)
                         .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val s = iconScaleState.value
+                            scaleX = s
+                            scaleY = s
                         },
                 )
                 if (showBadge) {
@@ -313,8 +315,9 @@ private fun BottomNavItem(
                     modifier = Modifier
                         .size(21.dp)
                         .graphicsLayer {
-                            scaleX = iconScale
-                            scaleY = iconScale
+                            val s = iconScaleState.value
+                            scaleX = s
+                            scaleY = s
                         },
                 )
                 if (showBadge) {
@@ -335,7 +338,7 @@ private fun BottomNavItem(
 
 @Composable
 private fun ActiveTaskDot(modifier: Modifier = Modifier) {
-    val pulse = if (MotionPrefs.enabled) {
+    val pulseState = if (MotionPrefs.enabled) {
         rememberInfiniteTransition(label = "taskDot").animateFloat(
             initialValue = 0.82f,
             targetValue = 1.25f,
@@ -344,17 +347,18 @@ private fun ActiveTaskDot(modifier: Modifier = Modifier) {
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "dotScale",
-        ).value
+        )
     } else {
-        1f
+        null
     }
 
     Box(
         modifier = modifier
             .size(7.dp)
             .graphicsLayer {
-                scaleX = pulse
-                scaleY = pulse
+                val p = pulseState?.value ?: 1f
+                scaleX = p
+                scaleY = p
             }
             .clip(CircleShape)
             .background(Success),

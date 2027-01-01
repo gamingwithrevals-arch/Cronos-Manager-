@@ -34,7 +34,9 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
@@ -42,7 +44,6 @@ import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -168,10 +169,24 @@ private class TactilePressNode(
     var alphaDrop: Float,
 ) : Modifier.Node(), LayoutModifierNode {
     private val progress = Animatable(0f)
+    private var isLayerActive by mutableStateOf(false)
     private var collectJob: Job? = null
 
     override fun onAttach() {
-        startCollecting()
+        isLayerActive = false
+        collectJob?.cancel()
+        collectJob = coroutineScope.launch {
+            if (progress.value != 0f) {
+                progress.snapTo(0f)
+            }
+            startCollectingInternal()
+        }
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        isLayerActive = false
     }
 
     fun update(
@@ -193,31 +208,48 @@ private class TactilePressNode(
     private fun startCollecting() {
         collectJob?.cancel()
         collectJob = coroutineScope.launch {
-            interactionSource.interactions.collectLatest { interaction ->
+            startCollectingInternal()
+        }
+    }
+
+    private suspend fun startCollectingInternal() {
+        interactionSource.interactions.collectLatest { interaction ->
                 val target = when {
                     !enabled || !MotionPrefs.enabled -> 0f
                     interaction is PressInteraction.Press -> 1f
                     interaction is PressInteraction.Release || interaction is PressInteraction.Cancel -> 0f
                     else -> return@collectLatest
                 }
-                if (MotionPrefs.enabled) {
-                    progress.animateTo(target, CronosMotion.iosMicroSpring())
-                } else {
-                    progress.snapTo(target)
+                if (target > 0f || progress.value > 0.001f) {
+                    isLayerActive = true
+                }
+                try {
+                    if (MotionPrefs.enabled) {
+                        progress.animateTo(target, CronosMotion.iosMicroSpring())
+                    } else {
+                        progress.snapTo(target)
+                    }
+                } finally {
+                    if (progress.value <= 0.001f) {
+                        isLayerActive = false
+                    }
                 }
             }
-        }
     }
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                val p = progress.value
-                val s = 1f - (1f - pressedScale) * p
-                scaleX = s
-                scaleY = s
-                alpha = 1f - alphaDrop * p
+            if (!isLayerActive) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val p = progress.value
+                    val s = 1f - (1f - pressedScale) * p
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - alphaDrop * p
+                }
             }
         }
     }
@@ -307,99 +339,145 @@ fun Modifier.tactileCombinedClick(
         )
 }
 
+private enum class EntrancePreset { Stagger, Sheet, Dialog }
+
+/**
+ * Unified zero-recomposition Modifier.Node for one-shot spring entrances.
+ * Uses a two-state [isLayerActive] flag so `progress.value` is read strictly inside
+ * `placeWithLayer` (0 layout/placement passes per frame) and drops the GPU layer once settled.
+ */
+private class SpringEntranceNode(
+    var preset: EntrancePreset,
+    var delayMs: Long,
+    var offsetDp: Float,
+) : Modifier.Node(), LayoutModifierNode, CompositionLocalConsumerModifierNode {
+    private val progress = Animatable(if (MotionPrefs.enabled) 0f else 1f)
+    private var isLayerActive by mutableStateOf(MotionPrefs.enabled)
+    private var animJob: Job? = null
+
+    override fun onAttach() {
+        if (!MotionPrefs.enabled) {
+            isLayerActive = false
+            if (progress.value < 1f) {
+                animJob = coroutineScope.launch { progress.snapTo(1f) }
+            }
+            return
+        }
+        if (progress.value >= 0.999f) {
+            isLayerActive = false
+            return
+        }
+        isLayerActive = true
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            try {
+                if (delayMs > 0L) delay(delayMs)
+                val spec = when (preset) {
+                    EntrancePreset.Stagger -> CronosMotion.iosNavSpring<Float>()
+                    EntrancePreset.Sheet, EntrancePreset.Dialog -> CronosMotion.iosSheetSpring<Float>()
+                }
+                progress.animateTo(targetValue = 1f, animationSpec = spec)
+            } finally {
+                if (progress.value >= 0.999f) {
+                    isLayerActive = false
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+    }
+
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        val offsetPx = with(currentValueOf(LocalDensity)) { offsetDp.dp.toPx() }
+        return layout(placeable.width, placeable.height) {
+            if (!isLayerActive) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val live = progress.value
+                    when (preset) {
+                        EntrancePreset.Stagger -> {
+                            alpha = (live * 1.35f).coerceIn(0f, 1f)
+                            translationY = (1f - live) * offsetPx
+                            val s = 0.965f + (0.035f * live)
+                            scaleX = s
+                            scaleY = s
+                        }
+                        EntrancePreset.Sheet -> {
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                            alpha = (live * 1.6f).coerceIn(0f, 1f)
+                            translationY = (1f - live) * offsetPx
+                            val s = 0.965f + (0.035f * live)
+                            scaleX = s
+                            scaleY = s
+                        }
+                        EntrancePreset.Dialog -> {
+                            alpha = (live * 1.5f).coerceIn(0f, 1f)
+                            translationY = (1f - live) * offsetPx
+                            val s = 0.89f + (0.11f * live)
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class SpringEntranceElement(
+    val preset: EntrancePreset,
+    val delayMs: Long,
+    val offsetDp: Float,
+) : ModifierNodeElement<SpringEntranceNode>() {
+    override fun create(): SpringEntranceNode = SpringEntranceNode(preset, delayMs, offsetDp)
+
+    override fun update(node: SpringEntranceNode) {
+        node.preset = preset
+        node.delayMs = delayMs
+        node.offsetDp = offsetDp
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "springEntrance"
+        properties["preset"] = preset.name
+        properties["delayMs"] = delayMs
+    }
+}
+
 /**
  * One-shot GPU-only staggered spring rise for top-level cards and sections.
- * Zero recompositions once settled.
  */
 fun Modifier.staggeredEntrance(
     index: Int,
     offsetDp: Float = 16f,
-): Modifier = composed {
-    val animate = MotionPrefs.enabled
-    val progress = remember { Animatable(if (animate) 0f else 1f) }
-    val offsetPx = with(LocalDensity.current) { offsetDp.dp.toPx() }
-
-    LaunchedEffect(Unit) {
-        if (animate && progress.value < 1f) {
-            val waitMs = (index.coerceIn(0, 8) * 20).toLong()
-            if (waitMs > 0L) delay(waitMs)
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = CronosMotion.iosNavSpring(),
-            )
-        } else if (!animate) {
-            progress.snapTo(1f)
-        }
-    }
-
-    this.graphicsLayer {
-        val t = progress.value
-        alpha = (t * 1.35f).coerceIn(0f, 1f)
-        translationY = (1f - t) * offsetPx
-        val s = 0.965f + (0.035f * t)
-        scaleX = s
-        scaleY = s
-    }
-}
+): Modifier = this then SpringEntranceElement(
+    preset = EntrancePreset.Stagger,
+    delayMs = (index.coerceIn(0, 8) * 20).toLong(),
+    offsetDp = offsetDp,
+)
 
 /**
  * GPU-only iOS spring slide-up + bottom-anchored scale-in for every CronosBottomSheet popup.
  */
-fun Modifier.sheetSlideIn(): Modifier = composed {
-    val animate = MotionPrefs.enabled
-    val progress = remember { Animatable(if (animate) 0f else 1f) }
-    val slidePx = with(LocalDensity.current) { 96.dp.toPx() }
-
-    LaunchedEffect(Unit) {
-        if (animate) {
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = CronosMotion.iosSheetSpring(),
-            )
-        } else {
-            progress.snapTo(1f)
-        }
-    }
-
-    this.graphicsLayer {
-        val t = progress.value
-        transformOrigin = TransformOrigin(0.5f, 1f)
-        alpha = (t * 1.6f).coerceIn(0f, 1f)
-        translationY = (1f - t) * slidePx
-        val s = 0.965f + (0.035f * t)
-        scaleX = s
-        scaleY = s
-    }
-}
+fun Modifier.sheetSlideIn(): Modifier = this then SpringEntranceElement(
+    preset = EntrancePreset.Sheet,
+    delayMs = 0L,
+    offsetDp = 96f,
+)
 
 /**
  * GPU-only iOS spring popover scale-in for GlassModalCard dialogs.
  */
-fun Modifier.dialogPopIn(): Modifier = composed {
-    val animate = MotionPrefs.enabled
-    val progress = remember { Animatable(if (animate) 0f else 1f) }
-    val liftPx = with(LocalDensity.current) { 20.dp.toPx() }
-
-    LaunchedEffect(Unit) {
-        if (animate) {
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = CronosMotion.iosSheetSpring(),
-            )
-        } else {
-            progress.snapTo(1f)
-        }
-    }
-
-    this.graphicsLayer {
-        val t = progress.value
-        alpha = (t * 1.5f).coerceIn(0f, 1f)
-        translationY = (1f - t) * liftPx
-        val s = 0.89f + (0.11f * t)
-        scaleX = s
-        scaleY = s
-    }
-}
+fun Modifier.dialogPopIn(): Modifier = this then SpringEntranceElement(
+    preset = EntrancePreset.Dialog,
+    delayMs = 0L,
+    offsetDp = 20f,
+)
 
 // --- Apple/iOS Spatial Navigation Transitions (Spring-Driven, Not Generic Crossfades) ---
 
