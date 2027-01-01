@@ -4,6 +4,8 @@ import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cronosmanager.app.media.AudioEqPreset
+import com.cronosmanager.app.media.EffectAvailability
 import com.cronosmanager.app.media.AudioTrackMeta
 import com.cronosmanager.app.media.EmbeddedTrackOption
 import com.cronosmanager.app.media.LoadedSubtitle
@@ -81,6 +87,7 @@ import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 val SUBTITLE_COLOR_PRESETS = listOf(
     Color.White,
@@ -89,6 +96,8 @@ val SUBTITLE_COLOR_PRESETS = listOf(
     Color(0xFFA5D6A7),
     Color(0xFFFFAB91),
 )
+
+private val eqBandLabels = listOf("Sub", "Bass", "Mid", "Voice", "Treble")
 
 @Composable
 fun CronosSubtitleOverlay(
@@ -105,11 +114,7 @@ fun CronosSubtitleOverlay(
             .padding(bottom = bottomPad),
         contentAlignment = Alignment.BottomCenter,
     ) {
-        SubtitleStyledText(
-            text = text,
-            style = style,
-            scale = 1f,
-        )
+        SubtitleStyledText(text = text, style = style, scale = 1f)
     }
 }
 
@@ -170,6 +175,75 @@ private fun SubtitleStyledText(
     }
 }
 
+/** Horizontally scrollable full-text chips — guarantees ZERO "..." text clipping at any font scale. */
+@Composable
+private fun <T> ScrollableChipRow(
+    items: List<T>,
+    selectedItem: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEach { item ->
+            val selected = item == selectedItem
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (selected) CronosCyan.copy(alpha = if (IsLightTheme) 0.18f else 0.25f)
+                        else glassTrackColor(0.08f),
+                    )
+                    .border(
+                        width = if (selected) 1.dp else 0.7.dp,
+                        color = if (selected) CronosCyan.copy(alpha = 0.65f) else glassHairlineColor(0.14f),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    .selectable(
+                        selected = selected,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(item) },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = labelOf(item),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) TextPrimary else TextSecondary,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ValueBadge(text: String) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(CronosCyan.copy(alpha = if (IsLightTheme) 0.15f else 0.20f))
+            .border(0.7.dp, CronosCyan.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = CronosCyan,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 fun VideoTracksAndSubtitlesSheet(
     state: PlaybackUiState,
@@ -189,8 +263,8 @@ fun VideoTracksAndSubtitlesSheet(
     onSelectEmbeddedTrack: (EmbeddedTrackOption) -> Unit,
     onDisableAllSubtitles: () -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Tracks", "Sync", "Style")
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf("Tracks", "Sync", "Look")
 
     Column(
         modifier = Modifier
@@ -205,12 +279,12 @@ fun VideoTracksAndSubtitlesSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Tracks & Subtitles", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                Text("Subtitles & Audio", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Text(
-                    text = loaded?.let { "${it.displayName} · ${it.cues.size} cues (${it.detectedCharset})" }
-                        ?: if (state.subtitleTracks.any { it.selected && !state.embeddedSubtitlesDisabled }) "Embedded subtitle active"
-                        else if (sidecarCandidates.isNotEmpty()) "${sidecarCandidates.size} matching subtitle(s) in folder"
-                        else "No subtitle active",
+                    text = loaded?.let { "${it.displayName} · ${it.cues.size} lines" }
+                        ?: if (state.subtitleTracks.any { it.selected && !state.embeddedSubtitlesDisabled }) "Built-in subtitles active"
+                        else if (sidecarCandidates.isNotEmpty()) "${sidecarCandidates.size} subtitle file(s) found in folder"
+                        else "No subtitles loaded",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -242,8 +316,7 @@ fun VideoTracksAndSubtitlesSheet(
             ) {
                 when (activeTab) {
                     0 -> {
-                        // Audio Tracks + External Audio
-                        Text("Audio Tracks", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
+                        Text("Audio", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
                         if (state.externalAudioName != null) {
                             SheetSelectableRow(
                                 label = "External: ${state.externalAudioName}",
@@ -269,9 +342,8 @@ fun VideoTracksAndSubtitlesSheet(
                             }
                         }
 
-                        // Detected Same-Folder Sidecar Subtitles
                         if (sidecarCandidates.isNotEmpty()) {
-                            Text("Detected Folder Subtitles (${sidecarCandidates.size})", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
+                            Text("Found in Folder", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
                             sidecarCandidates.forEach { cand ->
                                 val isSelected = loaded?.sourcePath == cand.file.absolutePath
                                 SheetSelectableRow(
@@ -282,9 +354,8 @@ fun VideoTracksAndSubtitlesSheet(
                             }
                         }
 
-                        // Embedded Subtitles
                         if (state.subtitleTracks.isNotEmpty()) {
-                            Text("Embedded Subtitles", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
+                            Text("Built-in Subtitles", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
                             state.subtitleTracks.forEach { tr ->
                                 SheetSelectableRow(
                                     label = tr.label,
@@ -294,17 +365,16 @@ fun VideoTracksAndSubtitlesSheet(
                             }
                         }
 
-                        // External SAF Subtitle Picker & Disable
-                        Text("External Subtitle File", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Text("Add Subtitle File", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             PrimaryButton(
-                                text = "Browse (.srt/.ass/.vtt/.smi/.sub)",
+                                text = "Browse Subtitle File",
                                 modifier = Modifier.weight(1f),
                                 onClick = onPickExternalSubtitle,
                             )
                             if (loaded != null || !state.embeddedSubtitlesDisabled) {
                                 SecondaryButton(
-                                    text = "Off",
+                                    text = "Turn Off",
                                     onClick = {
                                         onClearExternalSubtitle()
                                         onDisableAllSubtitles()
@@ -312,23 +382,28 @@ fun VideoTracksAndSubtitlesSheet(
                                 )
                             }
                         }
-
-                        Text("Preferred Subtitle Language", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                        val langOpts = SubtitleEngine.PREFERRED_LANGUAGES
-                        CronosSegmentedPill(
-                            items = langOpts,
-                            selectedIndex = langOpts.indexOfFirst { it.first == preferredLang }.coerceAtLeast(0),
-                            onSelect = { onPreferredLangChange(langOpts[it].first) },
-                            labelOf = { it.second },
+                        Text(
+                            text = "Supports SRT, ASS, SSA, VTT, SMI and text SUB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
                         )
 
-                        Text("Character Encoding", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                        val topEncodings = SubtitleEngine.ENCODINGS.take(4)
-                        CronosSegmentedPill(
-                            items = topEncodings,
-                            selectedIndex = topEncodings.indexOfFirst { it.code == style.encodingCode }.coerceAtLeast(0),
-                            onSelect = { onEncodingChange(topEncodings[it].code) },
+                        Text("Preferred Language", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        ScrollableChipRow(
+                            items = SubtitleEngine.PREFERRED_LANGUAGES,
+                            selectedItem = SubtitleEngine.PREFERRED_LANGUAGES.firstOrNull { it.first == preferredLang }
+                                ?: SubtitleEngine.PREFERRED_LANGUAGES.first(),
+                            labelOf = { it.second },
+                            onSelect = { onPreferredLangChange(it.first) },
+                        )
+
+                        Text("Text Encoding", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        val encodingOpts = SubtitleEngine.ENCODINGS.take(6)
+                        ScrollableChipRow(
+                            items = encodingOpts,
+                            selectedItem = encodingOpts.firstOrNull { it.code == style.encodingCode } ?: encodingOpts.first(),
                             labelOf = { it.label },
+                            onSelect = { onEncodingChange(it.code) },
                         )
                     }
 
@@ -338,12 +413,8 @@ fun VideoTracksAndSubtitlesSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Subtitle Delay (Manual / Cue-Snap)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                            Text(
-                                "${if (style.offsetMs >= 0) "+${style.offsetMs}" else "${style.offsetMs}"} ms",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = CronosCyan,
-                            )
+                            Text("Timing Shift", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("${if (style.offsetMs >= 0) "+${style.offsetMs}" else "${style.offsetMs}"} ms")
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(-500L to "-0.5s", -100L to "-0.1s", 100L to "+0.1s", 500L to "+0.5s").forEach { (delta, lbl) ->
@@ -354,16 +425,16 @@ fun VideoTracksAndSubtitlesSheet(
                                         .background(glassTrackColor(0.09f))
                                         .border(0.6.dp, glassHairlineColor(0.14f), RoundedCornerShape(10.dp))
                                         .bounceClick { onStyleChange(style.copy(offsetMs = (style.offsetMs + delta).coerceIn(-60_000L, 60_000L))) }
-                                        .padding(vertical = 9.dp),
+                                        .padding(vertical = 10.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(lbl, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                                    Text(lbl, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1)
                                 }
                             }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryButton(
-                                text = "Snap Nearest Cue Here",
+                                text = "Align Nearest Line",
                                 modifier = Modifier.weight(1f),
                                 enabled = loaded != null,
                                 onClick = onSnapSyncNow,
@@ -374,13 +445,12 @@ fun VideoTracksAndSubtitlesSheet(
                                 onClick = { onStyleChange(style.copy(offsetMs = 0L, fpsSync = SubtitleFpsSync.NONE)) },
                             )
                         }
-                        Text("FPS Drift Correction", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                        val fpsEntries = SubtitleFpsSync.entries
-                        CronosSegmentedPill(
-                            items = fpsEntries,
-                            selectedIndex = fpsEntries.indexOf(style.fpsSync).coerceAtLeast(0),
-                            onSelect = { onStyleChange(style.copy(fpsSync = fpsEntries[it])) },
-                            labelOf = { it.label },
+                        Text("Frame-Rate Match", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        ScrollableChipRow(
+                            items = SubtitleFpsSync.entries,
+                            selectedItem = style.fpsSync,
+                            labelOf = { if (it == SubtitleFpsSync.NONE) "Normal (1:1)" else it.label },
+                            onSelect = { onStyleChange(style.copy(fpsSync = it)) },
                         )
                     }
 
@@ -394,25 +464,30 @@ fun VideoTracksAndSubtitlesSheet(
                                 .padding(vertical = 14.dp, horizontal = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            SubtitleStyledText(
-                                text = "Live Subtitle Preview",
-                                style = style,
-                                scale = 0.85f,
-                            )
+                            SubtitleStyledText(text = "Live Subtitle Preview", style = style, scale = 0.85f)
                         }
-                        Text("Size: ${style.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Text Size", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("${style.fontSizeSp.toInt()} sp")
+                        }
                         CronosElasticSlider(
                             value = style.fontSizeSp,
                             onValueChange = { onStyleChange(style.copy(fontSizeSp = it)) },
                             valueRange = 14f..36f,
                         )
-                        Text("Vertical Position: ${(style.bottomPaddingPercent * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Height", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("${(style.bottomPaddingPercent * 100).toInt()}%")
+                        }
                         CronosElasticSlider(
                             value = style.bottomPaddingPercent,
                             onValueChange = { onStyleChange(style.copy(bottomPaddingPercent = it)) },
                             valueRange = 0.04f..0.40f,
                         )
-                        Text("Background Scrim: ${(style.bgAlpha * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Background Box", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("${(style.bgAlpha * 100).toInt()}%")
+                        }
                         CronosElasticSlider(
                             value = style.bgAlpha,
                             onValueChange = { onStyleChange(style.copy(bgAlpha = it)) },
@@ -503,7 +578,7 @@ fun VideoPictureSheet(
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             Text(
-                text = "Real-time GPU picture adjustments require Android 12 or higher (RenderEffect API).",
+                text = "Live color adjustments require Android 12 or newer.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary,
             )
@@ -516,33 +591,164 @@ fun VideoPictureSheet(
             "Cinema" to VideoColorState(brightness = -0.02f, contrast = 1.10f, saturation = 0.94f, warmth = 0.08f),
             "Night" to VideoColorState(brightness = -0.08f, contrast = 0.95f, saturation = 0.88f, warmth = 0.16f),
         )
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            presets.forEach { (label, preset) ->
-                val active = colorState == preset
+        ScrollableChipRow(
+            items = presets,
+            selectedItem = presets.firstOrNull { it.second == colorState } ?: presets.first(),
+            labelOf = { it.first },
+            onSelect = { onColorChange(it.second) },
+        )
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Brightness", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+            ValueBadge("${(colorState.brightness * 100).toInt()}%")
+        }
+        CronosElasticSlider(value = colorState.brightness, onValueChange = { onColorChange(colorState.copy(brightness = it)) }, valueRange = -0.35f..0.35f)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Contrast", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+            ValueBadge("${(colorState.contrast * 100).toInt()}%")
+        }
+        CronosElasticSlider(value = colorState.contrast, onValueChange = { onColorChange(colorState.copy(contrast = it)) }, valueRange = 0.6f..1.5f)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Color Pop", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+            ValueBadge("${(colorState.saturation * 100).toInt()}%")
+        }
+        CronosElasticSlider(value = colorState.saturation, onValueChange = { onColorChange(colorState.copy(saturation = it)) }, valueRange = 0f..1.8f)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Warmth", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+            ValueBadge("${(colorState.warmth * 100).toInt()}%")
+        }
+        CronosElasticSlider(value = colorState.warmth, onValueChange = { onColorChange(colorState.copy(warmth = it)) }, valueRange = -0.25f..0.25f)
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+/** Shared interactive 5-band Equalizer + Presets + Volume Boost panel used by both Video & Music players. */
+@Composable
+private fun SoundEqualizerPanel(
+    state: PlaybackUiState,
+    onEqPresetChange: (AudioEqPreset) -> Unit,
+    onCustomEqBandChange: (Int, Int) -> Unit,
+    onLoudnessBoostChange: (Int) -> Unit,
+) {
+    val activeBands = if (state.eqPreset == AudioEqPreset.CUSTOM) {
+        state.customEqBands
+    } else {
+        state.eqPreset.bandOffsetsDb.toList()
+    }
+
+    Text("Sound Style", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+    ScrollableChipRow(
+        items = AudioEqPreset.entries,
+        selectedItem = state.eqPreset,
+        labelOf = { it.label },
+        onSelect = onEqPresetChange,
+    )
+
+    val fxStatus = state.audioFxStatus
+    val eqNotice = when (fxStatus.eq.availability) {
+        EffectAvailability.UNSUPPORTED -> "Equalizer is not supported on this device."
+        EffectAvailability.LOST_CONTROL -> "Another app currently controls audio effects."
+        EffectAvailability.CONFIG_FAILED -> "Could not apply equalizer settings right now."
+        else -> null
+    }
+    val loudnessNotice = when (fxStatus.loudness.availability) {
+        EffectAvailability.UNSUPPORTED -> "Volume boost is not supported on this device."
+        EffectAvailability.LOST_CONTROL -> "Volume boost control was taken by another app."
+        EffectAvailability.CONFIG_FAILED -> "Could not apply volume boost right now."
+        else -> null
+    }
+
+    // Live 5-Band Equalizer Sliders
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(glassTrackColor(0.06f))
+            .border(0.7.dp, glassHairlineColor(0.12f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("5-Band Equalizer", style = MaterialTheme.typography.labelMedium, color = CronosCyan, fontWeight = FontWeight.SemiBold)
+            if (state.eqPreset != AudioEqPreset.FLAT) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) CronosCyan.copy(alpha = if (IsLightTheme) 0.18f else 0.24f) else glassTrackColor(0.08f))
-                        .border(1.dp, if (active) CronosCyan.copy(alpha = 0.55f) else glassHairlineColor(0.12f), RoundedCornerShape(10.dp))
-                        .bounceClick { onColorChange(preset) }
-                        .padding(vertical = 9.dp),
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .bounceClick { onEqPresetChange(AudioEqPreset.FLAT) }
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(label, style = MaterialTheme.typography.labelMedium, color = TextPrimary)
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TextSecondary,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }
+        eqBandLabels.forEachIndexed { idx, bandName ->
+            val db = activeBands.getOrElse(idx) { 0 }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = bandName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    modifier = Modifier.width(46.dp),
+                    maxLines = 1,
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    CronosElasticSlider(
+                        value = db.toFloat(),
+                        onValueChange = { onCustomEqBandChange(idx, it.roundToInt()) },
+                        valueRange = -12f..12f,
+                    )
+                }
+                Text(
+                    text = if (db > 0) "+$db" else "$db",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (db != 0) CronosCyan else TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(28.dp),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (eqNotice != null) {
+            Text(eqNotice, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        }
+    }
 
-        Text("Brightness: ${(colorState.brightness * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        CronosElasticSlider(value = colorState.brightness, onValueChange = { onColorChange(colorState.copy(brightness = it)) }, valueRange = -0.35f..0.35f)
-        Text("Contrast: ${(colorState.contrast * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        CronosElasticSlider(value = colorState.contrast, onValueChange = { onColorChange(colorState.copy(contrast = it)) }, valueRange = 0.6f..1.5f)
-        Text("Saturation: ${(colorState.saturation * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        CronosElasticSlider(value = colorState.saturation, onValueChange = { onColorChange(colorState.copy(saturation = it)) }, valueRange = 0f..1.8f)
-        Text("Warmth: ${(colorState.warmth * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        CronosElasticSlider(value = colorState.warmth, onValueChange = { onColorChange(colorState.copy(warmth = it)) }, valueRange = -0.25f..0.25f)
-        Spacer(Modifier.height(6.dp))
+    // Volume Boost with honest status reporting
+    val boostBadge = when {
+        state.loudnessBoostPercent == 0 -> "Off"
+        fxStatus.loudness.availability == EffectAvailability.UNSUPPORTED -> "Unavailable"
+        fxStatus.loudness.availability == EffectAvailability.LOST_CONTROL -> "Blocked"
+        fxStatus.loudness.availability == EffectAvailability.CONFIG_FAILED -> "Failed"
+        else -> "+${state.loudnessBoostPercent}%"
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Volume Boost", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+        ValueBadge(boostBadge)
+    }
+    CronosElasticSlider(
+        value = state.loudnessBoostPercent.toFloat(),
+        onValueChange = { onLoudnessBoostChange(((it / 5f).roundToInt() * 5).coerceIn(0, 100)) },
+        valueRange = 0f..100f,
+    )
+    if (loudnessNotice != null) {
+        Text(loudnessNotice, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
     }
 }
 
@@ -558,7 +764,12 @@ fun VideoToolsAndDecoderSheet(
     onAudioDelayChange: (Long) -> Unit,
     onDecoderModeChange: (VideoDecoderMode) -> Unit,
     onEqPresetChange: (AudioEqPreset) -> Unit,
+    onCustomEqBandChange: (Int, Int) -> Unit,
+    onLoudnessBoostChange: (Int) -> Unit,
 ) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf("Play", "Sound", "Info")
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -566,82 +777,122 @@ fun VideoToolsAndDecoderSheet(
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Playback Tools, Decoder & Info", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("Player Settings", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        CronosSegmentedPill(items = tabs, selectedIndex = tab, onSelect = { tab = it }, labelOf = { it })
 
-        Text("Playback Speed: ${String.format(Locale.US, "%.2fx", state.playbackSpeed)}", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        CronosElasticSlider(
-            value = state.playbackSpeed,
-            onValueChange = { onSpeedChange((it * 20f).toInt() / 20f) },
-            valueRange = 0.25f..3.0f,
-        )
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = { cronosLayoutSwitchTransform() },
+            label = "videoToolsTab",
+        ) { activeTab ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (activeTab) {
+                    0 -> {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Playback Speed", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("${String.format(Locale.US, "%.2g", state.playbackSpeed)}×")
+                        }
+                        val speedPresets = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                        ScrollableChipRow(
+                            items = speedPresets,
+                            selectedItem = speedPresets.firstOrNull { kotlin.math.abs(it - state.playbackSpeed) < 0.03f } ?: -1f,
+                            labelOf = { "${String.format(Locale.US, "%.2g", it)}×" },
+                            onSelect = onSpeedChange,
+                        )
+                        CronosElasticSlider(
+                            value = state.playbackSpeed,
+                            onValueChange = { onSpeedChange((it * 20f).toInt() / 20f) },
+                            valueRange = 0.25f..3.0f,
+                        )
 
-        Text("A-B Repeat & Frame Step", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton(
-                text = state.pointAMs?.let { "A: ${formatCompactMs(it)}" } ?: "Set A",
-                modifier = Modifier.weight(1f),
-                onClick = onSetA,
-            )
-            SecondaryButton(
-                text = state.pointBMs?.let { "B: ${formatCompactMs(it)}" } ?: "Set B",
-                modifier = Modifier.weight(1f),
-                onClick = onSetB,
-            )
-            if (state.pointAMs != null || state.pointBMs != null) {
-                SecondaryButton(text = "Clear", onClick = onClearAb)
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton(text = "◀ Prev Frame", modifier = Modifier.weight(1f), onClick = { onStepFrame(false) })
-            SecondaryButton(text = "Next Frame ▶", modifier = Modifier.weight(1f), onClick = { onStepFrame(true) })
-        }
+                        Text("Loop a Section", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton(
+                                text = state.pointAMs?.let { "Start: ${formatCompactMs(it)}" } ?: "Set Start",
+                                modifier = Modifier.weight(1f),
+                                onClick = onSetA,
+                            )
+                            SecondaryButton(
+                                text = state.pointBMs?.let { "End: ${formatCompactMs(it)}" } ?: "Set End",
+                                modifier = Modifier.weight(1f),
+                                onClick = onSetB,
+                            )
+                            if (state.pointAMs != null || state.pointBMs != null) {
+                                SecondaryButton(text = "Clear", onClick = onClearAb)
+                            }
+                        }
 
-        Text("Audio Delay: +${state.audioDelayMs} ms", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        CronosElasticSlider(
-            value = state.audioDelayMs.toFloat(),
-            onValueChange = { onAudioDelayChange((it.toLong() / 25L) * 25L) },
-            valueRange = 0f..2000f,
-        )
+                        Text("Frame Step", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton(text = "◀ Step Back", modifier = Modifier.weight(1f), onClick = { onStepFrame(false) })
+                            SecondaryButton(text = "Step Forward ▶", modifier = Modifier.weight(1f), onClick = { onStepFrame(true) })
+                        }
+                    }
 
-        Text("Video Decoder Mode", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        val modes = VideoDecoderMode.entries
-        CronosSegmentedPill(
-            items = modes,
-            selectedIndex = modes.indexOf(state.decoderMode).coerceAtLeast(0),
-            onSelect = { onDecoderModeChange(modes[it]) },
-            labelOf = { it.label },
-        )
+                    1 -> {
+                        SoundEqualizerPanel(
+                            state = state,
+                            onEqPresetChange = onEqPresetChange,
+                            onCustomEqBandChange = onCustomEqBandChange,
+                            onLoudnessBoostChange = onLoudnessBoostChange,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Audio Sync Delay", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("+${state.audioDelayMs} ms")
+                        }
+                        CronosElasticSlider(
+                            value = state.audioDelayMs.toFloat(),
+                            onValueChange = { onAudioDelayChange((it.toLong() / 25L) * 25L) },
+                            valueRange = 0f..2000f,
+                        )
+                    }
 
-        Text("Audio Equalizer & Bass", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        val eqs = AudioEqPreset.entries
-        CronosSegmentedPill(
-            items = eqs,
-            selectedIndex = eqs.indexOf(state.eqPreset).coerceAtLeast(0),
-            onSelect = { onEqPresetChange(eqs[it]) },
-            labelOf = { it.label },
-        )
+                    else -> {
+                        Text("Video Decoder", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        val modes = VideoDecoderMode.entries
+                        CronosSegmentedPill(
+                            items = modes,
+                            selectedIndex = modes.indexOf(state.decoderMode).coerceAtLeast(0),
+                            onSelect = { onDecoderModeChange(modes[it]) },
+                            labelOf = {
+                                when (it) {
+                                    VideoDecoderMode.AUTO -> "Auto"
+                                    VideoDecoderMode.HW_STRICT -> "Hardware"
+                                    VideoDecoderMode.SW_FALLBACK -> "Software"
+                                }
+                            },
+                        )
 
-        if (report != null) {
-            Text(
-                "${report.fileName} · ${String.format(Locale.US, "%.1f", report.fileSizeBytes / (1024f * 1024f))} MB",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-            )
-            report.tracks.forEach { tr ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(glassTrackColor(0.07f))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("${tr.kind} · ${tr.mime}", style = MaterialTheme.typography.bodySmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                    Text(tr.detail, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                        if (report != null) {
+                            Text(
+                                "${report.fileName} · ${String.format(Locale.US, "%.1f", report.fileSizeBytes / (1024f * 1024f))} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            report.tracks.forEach { tr ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(glassTrackColor(0.07f))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text("${tr.kind} · ${tr.mime}", style = MaterialTheme.typography.bodySmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                                    Text(tr.detail, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                                }
+                            }
+                            Text("HW Decode: ${report.hwDecoders.joinToString(", ").ifEmpty { "Software only" }}", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                            Text("HW Encode: ${report.hwEncoders.joinToString(", ").ifEmpty { "None" }}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
                 }
             }
-            Text("HW Decode: ${report.hwDecoders.joinToString(", ").ifEmpty { "Software only" }}", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-            Text("HW Encode: ${report.hwEncoders.joinToString(", ").ifEmpty { "None" }}", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
         }
         Spacer(Modifier.height(6.dp))
     }
@@ -665,7 +916,7 @@ fun MusicQueueSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Up Next Queue", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-            Text("${playlist.size} tracks", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+            ValueBadge("${playlist.size} tracks")
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
@@ -732,12 +983,14 @@ fun MusicToolsAndTagSheet(
     state: PlaybackUiState,
     meta: AudioTrackMeta?,
     onEqChange: (AudioEqPreset) -> Unit,
+    onCustomEqBandChange: (Int, Int) -> Unit,
+    onLoudnessBoostChange: (Int) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onSleepTimerChange: (SleepTimerOption) -> Unit,
     onSaveTags: (title: String, artist: String, album: String) -> String?,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Audio FX", "Sleep & Speed", "Edit Tags")
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = listOf("Sound", "Sleep & Speed", "Tags")
     var editTitle by remember(meta?.path) { mutableStateOf(meta?.title ?: state.currentTitle) }
     var editArtist by remember(meta?.path) { mutableStateOf(meta?.artist ?: state.currentArtist) }
     var editAlbum by remember(meta?.path) { mutableStateOf(meta?.album ?: "") }
@@ -750,71 +1003,83 @@ fun MusicToolsAndTagSheet(
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Music Controls & Tags", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text("Music Controls", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
         CronosSegmentedPill(items = tabs, selectedIndex = tab, onSelect = { tab = it }, labelOf = { it })
 
-        when (tab) {
-            0 -> {
-                Text("Equalizer & Bass Boost", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                val eqs = AudioEqPreset.entries
-                CronosSegmentedPill(
-                    items = eqs,
-                    selectedIndex = eqs.indexOf(state.eqPreset).coerceAtLeast(0),
-                    onSelect = { onEqChange(eqs[it]) },
-                    labelOf = { it.label },
-                )
-                if (meta != null && meta.bitrateKbps > 0) {
-                    Text("Bitrate: ${meta.bitrateKbps} kbps", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                }
-            }
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = { cronosLayoutSwitchTransform() },
+            label = "musicToolsTab",
+        ) { activeTab ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (activeTab) {
+                    0 -> {
+                        SoundEqualizerPanel(
+                            state = state,
+                            onEqPresetChange = onEqChange,
+                            onCustomEqBandChange = onCustomEqBandChange,
+                            onLoudnessBoostChange = onLoudnessBoostChange,
+                        )
+                        if (meta != null && meta.bitrateKbps > 0) {
+                            Text("Audio Quality: ${meta.bitrateKbps} kbps", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
 
-            1 -> {
-                Text(
-                    text = when {
-                        state.sleepTimer == SleepTimerOption.END_OF_TRACK -> "Sleep Timer: Stops after current track"
-                        state.sleepRemainingMs > 0L -> "Sleep Timer: ${formatCompactMs(state.sleepRemainingMs)} left"
-                        else -> "Sleep Timer: Off"
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TextPrimary,
-                )
-                val sleepOpts = SleepTimerOption.entries
-                CronosSegmentedPill(
-                    items = sleepOpts,
-                    selectedIndex = sleepOpts.indexOf(state.sleepTimer).coerceAtLeast(0),
-                    onSelect = { onSleepTimerChange(sleepOpts[it]) },
-                    labelOf = { it.label },
-                )
-                Text("Playback Speed: ${String.format(Locale.US, "%.2fx", state.playbackSpeed)}", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                CronosElasticSlider(
-                    value = state.playbackSpeed,
-                    onValueChange = { onSpeedChange((it * 20f).toInt() / 20f) },
-                    valueRange = 0.5f..2.0f,
-                )
-            }
+                    1 -> {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sleep Timer", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge(
+                                when {
+                                    state.sleepTimer == SleepTimerOption.END_OF_TRACK -> "End of song"
+                                    state.sleepRemainingMs > 0L -> formatCompactMs(state.sleepRemainingMs)
+                                    else -> "Off"
+                                },
+                            )
+                        }
+                        ScrollableChipRow(
+                            items = SleepTimerOption.entries,
+                            selectedItem = state.sleepTimer,
+                            labelOf = { it.label },
+                            onSelect = onSleepTimerChange,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Playback Speed", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            ValueBadge("${String.format(Locale.US, "%.2g", state.playbackSpeed)}×")
+                        }
+                        CronosElasticSlider(
+                            value = state.playbackSpeed,
+                            onValueChange = { onSpeedChange((it * 20f).toInt() / 20f) },
+                            valueRange = 0.5f..2.0f,
+                        )
+                    }
 
-            else -> {
-                val isMp3 = state.currentPath.endsWith(".mp3", ignoreCase = true)
-                if (!isMp3) {
-                    Text(
-                        "Safe metadata tag editing is available for MP3 files to protect lossless/container integrity.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary,
-                    )
-                } else {
-                    OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = editArtist, onValueChange = { editArtist = it }, label = { Text("Artist") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = editAlbum, onValueChange = { editAlbum = it }, label = { Text("Album") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    PrimaryButton(
-                        text = "Save MP3 Tags Safely",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            val err = onSaveTags(editTitle, editArtist, editAlbum)
-                            tagStatus = if (err == null) (true to "Tags saved safely.") else (false to err)
-                        },
-                    )
-                    tagStatus?.let { (ok, msg) ->
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) Success else Danger)
+                    else -> {
+                        val isMp3 = state.currentPath.endsWith(".mp3", ignoreCase = true)
+                        if (!isMp3) {
+                            Text(
+                                "Safe tag editing is available for MP3 files to protect lossless audio integrity.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                            )
+                        } else {
+                            OutlinedTextField(value = editTitle, onValueChange = { editTitle = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = editArtist, onValueChange = { editArtist = it }, label = { Text("Artist") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = editAlbum, onValueChange = { editAlbum = it }, label = { Text("Album") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            PrimaryButton(
+                                text = "Save MP3 Tags Safely",
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val err = onSaveTags(editTitle, editArtist, editAlbum)
+                                    tagStatus = if (err == null) (true to "Tags saved safely.") else (false to err)
+                                },
+                            )
+                            tagStatus?.let { (ok, msg) ->
+                                Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) Success else Danger)
+                            }
+                        }
                     }
                 }
             }
