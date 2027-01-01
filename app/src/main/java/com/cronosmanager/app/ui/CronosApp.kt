@@ -96,6 +96,8 @@ import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
 import com.cronosmanager.app.ui.components.CronosStatusState
 import com.cronosmanager.app.ui.components.CronosSwipeToast
+import com.cronosmanager.app.media.PlaybackEngine
+import com.cronosmanager.app.ui.components.MiniPlayerBar
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.CronosBottomSheetSurface
 import com.cronosmanager.app.ui.components.GlassModalCard
@@ -485,7 +487,27 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
             activeFabSlot.draw(this, contentHazeState)
         }
 
+        val mediaState by PlaybackEngine.state.collectAsState()
+        val showMiniPlayer = mediaState.hasActiveAudio && sheetHost.entries.isEmpty() && !chromeHost.hideBottomChrome
+        val miniPlayerBottom = when {
+            currentTab == null -> 12.dp
+            compactHeight -> 70.dp
+            else -> 92.dp
+        }
+        AnimatedVisibility(
+            visible = showMiniPlayer,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .safeDrawingPadding()
+                .padding(start = 12.dp, end = 12.dp, bottom = miniPlayerBottom),
+            enter = cronosDockEnter(),
+            exit = cronosDockExit(),
+        ) {
+            MiniPlayerBar(hazeState = contentHazeState)
+        }
+
         val snackbarBottom = when {
+            showMiniPlayer -> miniPlayerBottom + 72.dp
             currentTab == null -> 16.dp
             compactHeight -> 76.dp
             else -> 98.dp
