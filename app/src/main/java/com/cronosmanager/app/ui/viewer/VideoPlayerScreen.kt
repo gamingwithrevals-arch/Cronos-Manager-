@@ -606,7 +606,7 @@ fun VideoPlayerScreen(
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
-                            IsolatedSeekBar(durationMs = state.durationMs)
+                            IsolatedSeekBar(durationMs = state.durationMs, seekable = state.isSeekable)
                             Spacer(Modifier.height(10.dp))
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -877,12 +877,13 @@ private fun ActiveSubtitleCueLayer(
 }
 
 @Composable
-fun IsolatedSeekBar(durationMs: Long) {
+fun IsolatedSeekBar(durationMs: Long, seekable: Boolean = true) {
     val pos by PlaybackEngine.positionMs.collectAsState()
     val frac = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     CronosElasticSlider(
         value = frac,
-        onValueChange = { if (durationMs > 0L) PlaybackEngine.seekTo((it * durationMs).toLong()) },
+        onValueChange = { if (seekable && durationMs > 0L) PlaybackEngine.seekTo((it * durationMs).toLong()) },
+        enabled = seekable && durationMs > 0L,
         activeColor = CronosCyan,
         trackColor = glassTrackColor(0.20f),
     )
