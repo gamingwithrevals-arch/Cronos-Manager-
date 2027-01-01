@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
@@ -23,6 +24,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -62,6 +64,7 @@ data class PlaybackUiState(
     val isVideo: Boolean = false,
     val isPlaying: Boolean = false,
     val durationMs: Long = 0L,
+    val isSeekable: Boolean = false,
     val playbackSpeed: Float = 1f,
     val videoAspect: Float = 16f / 9f,
     val videoFps: Float = 23.976f,
@@ -198,7 +201,13 @@ object PlaybackEngine {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        // Enables approximate CBR seeking for MP3/AAC/AMR audio extractors (MatroskaExtractor
+        // ignores CBR flags and relies strictly on Matroska Cues / SeekMap).
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
         val exo = ExoPlayer.Builder(ctx, rf)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(ctx, extractorsFactory))
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -234,10 +243,18 @@ object PlaybackEngine {
             notifyService()
         }
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            if (owner !== player) return
+            val dur = owner.duration.coerceAtLeast(0L)
+            val seekable = owner.isCurrentMediaItemSeekable
+            _state.update { it.copy(durationMs = dur, isSeekable = seekable) }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (owner !== player) return
             val dur = owner.duration.coerceAtLeast(0L)
-            _state.update { it.copy(durationMs = dur) }
+            val seekable = owner.isCurrentMediaItemSeekable
+            _state.update { it.copy(durationMs = dur, isSeekable = seekable) }
             if (playbackState == Player.STATE_READY && frameStepSeekInFlight) {
                 restoreSeekParametersAfterStep(owner)
             }
@@ -270,6 +287,7 @@ object PlaybackEngine {
                     isVideo = isVid,
                     pointAMs = null,
                     pointBMs = null,
+                    isSeekable = exo.isCurrentMediaItemSeekable,
                     externalAudioName = null,
                     error = null,
                     resumeBanner = null,
@@ -434,6 +452,7 @@ object PlaybackEngine {
                 embeddedSubtitlesDisabled = false,
                 externalAudioName = null,
                 error = null,
+                isSeekable = exo.isCurrentMediaItemSeekable,
                 resumeBanner = if (resumeMs > 3000L) "Resumed from ${formatShortTime(resumeMs)}" else null,
             )
         }
@@ -470,7 +489,7 @@ object PlaybackEngine {
             exo.setPlaybackSpeed(savedSpeed)
             exo.prepare()
             exo.playWhenReady = wasPlaying
-            _state.update { it.copy(externalAudioName = displayName, error = null) }
+            _state.update { it.copy(externalAudioName = displayName, isSeekable = exo.isCurrentMediaItemSeekable, error = null) }
             true
         }.getOrDefault(false)
     }
@@ -493,7 +512,7 @@ object PlaybackEngine {
         exo.setPlaybackSpeed(savedSpeed)
         exo.prepare()
         exo.playWhenReady = wasPlaying
-        _state.update { it.copy(externalAudioName = null) }
+        _state.update { it.copy(externalAudioName = null, isSeekable = exo.isCurrentMediaItemSeekable) }
     }
 
     fun attachTextureView(tv: TextureView?) {
@@ -531,6 +550,10 @@ object PlaybackEngine {
 
     fun seekTo(ms: Long) {
         val exo = player ?: return
+        if (!exo.isCurrentMediaItemSeekable) {
+            _state.update { it.copy(resumeBanner = "Cannot seek: video has no seek index") }
+            return
+        }
         if (frameStepSeekInFlight) restoreSeekParametersAfterStep(exo)
         val dur = exo.duration
         val clamped = if (dur > 0L && dur != C.TIME_UNSET) ms.coerceIn(0L, dur) else ms.coerceAtLeast(0L)
@@ -551,6 +574,10 @@ object PlaybackEngine {
      */
     fun stepFrame(forward: Boolean) {
         val exo = player ?: return
+        if (!exo.isCurrentMediaItemSeekable) {
+            _state.update { it.copy(resumeBanner = "Cannot step: video has no seek index") }
+            return
+        }
         exo.pause()
         val frameMs = (1000.0 / _state.value.videoFps.coerceIn(12f, 120f)).toLong().coerceAtLeast(16L)
         val rawTarget = exo.currentPosition + if (forward) frameMs else -frameMs
@@ -773,7 +800,7 @@ object PlaybackEngine {
         player = null
         audioFx.release()
 
-        _state.update { it.copy(decoderMode = mode, externalAudioName = null, error = null) }
+        _state.update { it.copy(decoderMode = mode, isSeekable = false, externalAudioName = null, error = null) }
         val fresh = buildExoPlayer(ctx, mode)
         if (savedList.isNotEmpty()) {
             fresh.setMediaItems(
@@ -890,6 +917,7 @@ object PlaybackEngine {
                 currentArtist = "",
                 isPlaying = false,
                 durationMs = 0L,
+                isSeekable = false,
                 pointAMs = null,
                 pointBMs = null,
                 sleepTimer = SleepTimerOption.OFF,
