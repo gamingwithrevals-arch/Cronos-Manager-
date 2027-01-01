@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,7 +17,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -49,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,7 +84,7 @@ import com.cronosmanager.app.ui.background.LiquidBackground
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.CronosSegmentedPill
-import com.cronosmanager.app.ui.components.LocalContentHazeState
+import com.cronosmanager.app.ui.components.LocalSheetOverlayHost
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.cronosLayoutSwitchTransform
@@ -103,12 +110,12 @@ fun MusicPlayerScreen(
 ) {
     val context = LocalContext.current
     val meta by PlaybackEngine.audioMeta.collectAsState()
-    val hazeState = LocalContentHazeState.current ?: remember { HazeState() }
+    val hazeState = remember { HazeState() }
     val isLight = IsLightTheme
 
-    var showLibrary by remember { mutableStateOf(initialShowLibrary) }
-    var showQueueSheet by remember { mutableStateOf(false) }
-    var showToolsSheet by remember { mutableStateOf(false) }
+    var showLibrary by rememberSaveable { mutableStateOf(initialShowLibrary) }
+    var showQueueSheet by rememberSaveable { mutableStateOf(false) }
+    var showToolsSheet by rememberSaveable { mutableStateOf(false) }
     var library by remember { mutableStateOf<MusicLibrarySnapshot?>(null) }
 
     LaunchedEffect(showLibrary) {
@@ -124,8 +131,12 @@ fun MusicPlayerScreen(
     )
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Deliberate Theme-Aware Backdrop (Haze source for floating docks & sheets)
-        Box(modifier = Modifier.fillMaxSize().haze(state = hazeState)) {
+        // Isolated local Haze source for floating docks; detached while any sheet is open (single GPU pass)
+        val hostHasSheets = LocalSheetOverlayHost.current?.entries?.isNotEmpty() == true
+        val anySheetOpen = showQueueSheet || showToolsSheet || hostHasSheets
+        val localBlurActive = !anySheetOpen
+        val bgMod = if (localBlurActive) Modifier.fillMaxSize().haze(state = hazeState) else Modifier.fillMaxSize()
+        Box(modifier = bgMod) {
             when {
                 AppPrefs.themeMode == ThemeMode.PureMaterial -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
                 AppPrefs.amoled && !isLight -> Box(Modifier.fillMaxSize().background(Color.Black))
@@ -288,11 +299,13 @@ fun MusicPlayerScreen(
         // Top Floating Smoked-Glass Bar
         AdaptivePlayerPill(
             hazeState = hazeState,
+            blurEnabled = localBlurActive,
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .widthIn(max = 680.dp)
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             Row(
@@ -336,71 +349,104 @@ fun MusicPlayerScreen(
         if (!showLibrary) {
             AdaptivePlayerPill(
                 hazeState = hazeState,
+                blurEnabled = localBlurActive,
                 shape = RoundedCornerShape(26.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .widthIn(max = 680.dp)
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                     IsolatedSeekBar(durationMs = state.durationMs)
                     Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PlayerRoundButton(
-                            icon = Icons.Rounded.Shuffle,
-                            description = "Shuffle",
-                            size = 38.dp,
-                            filled = state.shuffleEnabled,
-                            onClick = { PlaybackEngine.toggleShuffle() },
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val compactDock = maxWidth < 360.dp
+                        val shuffleBtn: @Composable () -> Unit = {
                             PlayerRoundButton(
-                                icon = Icons.Rounded.SkipPrevious,
-                                description = "Previous",
-                                size = 40.dp,
-                                enabled = state.currentIndex > 0,
-                                onClick = { PlaybackEngine.skipPrevious() },
-                            )
-                            PlayerRoundButton(
-                                icon = Icons.Rounded.Replay10,
-                                description = "Back 10s",
-                                size = 40.dp,
-                                onClick = { PlaybackEngine.seekBy(-10_000L) },
-                            )
-                            PlayPauseMorphButton(
-                                isPlaying = state.isPlaying,
-                                size = 56.dp,
-                                onClick = { PlaybackEngine.togglePlayPause() },
-                            )
-                            PlayerRoundButton(
-                                icon = Icons.Rounded.Forward10,
-                                description = "Forward 10s",
-                                size = 40.dp,
-                                onClick = { PlaybackEngine.seekBy(10_000L) },
-                            )
-                            PlayerRoundButton(
-                                icon = Icons.Rounded.SkipNext,
-                                description = "Next",
-                                size = 40.dp,
-                                enabled = state.currentIndex < state.playlist.lastIndex,
-                                onClick = { PlaybackEngine.skipNext() },
+                                icon = Icons.Rounded.Shuffle,
+                                description = "Shuffle",
+                                size = 38.dp,
+                                filled = state.shuffleEnabled,
+                                onClick = { PlaybackEngine.toggleShuffle() },
                             )
                         }
-                        PlayerRoundButton(
-                            icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                            description = "Repeat",
-                            size = 38.dp,
-                            filled = state.repeatMode != Player.REPEAT_MODE_OFF,
-                            onClick = { PlaybackEngine.cycleRepeatMode() },
-                        )
+                        val repeatBtn: @Composable () -> Unit = {
+                            PlayerRoundButton(
+                                icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                description = "Repeat",
+                                size = 38.dp,
+                                filled = state.repeatMode != Player.REPEAT_MODE_OFF,
+                                onClick = { PlaybackEngine.cycleRepeatMode() },
+                            )
+                        }
+                        val transportCluster: @Composable () -> Unit = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(if (compactDock) 10.dp else 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                PlayerRoundButton(
+                                    icon = Icons.Rounded.SkipPrevious,
+                                    description = "Previous",
+                                    size = 38.dp,
+                                    enabled = state.currentIndex > 0,
+                                    onClick = { PlaybackEngine.skipPrevious() },
+                                )
+                                PlayerRoundButton(
+                                    icon = Icons.Rounded.Replay10,
+                                    description = "Back 10s",
+                                    size = 38.dp,
+                                    onClick = { PlaybackEngine.seekBy(-10_000L) },
+                                )
+                                PlayPauseMorphButton(
+                                    isPlaying = state.isPlaying,
+                                    size = 52.dp,
+                                    onClick = { PlaybackEngine.togglePlayPause() },
+                                )
+                                PlayerRoundButton(
+                                    icon = Icons.Rounded.Forward10,
+                                    description = "Forward 10s",
+                                    size = 38.dp,
+                                    onClick = { PlaybackEngine.seekBy(10_000L) },
+                                )
+                                PlayerRoundButton(
+                                    icon = Icons.Rounded.SkipNext,
+                                    description = "Next",
+                                    size = 38.dp,
+                                    enabled = state.currentIndex < state.playlist.lastIndex,
+                                    onClick = { PlaybackEngine.skipNext() },
+                                )
+                            }
+                        }
+
+                        if (compactDock) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                transportCluster()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    shuffleBtn()
+                                    repeatBtn()
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                shuffleBtn()
+                                transportCluster()
+                                repeatBtn()
+                            }
+                        }
                     }
                 }
             }
@@ -442,7 +488,7 @@ private fun MusicLibraryBrowser(
     snapshot: MusicLibrarySnapshot?,
     onPlaySongs: (List<String>, Int) -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     val tabs = listOf("Songs", "Folders", "Albums", "Artists", "Recent")
 
     Column(
