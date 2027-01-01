@@ -470,6 +470,8 @@ fun MusicPlayerScreen(
                     state = state,
                     meta = meta,
                     onEqChange = { PlaybackEngine.setEqPreset(context, it) },
+                    onCustomEqBandChange = { band, db -> PlaybackEngine.setCustomEqBand(context, band, db) },
+                    onLoudnessBoostChange = { pct -> PlaybackEngine.setLoudnessBoostPercent(context, pct) },
                     onSpeedChange = { PlaybackEngine.setPlaybackSpeed(it) },
                     onSleepTimerChange = { PlaybackEngine.setSleepTimer(it) },
                     onSaveTags = { t, a, al ->

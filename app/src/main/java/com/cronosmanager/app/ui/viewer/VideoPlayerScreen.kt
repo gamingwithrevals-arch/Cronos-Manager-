@@ -805,7 +805,9 @@ fun VideoPlayerScreen(
                     onStepFrame = { fwd -> PlaybackEngine.stepFrame(fwd); gestureHud = if (fwd) "Frame +1" else "Frame -1" },
                     onAudioDelayChange = { PlaybackEngine.setAudioDelayMs(it) },
                     onDecoderModeChange = { PlaybackEngine.setDecoderMode(context, it); gestureHud = "Decoder: ${it.label}" },
-                    onEqPresetChange = { PlaybackEngine.setEqPreset(context, it); gestureHud = "EQ: ${it.label}" },
+                    onEqPresetChange = { PlaybackEngine.setEqPreset(context, it); gestureHud = "Sound: ${it.label}" },
+                    onCustomEqBandChange = { band, db -> PlaybackEngine.setCustomEqBand(context, band, db) },
+                    onLoudnessBoostChange = { pct -> PlaybackEngine.setLoudnessBoostPercent(context, pct) },
                 )
             }
         }
