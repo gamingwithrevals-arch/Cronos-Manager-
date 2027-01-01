@@ -43,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -54,6 +56,7 @@ import com.cronosmanager.app.media.AudioTrackMeta
 import com.cronosmanager.app.media.EmbeddedTrackOption
 import com.cronosmanager.app.media.LoadedSubtitle
 import com.cronosmanager.app.media.PlaybackUiState
+import com.cronosmanager.app.media.SidecarSubtitleCandidate
 import com.cronosmanager.app.media.SleepTimerOption
 import com.cronosmanager.app.media.SubtitleEngine
 import com.cronosmanager.app.media.SubtitleFpsSync
@@ -102,25 +105,67 @@ fun CronosSubtitleOverlay(
             .padding(bottom = bottomPad),
         contentAlignment = Alignment.BottomCenter,
     ) {
+        SubtitleStyledText(
+            text = text,
+            style = style,
+            scale = 1f,
+        )
+    }
+}
+
+@Composable
+private fun SubtitleStyledText(
+    text: String,
+    style: SubtitleStyleState,
+    scale: Float,
+) {
+    val fontSize = (style.fontSizeSp * scale).sp
+    val lineHeight = (style.fontSizeSp * scale * 1.28f).sp
+    val weight = if (style.bold) FontWeight.Bold else FontWeight.Medium
+    val fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal
+    val shadow = if (style.shadowEnabled) {
+        Shadow(
+            color = Color.Black.copy(alpha = 0.92f),
+            offset = Offset(1.5f, 1.8f),
+            blurRadius = 4f,
+        )
+    } else {
+        null
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = style.bgAlpha.coerceIn(0f, 0.85f)))
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (style.outlineEnabled) {
+            Text(
+                text = text,
+                color = Color.Black.copy(alpha = 0.92f),
+                fontSize = fontSize,
+                lineHeight = lineHeight,
+                fontWeight = weight,
+                fontStyle = fontStyle,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    drawStyle = Stroke(
+                        width = (style.fontSizeSp * scale * 0.16f).coerceIn(2f, 5f),
+                        join = StrokeJoin.Round,
+                    ),
+                ),
+            )
+        }
         Text(
             text = text,
             color = style.textColor,
-            fontSize = style.fontSizeSp.sp,
-            lineHeight = (style.fontSizeSp * 1.28f).sp,
-            fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Medium,
-            fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = weight,
+            fontStyle = fontStyle,
             textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                shadow = Shadow(
-                    color = Color.Black.copy(alpha = 0.9f),
-                    offset = Offset(1.5f, 1.5f),
-                    blurRadius = 4f,
-                ),
-            ),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color.Black.copy(alpha = style.bgAlpha.coerceIn(0f, 0.85f)))
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.bodyLarge.copy(shadow = shadow),
         )
     }
 }
@@ -129,14 +174,20 @@ fun CronosSubtitleOverlay(
 fun VideoTracksAndSubtitlesSheet(
     state: PlaybackUiState,
     loaded: LoadedSubtitle?,
+    sidecarCandidates: List<SidecarSubtitleCandidate>,
+    preferredLang: String,
     style: SubtitleStyleState,
     onStyleChange: (SubtitleStyleState) -> Unit,
+    onPreferredLangChange: (String) -> Unit,
+    onSelectSidecar: (SidecarSubtitleCandidate) -> Unit,
     onPickExternalSubtitle: () -> Unit,
     onClearExternalSubtitle: () -> Unit,
+    onPickExternalAudio: () -> Unit,
+    onClearExternalAudio: () -> Unit,
     onSnapSyncNow: () -> Unit,
     onEncodingChange: (String) -> Unit,
     onSelectEmbeddedTrack: (EmbeddedTrackOption) -> Unit,
-    onDisableEmbeddedSubtitles: () -> Unit,
+    onDisableAllSubtitles: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Tracks", "Sync", "Style")
@@ -157,8 +208,9 @@ fun VideoTracksAndSubtitlesSheet(
                 Text("Tracks & Subtitles", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 Text(
                     text = loaded?.let { "${it.displayName} · ${it.cues.size} cues (${it.detectedCharset})" }
-                        ?: if (state.subtitleTracks.isNotEmpty()) "${state.subtitleTracks.size} embedded subtitle track(s)"
-                        else "No external subtitle loaded",
+                        ?: if (state.subtitleTracks.any { it.selected && !state.embeddedSubtitlesDisabled }) "Embedded subtitle active"
+                        else if (sidecarCandidates.isNotEmpty()) "${sidecarCandidates.size} matching subtitle(s) in folder"
+                        else "No subtitle active",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -190,44 +242,85 @@ fun VideoTracksAndSubtitlesSheet(
             ) {
                 when (activeTab) {
                     0 -> {
-                        if (state.audioTracks.isNotEmpty()) {
-                            Text("Audio Tracks", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
-                            state.audioTracks.forEach { tr ->
+                        // Audio Tracks + External Audio
+                        Text("Audio Tracks", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
+                        if (state.externalAudioName != null) {
+                            SheetSelectableRow(
+                                label = "External: ${state.externalAudioName}",
+                                selected = true,
+                                onClick = {},
+                            )
+                        }
+                        state.audioTracks.forEach { tr ->
+                            SheetSelectableRow(
+                                label = tr.label,
+                                selected = tr.selected && state.externalAudioName == null,
+                                onClick = { onSelectEmbeddedTrack(tr) },
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SecondaryButton(
+                                text = "Add External Audio",
+                                modifier = Modifier.weight(1f),
+                                onClick = onPickExternalAudio,
+                            )
+                            if (state.externalAudioName != null) {
+                                SecondaryButton(text = "Clear", onClick = onClearExternalAudio)
+                            }
+                        }
+
+                        // Detected Same-Folder Sidecar Subtitles
+                        if (sidecarCandidates.isNotEmpty()) {
+                            Text("Detected Folder Subtitles (${sidecarCandidates.size})", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
+                            sidecarCandidates.forEach { cand ->
+                                val isSelected = loaded?.sourcePath == cand.file.absolutePath
                                 SheetSelectableRow(
-                                    label = tr.label,
-                                    selected = tr.selected,
-                                    onClick = { onSelectEmbeddedTrack(tr) },
+                                    label = "${cand.languageLabel} · ${cand.file.name}",
+                                    selected = isSelected,
+                                    onClick = { onSelectSidecar(cand) },
                                 )
                             }
                         }
 
+                        // Embedded Subtitles
                         if (state.subtitleTracks.isNotEmpty()) {
                             Text("Embedded Subtitles", style = MaterialTheme.typography.labelLarge, color = CronosCyan)
-                            SheetSelectableRow(
-                                label = "Off (Disable embedded)",
-                                selected = state.embeddedSubtitlesDisabled,
-                                onClick = onDisableEmbeddedSubtitles,
-                            )
                             state.subtitleTracks.forEach { tr ->
                                 SheetSelectableRow(
                                     label = tr.label,
-                                    selected = tr.selected && !state.embeddedSubtitlesDisabled,
+                                    selected = loaded == null && tr.selected && !state.embeddedSubtitlesDisabled,
                                     onClick = { onSelectEmbeddedTrack(tr) },
                                 )
                             }
                         }
 
-                        Text("External Subtitles", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        // External SAF Subtitle Picker & Disable
+                        Text("External Subtitle File", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             PrimaryButton(
-                                text = "Add .srt / .ass / .vtt",
+                                text = "Browse (.srt/.ass/.vtt/.smi/.sub)",
                                 modifier = Modifier.weight(1f),
                                 onClick = onPickExternalSubtitle,
                             )
-                            if (loaded != null) {
-                                SecondaryButton(text = "Clear", onClick = onClearExternalSubtitle)
+                            if (loaded != null || !state.embeddedSubtitlesDisabled) {
+                                SecondaryButton(
+                                    text = "Off",
+                                    onClick = {
+                                        onClearExternalSubtitle()
+                                        onDisableAllSubtitles()
+                                    },
+                                )
                             }
                         }
+
+                        Text("Preferred Subtitle Language", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        val langOpts = SubtitleEngine.PREFERRED_LANGUAGES
+                        CronosSegmentedPill(
+                            items = langOpts,
+                            selectedIndex = langOpts.indexOfFirst { it.first == preferredLang }.coerceAtLeast(0),
+                            onSelect = { onPreferredLangChange(langOpts[it].first) },
+                            labelOf = { it.second },
+                        )
 
                         Text("Character Encoding", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                         val topEncodings = SubtitleEngine.ENCODINGS.take(4)
@@ -245,7 +338,7 @@ fun VideoTracksAndSubtitlesSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Subtitle Offset", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                            Text("Subtitle Delay (Manual / Cue-Snap)", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                             Text(
                                 "${if (style.offsetMs >= 0) "+${style.offsetMs}" else "${style.offsetMs}"} ms",
                                 style = MaterialTheme.typography.titleSmall,
@@ -270,7 +363,7 @@ fun VideoTracksAndSubtitlesSheet(
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryButton(
-                                text = "Smart Sync Here",
+                                text = "Snap Nearest Cue Here",
                                 modifier = Modifier.weight(1f),
                                 enabled = loaded != null,
                                 onClick = onSnapSyncNow,
@@ -281,7 +374,7 @@ fun VideoTracksAndSubtitlesSheet(
                                 onClick = { onStyleChange(style.copy(offsetMs = 0L, fpsSync = SubtitleFpsSync.NONE)) },
                             )
                         }
-                        Text("FPS Drift Sync", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Text("FPS Drift Correction", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                         val fpsEntries = SubtitleFpsSync.entries
                         CronosSegmentedPill(
                             items = fpsEntries,
@@ -292,7 +385,6 @@ fun VideoTracksAndSubtitlesSheet(
                     }
 
                     else -> {
-                        // Neutral dark cinema strip inside a theme-aware bordered frame
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -302,16 +394,10 @@ fun VideoTracksAndSubtitlesSheet(
                                 .padding(vertical = 14.dp, horizontal = 10.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
+                            SubtitleStyledText(
                                 text = "Live Subtitle Preview",
-                                color = style.textColor,
-                                fontSize = (style.fontSizeSp * 0.85f).sp,
-                                fontWeight = if (style.bold) FontWeight.Bold else FontWeight.Medium,
-                                fontStyle = if (style.italic) FontStyle.Italic else FontStyle.Normal,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.Black.copy(alpha = style.bgAlpha.coerceIn(0f, 0.85f)))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                style = style,
+                                scale = 0.85f,
                             )
                         }
                         Text("Size: ${style.fontSizeSp.toInt()} sp", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
@@ -344,6 +430,20 @@ fun VideoTracksAndSubtitlesSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Italic", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
                                 CronosSquishSwitch(checked = style.italic, onCheckedChange = { onStyleChange(style.copy(italic = it)) })
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Outline", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                CronosSquishSwitch(checked = style.outlineEnabled, onCheckedChange = { onStyleChange(style.copy(outlineEnabled = it)) })
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Shadow", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                                CronosSquishSwitch(checked = style.shadowEnabled, onCheckedChange = { onStyleChange(style.copy(shadowEnabled = it)) })
                             }
                         }
                         Row(
@@ -475,7 +575,6 @@ fun VideoToolsAndDecoderSheet(
             valueRange = 0.25f..3.0f,
         )
 
-        // A-B Repeat & Frame Stepping
         Text("A-B Repeat & Frame Step", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SecondaryButton(
@@ -497,7 +596,6 @@ fun VideoToolsAndDecoderSheet(
             SecondaryButton(text = "Next Frame ▶", modifier = Modifier.weight(1f), onClick = { onStepFrame(true) })
         }
 
-        // Positive Audio Delay (via custom AudioDelayProcessor)
         Text("Audio Delay: +${state.audioDelayMs} ms", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
         CronosElasticSlider(
             value = state.audioDelayMs.toFloat(),

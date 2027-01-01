@@ -2,6 +2,7 @@ package com.cronosmanager.app.ui.viewer
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -9,6 +10,7 @@ import android.graphics.RenderEffect
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,14 +82,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.cronosmanager.app.media.LoadedSubtitle
+import com.cronosmanager.app.media.MediaTrackMemory
 import com.cronosmanager.app.media.PlaybackEngine
 import com.cronosmanager.app.media.PlaybackStore
 import com.cronosmanager.app.media.PlaybackUiState
+import com.cronosmanager.app.media.SidecarSubtitleCandidate
 import com.cronosmanager.app.media.SubtitleEngine
 import com.cronosmanager.app.media.SubtitleFpsSync
 import com.cronosmanager.app.media.SubtitleStyleState
 import com.cronosmanager.app.media.VideoCapabilityProbe
 import com.cronosmanager.app.media.VideoColorState
+import com.cronosmanager.app.media.VideoDecoderMode
 import com.cronosmanager.app.media.VideoFileReport
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.CronosElasticSlider
@@ -140,8 +145,9 @@ fun VideoPlayerScreen(
     var isLandscapeForced by remember { mutableStateOf(false) }
     var colorState by remember { mutableStateOf(VideoColorState()) }
     var loadedSubtitle by remember { mutableStateOf<LoadedSubtitle?>(null) }
-    var customSubtitleUri by remember { mutableStateOf<Uri?>(null) }
-    var customSubtitleName by remember { mutableStateOf<String?>(null) }
+    var sidecarCandidates by remember { mutableStateOf<List<SidecarSubtitleCandidate>>(emptyList()) }
+    var preferredLang by remember { mutableStateOf(PlaybackStore.loadPreferredSubtitleLang(context)) }
+    var subReloadNonce by remember { mutableIntStateOf(0) }
     var subStyle by remember { mutableStateOf(PlaybackStore.loadSubtitleStyle(context)) }
     var showTracksSheet by remember { mutableStateOf(false) }
     var showColorSheet by remember { mutableStateOf(false) }
@@ -149,15 +155,54 @@ fun VideoPlayerScreen(
     var videoReport by remember { mutableStateOf<VideoFileReport?>(null) }
     var gestureHud by remember { mutableStateOf<String?>(null) }
 
+    val persistSubtitleMemory: (MediaTrackMemory.() -> MediaTrackMemory) -> Unit = { transform ->
+        val path = state.currentPath
+        if (path.isNotBlank()) {
+            val existing = PlaybackStore.getTrackMemory(context, path) ?: MediaTrackMemory()
+            PlaybackStore.saveTrackMemory(context, path, existing.transform())
+        }
+    }
+
     val updateSubStyle: (SubtitleStyleState) -> Unit = { next ->
         subStyle = next
         PlaybackStore.saveSubtitleStyle(context, next)
+        persistSubtitleMemory {
+            copy(
+                subtitleOffsetMs = next.offsetMs,
+                fpsSyncName = next.fpsSync.name,
+            )
+        }
     }
 
+    // SAF External Subtitle Picker with persistable URI permission
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            customSubtitleUri = uri
-            customSubtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "external.srt"
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val displayName = queryDisplayName(context, uri) ?: "external.srt"
+            persistSubtitleMemory {
+                copy(
+                    externalSubPath = null,
+                    externalSubUri = uri.toString(),
+                    externalSubName = displayName,
+                    subtitleDisabled = false,
+                )
+            }
+            PlaybackEngine.disableEmbeddedSubtitles(persist = false)
+            subReloadNonce++
+        }
+    }
+
+    // SAF External Audio Picker with persistable URI permission
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val displayName = queryDisplayName(context, uri) ?: "external_audio"
+            val ok = PlaybackEngine.attachExternalAudio(context, uri, displayName)
+            gestureHud = if (ok) "Audio: $displayName" else "Could not attach external audio"
         }
     }
 
@@ -173,27 +218,103 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(state.currentPath) {
-        customSubtitleUri = null
-        customSubtitleName = null
-        if (subStyle.offsetMs != 0L || subStyle.fpsSync != SubtitleFpsSync.NONE) {
-            subStyle = subStyle.copy(offsetMs = 0L, fpsSync = SubtitleFpsSync.NONE)
+    // Smart per-media subtitle restoration & multi-subtitle folder detection
+    LaunchedEffect(state.currentPath, subStyle.encodingCode, preferredLang, subReloadNonce) {
+        val path = state.currentPath
+        if (path.isBlank()) {
+            loadedSubtitle = null
+            sidecarCandidates = emptyList()
+            return@LaunchedEffect
         }
-    }
+        val videoFile = File(path)
+        val fps = state.videoFps.toDouble().coerceIn(12.0, 120.0)
+        val mem = withContext(Dispatchers.IO) { PlaybackStore.getTrackMemory(context, path) }
 
-    LaunchedEffect(state.currentPath, subStyle.encodingCode, customSubtitleUri) {
-        if (state.currentPath.isBlank()) {
+        // Restore per-media offset & FPS sync
+        val restoredOffset = mem?.subtitleOffsetMs ?: 0L
+        val restoredFps = SubtitleFpsSync.entries.firstOrNull { it.name == mem?.fpsSyncName } ?: SubtitleFpsSync.NONE
+        if (subStyle.offsetMs != restoredOffset || subStyle.fpsSync != restoredFps) {
+            subStyle = subStyle.copy(offsetMs = restoredOffset, fpsSync = restoredFps)
+        }
+
+        // Always scan all matching sidecar subtitles so user can inspect & switch in the Tracks sheet
+        val candidates = withContext(Dispatchers.IO) {
+            SubtitleEngine.findAllMatchingSubtitles(videoFile, preferredLang)
+        }
+        sidecarCandidates = candidates
+
+        if (mem?.subtitleDisabled == true) {
             loadedSubtitle = null
             return@LaunchedEffect
         }
-        loadedSubtitle = withContext(Dispatchers.IO) {
-            val extUri = customSubtitleUri
-            if (extUri != null) {
-                SubtitleEngine.loadFromUri(context, extUri, customSubtitleName ?: "subtitle.srt", subStyle.encodingCode)
-            } else {
-                val match = SubtitleEngine.findBestMatchingSubtitle(File(state.currentPath))
-                match?.let { SubtitleEngine.loadFromFile(it, subStyle.encodingCode) }
+
+        // 1. Try remembered SAF URI
+        val savedUriStr = mem?.externalSubUri
+        if (!savedUriStr.isNullOrBlank()) {
+            val loaded = withContext(Dispatchers.IO) {
+                SubtitleEngine.loadFromUri(
+                    context = context,
+                    uri = Uri.parse(savedUriStr),
+                    displayName = mem.externalSubName ?: "subtitle.srt",
+                    encodingCode = subStyle.encodingCode,
+                    videoFps = fps,
+                )
             }
+            if (loaded != null) {
+                loadedSubtitle = loaded
+                PlaybackEngine.disableEmbeddedSubtitles(persist = false)
+                return@LaunchedEffect
+            } else {
+                // Gracefully clear stale/revoked SAF URI
+                persistSubtitleMemory { copy(externalSubUri = null, externalSubName = null) }
+                gestureHud = "Saved subtitle unavailable"
+            }
+        }
+
+        // 2. Try remembered local sidecar file path
+        val savedPath = mem?.externalSubPath
+        if (!savedPath.isNullOrBlank()) {
+            val f = File(savedPath)
+            val loaded = withContext(Dispatchers.IO) {
+                if (f.exists()) SubtitleEngine.loadFromFile(f, subStyle.encodingCode, fps) else null
+            }
+            if (loaded != null) {
+                loadedSubtitle = loaded
+                PlaybackEngine.disableEmbeddedSubtitles(persist = false)
+                return@LaunchedEffect
+            } else {
+                persistSubtitleMemory { copy(externalSubPath = null) }
+            }
+        }
+
+        // 3. Respect remembered embedded subtitle preference
+        if (!mem?.preferredEmbeddedSubLabel.isNullOrBlank()) {
+            loadedSubtitle = null
+            return@LaunchedEffect
+        }
+
+        // 4. Smart auto-load from folder candidates without silently picking an ambiguous wrong file
+        if (candidates.isEmpty()) {
+            loadedSubtitle = null
+            return@LaunchedEffect
+        }
+        val top = candidates.first()
+        val hasClearWinner = candidates.size == 1 ||
+            top.score >= 1000 ||
+            (preferredLang != "auto" && top.languageCode == preferredLang) ||
+            (candidates.size > 1 && top.score - candidates[1].score >= 80)
+
+        if (hasClearWinner) {
+            val loaded = withContext(Dispatchers.IO) {
+                SubtitleEngine.loadFromFile(top.file, subStyle.encodingCode, fps)
+            }
+            loadedSubtitle = loaded
+            if (loaded != null) {
+                PlaybackEngine.disableEmbeddedSubtitles(persist = false)
+            }
+        } else {
+            loadedSubtitle = null
+            gestureHud = "${candidates.size} subtitles found — tap CC"
         }
     }
 
@@ -212,7 +333,7 @@ fun VideoPlayerScreen(
 
     LaunchedEffect(gestureHud) {
         if (gestureHud != null) {
-            delay(950L)
+            delay(1100L)
             gestureHud = null
         }
     }
@@ -234,9 +355,10 @@ fun VideoPlayerScreen(
                 decoderMode = state.decoderMode,
             )
 
-            // Isolated leaf composable for 200ms subtitle cue lookup
+            // Isolated leaf composable rendering external OR Media3 embedded (onCues) subtitles
             ActiveSubtitleCueLayer(
                 loaded = loadedSubtitle,
+                embeddedEnabled = !state.embeddedSubtitlesDisabled,
                 style = subStyle,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -347,7 +469,6 @@ fun VideoPlayerScreen(
                         )
                     }
                 } else {
-                    // Floating Top Bar
                     AdaptivePlayerPill(
                         hazeState = hazeState,
                         shape = RoundedCornerShape(22.dp),
@@ -421,7 +542,6 @@ fun VideoPlayerScreen(
                         }
                     }
 
-                    // Floating Bottom Dock
                     AdaptivePlayerPill(
                         hazeState = hazeState,
                         shape = RoundedCornerShape(26.dp),
@@ -441,7 +561,6 @@ fun VideoPlayerScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                // Speed pill
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(14.dp))
@@ -462,7 +581,6 @@ fun VideoPlayerScreen(
                                     )
                                 }
 
-                                // Transport cluster
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -500,7 +618,6 @@ fun VideoPlayerScreen(
                                     )
                                 }
 
-                                // Aspect + Lock
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     PlayerRoundButton(
                                         icon = Icons.Rounded.AspectRatio,
@@ -544,13 +661,42 @@ fun VideoPlayerScreen(
                 VideoTracksAndSubtitlesSheet(
                     state = state,
                     loaded = loadedSubtitle,
+                    sidecarCandidates = sidecarCandidates,
+                    preferredLang = preferredLang,
                     style = subStyle,
                     onStyleChange = updateSubStyle,
+                    onPreferredLangChange = { lang ->
+                        preferredLang = lang
+                        PlaybackStore.savePreferredSubtitleLang(context, lang)
+                    },
+                    onSelectSidecar = { cand ->
+                        persistSubtitleMemory {
+                            copy(
+                                externalSubPath = cand.file.absolutePath,
+                                externalSubUri = null,
+                                externalSubName = cand.file.name,
+                                subtitleDisabled = false,
+                            )
+                        }
+                        PlaybackEngine.disableEmbeddedSubtitles(persist = false)
+                        subReloadNonce++
+                    },
                     onPickExternalSubtitle = { subPicker.launch(arrayOf("*/*")) },
                     onClearExternalSubtitle = {
-                        customSubtitleUri = null
-                        customSubtitleName = null
                         loadedSubtitle = null
+                        persistSubtitleMemory {
+                            copy(
+                                externalSubPath = null,
+                                externalSubUri = null,
+                                externalSubName = null,
+                                subtitleDisabled = true,
+                            )
+                        }
+                    },
+                    onPickExternalAudio = { audioPicker.launch(arrayOf("audio/*", "*/*")) },
+                    onClearExternalAudio = {
+                        PlaybackEngine.clearExternalAudio(context)
+                        gestureHud = "External audio cleared"
                     },
                     onSnapSyncNow = {
                         loadedSubtitle?.let { sub ->
@@ -560,12 +706,21 @@ fun VideoPlayerScreen(
                                 subStyle.offsetMs,
                                 subStyle.fpsSync,
                             )
-                            subStyle = subStyle.copy(offsetMs = snapped)
+                            updateSubStyle(subStyle.copy(offsetMs = snapped))
                         }
                     },
                     onEncodingChange = { enc -> updateSubStyle(subStyle.copy(encodingCode = enc)) },
-                    onSelectEmbeddedTrack = { PlaybackEngine.selectEmbeddedTrack(it) },
-                    onDisableEmbeddedSubtitles = { PlaybackEngine.disableEmbeddedSubtitles() },
+                    onSelectEmbeddedTrack = { opt ->
+                        if (opt.trackType == androidx.media3.common.C.TRACK_TYPE_TEXT) {
+                            loadedSubtitle = null
+                        } else if (state.externalAudioName != null) {
+                            PlaybackEngine.clearExternalAudio(context)
+                        }
+                        PlaybackEngine.selectEmbeddedTrack(opt)
+                    },
+                    onDisableAllSubtitles = {
+                        PlaybackEngine.disableEmbeddedSubtitles(persist = true)
+                    },
                 )
             }
         }
@@ -600,7 +755,7 @@ private fun VideoTextureSurface(
     aspectRatio: Float,
     resizeMode: Int,
     colorState: VideoColorState,
-    decoderMode: com.cronosmanager.app.media.VideoDecoderMode,
+    decoderMode: VideoDecoderMode,
 ) {
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
@@ -640,15 +795,21 @@ private fun VideoTextureSurface(
 @Composable
 private fun ActiveSubtitleCueLayer(
     loaded: LoadedSubtitle?,
+    embeddedEnabled: Boolean,
     style: SubtitleStyleState,
     modifier: Modifier = Modifier,
 ) {
-    if (loaded == null || !style.enabled) return
-    val pos by PlaybackEngine.positionMs.collectAsState()
-    val cue = remember(loaded, pos, style.offsetMs, style.fpsSync) {
-        SubtitleEngine.findCueAt(loaded.cues, pos, style.offsetMs, style.fpsSync)
+    if (!style.enabled) return
+    if (loaded != null) {
+        val pos by PlaybackEngine.positionMs.collectAsState()
+        val cue = remember(loaded, pos, style.offsetMs, style.fpsSync) {
+            SubtitleEngine.findCueAt(loaded.cues, pos, style.offsetMs, style.fpsSync)
+        }
+        CronosSubtitleOverlay(text = cue, style = style, modifier = modifier)
+    } else if (embeddedEnabled) {
+        val embeddedCue by PlaybackEngine.embeddedCueText.collectAsState()
+        CronosSubtitleOverlay(text = embeddedCue, style = style, modifier = modifier)
     }
-    CronosSubtitleOverlay(text = cue, style = style, modifier = modifier)
 }
 
 @Composable
@@ -749,6 +910,14 @@ fun PlayerRoundButton(
             modifier = Modifier.size(size * 0.48f),
         )
     }
+}
+
+private fun queryDisplayName(context: Context, uri: Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
 }
 
 private fun buildColorMatrix(state: VideoColorState): ColorMatrix {

@@ -20,8 +20,8 @@ import java.util.Locale
 
 /** Which files the built-in player understands. Preserved for all existing callers. */
 object MediaKinds {
-    private val videoExt = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts")
-    private val audioExt = setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac")
+    private val videoExt = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts", "mts", "m2ts", "avi", "flv", "mpg", "mpeg", "vob")
+    private val audioExt = setOf("mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "amr", "3ga")
 
     fun isVideo(name: String): Boolean = extension(name) in videoExt
     fun isAudio(name: String): Boolean = extension(name) in audioExt
