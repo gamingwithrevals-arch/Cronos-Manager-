@@ -16,10 +16,11 @@ enum class VideoDecoderMode(val label: String) {
 
 enum class AudioEqPreset(val label: String, val bassBoost: Int, val bandOffsetsDb: IntArray) {
     FLAT("Flat", 0, intArrayOf(0, 0, 0, 0, 0)),
-    BASS("Bass+", 650, intArrayOf(5, 3, 0, 0, 1)),
-    VOCAL("Vocal", 150, intArrayOf(-1, 1, 4, 3, 1)),
-    CINEMA("Cinema", 450, intArrayOf(4, 2, 1, 2, 3)),
-    BRIGHT("Crisp", 100, intArrayOf(0, 0, 2, 4, 5)),
+    BASS("Bass Boost", 850, intArrayOf(10, 7, -2, 1, 3)),
+    VOCAL("Clear Voice", 0, intArrayOf(-6, -2, 8, 7, 2)),
+    CINEMA("Cinema", 650, intArrayOf(8, 4, -1, 5, 7)),
+    BRIGHT("Vibrant", 250, intArrayOf(3, 0, 3, 8, 10)),
+    CUSTOM("Custom", 350, intArrayOf(0, 0, 0, 0, 0)),
 }
 
 data class SubtitleStyleState(
@@ -131,6 +132,27 @@ object PlaybackStore {
     fun saveEqPreset(context: Context, preset: AudioEqPreset) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString("eq_preset", preset.name).apply()
+    }
+
+    fun loadCustomEqBands(context: Context): List<Int> {
+        val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString("custom_eq_bands", null) ?: return listOf(0, 0, 0, 0, 0)
+        val parsed = raw.split(",").mapNotNull { it.toIntOrNull()?.coerceIn(-12, 12) }
+        return if (parsed.size == 5) parsed else listOf(0, 0, 0, 0, 0)
+    }
+
+    fun saveCustomEqBands(context: Context, bands: List<Int>) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("custom_eq_bands", bands.take(5).joinToString(",")).apply()
+    }
+
+    fun loadLoudnessBoost(context: Context): Int =
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getInt("loudness_boost_pct", 0).coerceIn(0, 100)
+
+    fun saveLoudnessBoost(context: Context, percent: Int) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putInt("loudness_boost_pct", percent.coerceIn(0, 100)).apply()
     }
 
     fun loadAspectMode(context: Context): Int =
