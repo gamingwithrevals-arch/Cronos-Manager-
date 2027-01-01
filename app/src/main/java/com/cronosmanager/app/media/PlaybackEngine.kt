@@ -25,6 +25,9 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -144,6 +147,24 @@ object PlaybackEngine {
         }
     }
 
+    private val embeddedBrRegex = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+    // Allowlist of known subtitle markup tags (WebVTT/SRT/TTML) so ordinary dialogue like "x < y > z" or "<3" is preserved
+    private val embeddedHtmlTagRegex = Regex("</?(?:i|b|u|s|font|span|c|v|ruby|rt|lang|div|p)(?:\\b[^>]*)?>", RegexOption.IGNORE_CASE)
+    // Match ASS/SSA override blocks ({\...}) only, preserving ordinary {braces} in dialogue
+    private val embeddedAssTagRegex = Regex("\\{\\\\[^}]*\\}")
+
+    internal fun sanitizeEmbeddedCueText(raw: String): String =
+        raw.replace(embeddedBrRegex, "\n")
+            .replace(embeddedHtmlTagRegex, "")
+            .replace(embeddedAssTagRegex, "")
+            .replace("&nbsp;", " ", ignoreCase = true)
+            .replace("&amp;", "&", ignoreCase = true)
+            .replace("&lt;", "<", ignoreCase = true)
+            .replace("&gt;", ">", ignoreCase = true)
+            .replace("&quot;", "\"", ignoreCase = true)
+            .replace("&#39;", "'", ignoreCase = true)
+            .trim()
+
     private val videoExts = setOf(
         "mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts", "mts", "m2ts",
         "avi", "flv", "mpg", "mpeg", "vob",
@@ -201,11 +222,27 @@ object PlaybackEngine {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        // Enables approximate CBR seeking for MP3/AAC/AMR audio extractors (MatroskaExtractor
-        // ignores CBR flags and relies strictly on Matroska Cues / SeekMap).
-        val extractorsFactory = DefaultExtractorsFactory()
+        // Enables approximate CBR seeking for MP3/AAC/AMR audio extractors, and wraps
+        // MatroskaExtractor with SeekableMatroskaExtractor for local MKVs missing SeekHead/Cues.
+        val baseExtractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
             .setConstantBitrateSeekingAlwaysEnabled(true)
+        val extractorsFactory = object : ExtractorsFactory {
+            override fun createExtractors(): Array<Extractor> = baseExtractorsFactory.createExtractors()
+            override fun createExtractors(
+                uri: Uri,
+                responseHeaders: Map<String, List<String>>,
+            ): Array<Extractor> {
+                val localFile = if (uri.scheme == "file") uri.path?.let { File(it) } else null
+                return baseExtractorsFactory.createExtractors(uri, responseHeaders).map { ext ->
+                    if (localFile != null && ext is MatroskaExtractor) {
+                        SeekableMatroskaExtractor(ext, localFile)
+                    } else {
+                        ext
+                    }
+                }.toTypedArray()
+            }
+        }
         val exo = ExoPlayer.Builder(ctx, rf)
             .setMediaSourceFactory(DefaultMediaSourceFactory(ctx, extractorsFactory))
             .setAudioAttributes(audioAttrs, true)
@@ -312,7 +349,10 @@ object PlaybackEngine {
                 return
             }
             val combined = cueGroup.cues
-                .mapNotNull { it.text?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .mapNotNull { cue ->
+                    val raw = cue.text?.toString() ?: return@mapNotNull null
+                    sanitizeEmbeddedCueText(raw).takeIf { it.isNotEmpty() }
+                }
                 .joinToString("\n")
                 .ifBlank { null }
             _embeddedCueText.value = combined
@@ -548,11 +588,11 @@ object PlaybackEngine {
         exo.play()
     }
 
-    fun seekTo(ms: Long) {
-        val exo = player ?: return
+    fun seekTo(ms: Long): Boolean {
+        val exo = player ?: return false
         if (!exo.isCurrentMediaItemSeekable) {
             _state.update { it.copy(resumeBanner = "Cannot seek: video has no seek index") }
-            return
+            return false
         }
         if (frameStepSeekInFlight) restoreSeekParametersAfterStep(exo)
         val dur = exo.duration
@@ -560,11 +600,12 @@ object PlaybackEngine {
         exo.seekTo(clamped)
         _positionMs.value = clamped
         notifyService()
+        return true
     }
 
-    fun seekBy(deltaMs: Long) {
-        val exo = player ?: return
-        seekTo(exo.currentPosition + deltaMs)
+    fun seekBy(deltaMs: Long): Boolean {
+        val exo = player ?: return false
+        return seekTo(exo.currentPosition + deltaMs)
     }
 
     /**
