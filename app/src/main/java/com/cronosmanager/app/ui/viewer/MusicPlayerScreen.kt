@@ -359,7 +359,7 @@ fun MusicPlayerScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    IsolatedSeekBar(durationMs = state.durationMs, seekable = state.isSeekable)
+                    IsolatedSeekBar(durationMs = state.durationMs, seekable = state.isSeekable, mediaKey = state.currentPath)
                     Spacer(Modifier.height(10.dp))
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val compactDock = maxWidth < 360.dp

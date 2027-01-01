@@ -398,8 +398,9 @@ fun VideoPlayerScreen(
                         onDoubleTap = { offset ->
                             if (controlsLocked) return@detectTapGestures
                             val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
-                            PlaybackEngine.seekBy(delta)
-                            gestureHud = if (delta < 0) "-10s" else "+10s"
+                            if (PlaybackEngine.seekBy(delta)) {
+                                gestureHud = if (delta < 0) "-10s" else "+10s"
+                            }
                         },
                     )
                 }
@@ -606,7 +607,7 @@ fun VideoPlayerScreen(
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
-                            IsolatedSeekBar(durationMs = state.durationMs, seekable = state.isSeekable)
+                            IsolatedSeekBar(durationMs = state.durationMs, seekable = state.isSeekable, mediaKey = state.currentPath)
                             Spacer(Modifier.height(10.dp))
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -877,18 +878,43 @@ private fun ActiveSubtitleCueLayer(
 }
 
 @Composable
-fun IsolatedSeekBar(durationMs: Long, seekable: Boolean = true) {
+fun IsolatedSeekBar(durationMs: Long, seekable: Boolean = true, mediaKey: String = "") {
     val pos by PlaybackEngine.positionMs.collectAsState()
-    val frac = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    var scrubFraction by remember(mediaKey, durationMs, seekable) { mutableStateOf<Float?>(null) }
+    var lastLiveSeekAt by remember { mutableStateOf(0L) }
+    val liveFrac = if (durationMs > 0L) (pos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val displayFrac = scrubFraction ?: liveFrac
+    val displayPosMs = if (scrubFraction != null && durationMs > 0L) {
+        (displayFrac * durationMs.toFloat()).toLong().coerceIn(0L, durationMs)
+    } else {
+        pos
+    }
+
     CronosElasticSlider(
-        value = frac,
-        onValueChange = { if (seekable && durationMs > 0L) PlaybackEngine.seekTo((it * durationMs).toLong()) },
+        value = displayFrac,
+        onValueChange = { nextFrac ->
+            if (seekable && durationMs > 0L) {
+                scrubFraction = nextFrac
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastLiveSeekAt >= 90L) {
+                    lastLiveSeekAt = now
+                    PlaybackEngine.seekTo((nextFrac * durationMs.toFloat()).toLong())
+                }
+            }
+        },
+        onValueChangeFinished = {
+            val targetFrac = scrubFraction
+            scrubFraction = null
+            if (targetFrac != null && seekable && durationMs > 0L) {
+                PlaybackEngine.seekTo((targetFrac * durationMs.toFloat()).toLong())
+            }
+        },
         enabled = seekable && durationMs > 0L,
         activeColor = CronosCyan,
         trackColor = glassTrackColor(0.20f),
     )
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(formatMediaDuration(pos), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Text(formatMediaDuration(displayPosMs), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         Text(formatMediaDuration(durationMs), style = MaterialTheme.typography.labelSmall, color = TextSecondary)
     }
 }
@@ -916,7 +942,18 @@ fun AdaptivePlayerPill(
             .background(fallbackBg)
             .border(0.9.dp, cronosSpecularBorder(isLight), shape)
     }
-    Box(modifier = modifier.then(surfaceMod)) {
+    Box(
+        modifier = modifier
+            .then(surfaceMod)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            },
+    ) {
         content()
     }
 }
