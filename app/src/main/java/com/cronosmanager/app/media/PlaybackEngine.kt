@@ -67,6 +67,9 @@ data class PlaybackUiState(
     val videoFps: Float = 23.976f,
     val decoderMode: VideoDecoderMode = VideoDecoderMode.AUTO,
     val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
+    val customEqBands: List<Int> = listOf(0, 0, 0, 0, 0),
+    val loudnessBoostPercent: Int = 0,
+    val audioFxStatus: AudioFxStatus = AudioFxStatus(),
     val audioDelayMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
@@ -109,14 +112,34 @@ object PlaybackEngine {
     private val _audioMeta = MutableStateFlow<AudioTrackMeta?>(null)
     val audioMeta: StateFlow<AudioTrackMeta?> = _audioMeta.asStateFlow()
 
+    private data class PendingFxPersist(
+        val preset: AudioEqPreset,
+        val customBands: List<Int>,
+        val loudnessPercent: Int,
+    )
+
     private var appContext: Context? = null
     private var player: ExoPlayer? = null
+    private var activePlayerListener: Player.Listener? = null
     private var boundTextureView: TextureView? = null
     private val audioFx = AudioFxController()
     private val delayProcessor = AudioDelayProcessor()
     private var pollJob: Job? = null
     private var sleepJob: Job? = null
+    private var fxPersistJob: Job? = null
+    private var fxPersistSeq: Long = 0L
+    private var pendingFxPersist: PendingFxPersist? = null
+    private var savedSeekParametersBeforeStep: SeekParameters? = null
+    private var frameStepSeekInFlight: Boolean = false
     private var appliedTrackMemoryForPath: String? = null
+
+    init {
+        scope.launch {
+            audioFx.status.collect { fxStatus ->
+                _state.update { it.copy(audioFxStatus = fxStatus) }
+            }
+        }
+    }
 
     private val videoExts = setOf(
         "mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts", "mts", "m2ts",
@@ -133,8 +156,18 @@ object PlaybackEngine {
 
         val savedDecoder = PlaybackStore.loadDecoderMode(ctx)
         val savedEq = PlaybackStore.loadEqPreset(ctx)
-        _state.update { it.copy(decoderMode = savedDecoder, eqPreset = savedEq) }
-        audioFx.applyPreset(savedEq)
+        val savedCustomBands = PlaybackStore.loadCustomEqBands(ctx)
+        val savedLoudness = PlaybackStore.loadLoudnessBoost(ctx)
+        _state.update {
+            it.copy(
+                decoderMode = savedDecoder,
+                eqPreset = savedEq,
+                customEqBands = savedCustomBands,
+                loudnessBoostPercent = savedLoudness,
+            )
+        }
+        audioFx.applyEq(savedEq, savedCustomBands)
+        audioFx.applyLoudness(savedLoudness)
         return buildExoPlayer(ctx, savedDecoder)
     }
 
@@ -170,43 +203,54 @@ object PlaybackEngine {
             .setHandleAudioBecomingNoisy(true)
             .build()
 
-        exo.addListener(playerListener)
+        val listener = createPlayerListener(exo)
+        activePlayerListener = listener
+        exo.addListener(listener)
         player = exo
-        if (exo.audioSessionId != 0) {
+        if (exo.audioSessionId > 0) {
             audioFx.attachSession(exo.audioSessionId)
         }
         boundTextureView?.let { exo.setVideoTextureView(it) }
         return exo
     }
 
-    private val playerListener = object : Player.Listener {
+    private fun createPlayerListener(owner: ExoPlayer): Player.Listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            val exo = player ?: return
-            val pos = exo.currentPosition.coerceAtLeast(0L)
-            val dur = exo.duration.coerceAtLeast(0L)
+            if (owner !== player) return
+            val pos = owner.currentPosition.coerceAtLeast(0L)
+            val dur = owner.duration.coerceAtLeast(0L)
             _positionMs.value = pos
             _state.update { it.copy(isPlaying = isPlaying, durationMs = dur) }
             if (isPlaying) {
+                if (owner.audioSessionId > 0) {
+                    audioFx.attachSession(owner.audioSessionId)
+                }
                 startPolling()
             } else {
                 stopPolling()
+                flushPendingFxPersistence()
                 persistCurrentPosition()
             }
             notifyService()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            val exo = player ?: return
-            val dur = exo.duration.coerceAtLeast(0L)
+            if (owner !== player) return
+            val dur = owner.duration.coerceAtLeast(0L)
             _state.update { it.copy(durationMs = dur) }
+            if (playbackState == Player.STATE_READY && frameStepSeekInFlight) {
+                restoreSeekParametersAfterStep(owner)
+            }
             if (playbackState == Player.STATE_ENDED) {
+                flushPendingFxPersistence()
                 persistCurrentPosition()
                 notifyService()
             }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val exo = player ?: return
+            if (owner !== player) return
+            val exo = owner
             if (_state.value.sleepTimer == SleepTimerOption.END_OF_TRACK && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                 exo.pause()
                 setSleepTimer(SleepTimerOption.OFF)
@@ -236,6 +280,7 @@ object PlaybackEngine {
         }
 
         override fun onVideoSizeChanged(size: VideoSize) {
+            if (owner !== player) return
             if (size.width > 0 && size.height > 0) {
                 val ratio = (size.width * size.pixelWidthHeightRatio) / size.height.toFloat()
                 _state.update { it.copy(videoAspect = ratio.coerceIn(0.3f, 4.0f)) }
@@ -243,6 +288,7 @@ object PlaybackEngine {
         }
 
         override fun onCues(cueGroup: CueGroup) {
+            if (owner !== player) return
             if (_state.value.embeddedSubtitlesDisabled) {
                 _embeddedCueText.value = null
                 return
@@ -255,6 +301,7 @@ object PlaybackEngine {
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            if (owner !== player) return
             val audioOpts = mutableListOf<EmbeddedTrackOption>()
             val subOpts = mutableListOf<EmbeddedTrackOption>()
             var detectedFps = _state.value.videoFps
@@ -270,17 +317,25 @@ object PlaybackEngine {
                     C.TRACK_TYPE_AUDIO -> {
                         for (t in 0 until group.length) {
                             val f = group.getTrackFormat(t)
-                            val lang = f.language?.uppercase(Locale.ROOT) ?: "Track ${audioOpts.size + 1}"
-                            val ch = if (f.channelCount > 0) " · ${f.channelCount}ch" else ""
-                            val lbl = listOfNotNull(f.label, "$lang$ch").joinToString(" · ")
+                            val lang = friendlyLangName(f.language) ?: if (audioOpts.isEmpty()) "Original Audio" else "Audio ${audioOpts.size + 1}"
+                            val ch = when (f.channelCount) {
+                                1 -> " · Mono"
+                                2 -> " · Stereo"
+                                6 -> " · 5.1"
+                                8 -> " · 7.1"
+                                else -> if (f.channelCount > 0) " · ${f.channelCount}ch" else ""
+                            }
+                            val cleanLabel = f.label?.takeIf { it.isNotBlank() && it.all { c -> c.code >= 32 && c != '`' } }
+                            val lbl = listOfNotNull(cleanLabel, "$lang$ch").joinToString(" · ")
                             audioOpts.add(EmbeddedTrackOption(gIdx, t, C.TRACK_TYPE_AUDIO, lbl, group.isTrackSelected(t)))
                         }
                     }
                     C.TRACK_TYPE_TEXT -> {
                         for (t in 0 until group.length) {
                             val f = group.getTrackFormat(t)
-                            val lang = f.language?.uppercase(Locale.ROOT) ?: "Sub ${subOpts.size + 1}"
-                            val lbl = listOfNotNull(f.label, lang).joinToString(" · ")
+                            val lang = friendlyLangName(f.language) ?: "Subtitle ${subOpts.size + 1}"
+                            val cleanLabel = f.label?.takeIf { it.isNotBlank() && it.all { c -> c.code >= 32 && c != '`' } }
+                            val lbl = listOfNotNull(cleanLabel, lang).joinToString(" · ")
                             subOpts.add(EmbeddedTrackOption(gIdx, t, C.TRACK_TYPE_TEXT, lbl, group.isTrackSelected(t)))
                         }
                     }
@@ -321,12 +376,12 @@ object PlaybackEngine {
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            if (audioSessionId != 0) {
-                audioFx.attachSession(audioSessionId)
-            }
+            if (owner !== player) return
+            audioFx.attachSession(audioSessionId)
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (owner !== player) return
             _state.update {
                 it.copy(error = "Playback failed (${error.errorCodeName}). Try switching Decoder Mode to SW Safe.")
             }
@@ -456,22 +511,29 @@ object PlaybackEngine {
 
     fun togglePlayPause() {
         val exo = player ?: return
-        if (exo.isPlaying) exo.pause() else exo.play()
+        if (exo.isPlaying) {
+            pause()
+        } else {
+            play()
+        }
     }
 
     fun pause() {
+        flushPendingFxPersistence()
         player?.pause()
     }
 
     fun play() {
-        player?.play()
+        val exo = player ?: return
+        if (frameStepSeekInFlight) restoreSeekParametersAfterStep(exo)
+        exo.play()
     }
 
     fun seekTo(ms: Long) {
         val exo = player ?: return
-        val max = exo.duration.coerceAtLeast(0L)
-        val clamped = if (max > 0L) ms.coerceIn(0L, max) else ms.coerceAtLeast(0L)
-        exo.setSeekParameters(SeekParameters.DEFAULT)
+        if (frameStepSeekInFlight) restoreSeekParametersAfterStep(exo)
+        val dur = exo.duration
+        val clamped = if (dur > 0L && dur != C.TIME_UNSET) ms.coerceIn(0L, dur) else ms.coerceAtLeast(0L)
         exo.seekTo(clamped)
         _positionMs.value = clamped
         notifyService()
@@ -482,14 +544,32 @@ object PlaybackEngine {
         seekTo(exo.currentPosition + deltaMs)
     }
 
+    /**
+     * Approximate time-step using nominal container FPS (`1000 / fps`). On variable-frame-rate
+     * (VFR) streams, exact per-frame boundaries are not guaranteed by Media3's seek API.
+     * Restores the previous SeekParameters asynchronously when STATE_READY arrives (even while paused).
+     */
     fun stepFrame(forward: Boolean) {
         val exo = player ?: return
         exo.pause()
         val frameMs = (1000.0 / _state.value.videoFps.coerceIn(12f, 120f)).toLong().coerceAtLeast(16L)
-        val target = (exo.currentPosition + if (forward) frameMs else -frameMs).coerceAtLeast(0L)
+        val rawTarget = exo.currentPosition + if (forward) frameMs else -frameMs
+        val dur = exo.duration
+        val target = if (dur > 0L && dur != C.TIME_UNSET) rawTarget.coerceIn(0L, dur) else rawTarget.coerceAtLeast(0L)
+        if (savedSeekParametersBeforeStep == null) {
+            savedSeekParametersBeforeStep = exo.seekParameters
+        }
+        frameStepSeekInFlight = true
         exo.setSeekParameters(SeekParameters.EXACT)
         exo.seekTo(target)
         _positionMs.value = target
+    }
+
+    private fun restoreSeekParametersAfterStep(exo: ExoPlayer) {
+        val prev = savedSeekParametersBeforeStep ?: SeekParameters.DEFAULT
+        savedSeekParametersBeforeStep = null
+        frameStepSeekInFlight = false
+        exo.setSeekParameters(prev)
     }
 
     fun skipNext() {
@@ -594,9 +674,83 @@ object PlaybackEngine {
     }
 
     fun setEqPreset(context: Context, preset: AudioEqPreset) {
-        PlaybackStore.saveEqPreset(context, preset)
-        audioFx.applyPreset(preset)
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (_state.value.eqPreset == preset) return
+        val bands = if (preset == AudioEqPreset.CUSTOM) _state.value.customEqBands else preset.bandOffsetsDb.toList()
         _state.update { it.copy(eqPreset = preset) }
+        player?.audioSessionId?.takeIf { it > 0 }?.let { audioFx.attachSession(it) }
+        audioFx.applyEq(preset, bands)
+        scheduleFxPersist(ctx, immediate = true)
+    }
+
+    fun setCustomEqBand(context: Context, bandIndex: Int, db: Int) {
+        if (bandIndex !in 0..4) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val clamped = db.coerceIn(-12, 12)
+        val currentBands = if (_state.value.eqPreset == AudioEqPreset.CUSTOM) {
+            _state.value.customEqBands
+        } else {
+            _state.value.eqPreset.bandOffsetsDb.toList()
+        }
+        if (_state.value.eqPreset == AudioEqPreset.CUSTOM && currentBands.getOrNull(bandIndex) == clamped) {
+            return
+        }
+        val updated = currentBands.toMutableList()
+        updated[bandIndex] = clamped
+        _state.update { it.copy(eqPreset = AudioEqPreset.CUSTOM, customEqBands = updated) }
+        player?.audioSessionId?.takeIf { it > 0 }?.let { audioFx.attachSession(it) }
+        audioFx.applyEq(AudioEqPreset.CUSTOM, updated)
+        scheduleFxPersist(ctx, immediate = false)
+    }
+
+    fun setLoudnessBoostPercent(context: Context, percent: Int) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        val clamped = percent.coerceIn(0, 100)
+        if (_state.value.loudnessBoostPercent == clamped) return
+        _state.update { it.copy(loudnessBoostPercent = clamped) }
+        player?.audioSessionId?.takeIf { it > 0 }?.let { audioFx.attachSession(it) }
+        audioFx.applyLoudness(clamped)
+        scheduleFxPersist(ctx, immediate = false)
+    }
+
+    private fun scheduleFxPersist(ctx: Context, immediate: Boolean) {
+        val st = _state.value
+        val snapshot = PendingFxPersist(
+            preset = st.eqPreset,
+            customBands = st.customEqBands.toList(),
+            loudnessPercent = st.loudnessBoostPercent,
+        )
+        pendingFxPersist = snapshot
+        val seq = ++fxPersistSeq
+        fxPersistJob?.cancel()
+        if (immediate) {
+            writeFxSnapshotIfLatest(ctx, seq, snapshot)
+        } else {
+            fxPersistJob = scope.launch {
+                delay(250L)
+                writeFxSnapshotIfLatest(ctx, seq, snapshot)
+            }
+        }
+    }
+
+    private fun writeFxSnapshotIfLatest(ctx: Context, seq: Long, snapshot: PendingFxPersist) {
+        if (seq != fxPersistSeq) return
+        pendingFxPersist = null
+        PlaybackStore.saveEqPreset(ctx, snapshot.preset)
+        PlaybackStore.saveCustomEqBands(ctx, snapshot.customBands)
+        PlaybackStore.saveLoudnessBoost(ctx, snapshot.loudnessPercent)
+    }
+
+    private fun flushPendingFxPersistence() {
+        val ctx = appContext ?: return
+        val pending = pendingFxPersist ?: return
+        val seq = ++fxPersistSeq
+        fxPersistJob?.cancel()
+        fxPersistJob = null
+        writeFxSnapshotIfLatest(ctx, seq, pending)
     }
 
     fun setDecoderMode(context: Context, mode: VideoDecoderMode) {
@@ -610,7 +764,11 @@ object PlaybackEngine {
         val wasPlaying = old?.playWhenReady ?: true
         val savedSpeed = _state.value.playbackSpeed
 
-        old?.removeListener(playerListener)
+        flushPendingFxPersistence()
+        activePlayerListener?.let { old?.removeListener(it) }
+        activePlayerListener = null
+        savedSeekParametersBeforeStep = null
+        frameStepSeekInFlight = false
         old?.release()
         player = null
         audioFx.release()
@@ -711,11 +869,14 @@ object PlaybackEngine {
     }
 
     fun stopAndDismiss() {
+        flushPendingFxPersistence()
         persistCurrentPosition()
         stopPolling()
         sleepJob?.cancel()
+        player?.let { if (frameStepSeekInFlight) restoreSeekParametersAfterStep(it) }
         player?.stop()
         player?.clearMediaItems()
+        audioFx.release()
         _positionMs.value = 0L
         _embeddedCueText.value = null
         _audioMeta.value = null
@@ -743,6 +904,7 @@ object PlaybackEngine {
     }
 
     fun persistCurrentPosition() {
+        flushPendingFxPersistence()
         val ctx = appContext ?: return
         val exo = player ?: return
         val path = _state.value.currentPath
@@ -822,6 +984,26 @@ object PlaybackEngine {
 
     private fun notifyService() {
         CronosMediaService.syncNow()
+    }
+
+    private fun friendlyLangName(raw: String?): String? {
+        val s = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+        if (s.length !in 2..3 || !s.all { it in 'a'..'z' } || s == "und" || s == "unk" || s == "mul") return null
+        return when (s) {
+            "en", "eng" -> "English"
+            "hi", "hin" -> "Hindi"
+            "es", "spa" -> "Spanish"
+            "fr", "fre", "fra" -> "French"
+            "ja", "jpn" -> "Japanese"
+            "ko", "kor" -> "Korean"
+            "de", "deu", "ger" -> "German"
+            "zh", "zho", "chi" -> "Chinese"
+            "ar", "ara" -> "Arabic"
+            "ru", "rus" -> "Russian"
+            "pt", "por" -> "Portuguese"
+            "it", "ita" -> "Italian"
+            else -> s.uppercase(Locale.ROOT)
+        }
     }
 
     private fun formatShortTime(ms: Long): String {
