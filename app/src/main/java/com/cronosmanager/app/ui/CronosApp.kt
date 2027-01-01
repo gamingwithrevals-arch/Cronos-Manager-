@@ -96,6 +96,8 @@ import dev.chrisbanes.haze.HazeState
 import com.cronosmanager.app.ui.components.CheckingOverlay
 import com.cronosmanager.app.ui.components.CronosStatusState
 import com.cronosmanager.app.ui.components.CronosSwipeToast
+import com.cronosmanager.app.ui.components.cronosDockEnter
+import com.cronosmanager.app.ui.components.cronosDockExit
 import com.cronosmanager.app.media.PlaybackEngine
 import com.cronosmanager.app.ui.components.MiniPlayerBar
 import com.cronosmanager.app.ui.components.CronosBottomSheet
