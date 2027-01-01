@@ -27,6 +27,8 @@ data class SubtitleStyleState(
     val fontSizeSp: Float = 20f,
     val bold: Boolean = false,
     val italic: Boolean = false,
+    val outlineEnabled: Boolean = true,
+    val shadowEnabled: Boolean = true,
     val textColor: Color = Color.White,
     val bgAlpha: Float = 0.55f,
     val bottomPaddingPercent: Float = 0.09f,
@@ -65,23 +67,38 @@ data class HistoryEntry(
 )
 
 @Serializable
+data class MediaTrackMemory(
+    val externalSubPath: String? = null,
+    val externalSubUri: String? = null,
+    val externalSubName: String? = null,
+    val subtitleDisabled: Boolean = false,
+    val subtitleOffsetMs: Long = 0L,
+    val fpsSyncName: String = SubtitleFpsSync.NONE.name,
+    val preferredAudioLabel: String? = null,
+    val preferredEmbeddedSubLabel: String? = null,
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
 data class MediaHistoryData(
     val resumePositions: Map<String, ResumeEntry> = emptyMap(),
     val recentlyPlayed: List<HistoryEntry> = emptyList(),
     val savedAudioQueue: List<String> = emptyList(),
     val savedAudioIndex: Int = 0,
+    val trackMemories: Map<String, MediaTrackMemory> = emptyMap(),
 )
 
 /**
  * Split persistence layer:
- * - SharedPreferences for lightweight scalar player & subtitle preferences.
- * - Atomic JSON file (kotlinx.serialization) for resume positions, history, and audio queue.
+ * - SharedPreferences for lightweight scalar player, subtitle appearance & language preferences.
+ * - Atomic JSON file (kotlinx.serialization) for resume positions, history, queue & per-media track/subtitle memory.
  */
 object PlaybackStore {
     private const val PREF_NAME = "cronos_media_prefs"
     private const val HISTORY_FILE = "cronos_media_history.json"
     private const val MAX_HISTORY = 150
     private const val MAX_RESUME = 150
+    private const val MAX_TRACK_MEMORY = 150
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -124,6 +141,15 @@ object PlaybackStore {
             .edit().putInt("aspect_mode", mode).apply()
     }
 
+    fun loadPreferredSubtitleLang(context: Context): String =
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString("preferred_sub_lang", "auto") ?: "auto"
+
+    fun savePreferredSubtitleLang(context: Context, langCode: String) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString("preferred_sub_lang", langCode).apply()
+    }
+
     fun loadSubtitleStyle(context: Context): SubtitleStyleState {
         val sp = context.getSharedPreferences("cronos_subtitle_prefs", Context.MODE_PRIVATE)
         return SubtitleStyleState(
@@ -131,6 +157,8 @@ object PlaybackStore {
             fontSizeSp = sp.getFloat("sub_font_size", 20f).coerceIn(14f, 36f),
             bold = sp.getBoolean("sub_bold", false),
             italic = sp.getBoolean("sub_italic", false),
+            outlineEnabled = sp.getBoolean("sub_outline", true),
+            shadowEnabled = sp.getBoolean("sub_shadow", true),
             textColor = Color(sp.getInt("sub_color_argb", Color.White.toArgb())),
             bgAlpha = sp.getFloat("sub_bg_alpha", 0.55f).coerceIn(0f, 0.85f),
             bottomPaddingPercent = sp.getFloat("sub_bottom_pad", 0.09f).coerceIn(0.04f, 0.40f),
@@ -145,6 +173,8 @@ object PlaybackStore {
             .putFloat("sub_font_size", state.fontSizeSp)
             .putBoolean("sub_bold", state.bold)
             .putBoolean("sub_italic", state.italic)
+            .putBoolean("sub_outline", state.outlineEnabled)
+            .putBoolean("sub_shadow", state.shadowEnabled)
             .putInt("sub_color_argb", state.textColor.toArgb())
             .putFloat("sub_bg_alpha", state.bgAlpha)
             .putFloat("sub_bottom_pad", state.bottomPaddingPercent)
@@ -152,7 +182,7 @@ object PlaybackStore {
             .apply()
     }
 
-    // --- Structured atomic JSON store for resume positions, history & queue ---
+    // --- Structured atomic JSON store ---
 
     fun readHistory(context: Context): MediaHistoryData {
         cachedHistory?.let { return it }
@@ -183,6 +213,21 @@ object PlaybackStore {
                 }
             }
         }
+    }
+
+    fun getTrackMemory(context: Context, mediaPath: String): MediaTrackMemory? =
+        readHistory(context).trackMemories[mediaPath]
+
+    fun saveTrackMemory(context: Context, mediaPath: String, memory: MediaTrackMemory) {
+        if (mediaPath.isBlank()) return
+        val current = readHistory(context)
+        val map = current.trackMemories.toMutableMap()
+        map[mediaPath] = memory.copy(updatedAtMs = System.currentTimeMillis())
+        if (map.size > MAX_TRACK_MEMORY) {
+            val oldest = map.entries.minByOrNull { it.value.updatedAtMs }?.key
+            if (oldest != null) map.remove(oldest)
+        }
+        writeHistory(context, current.copy(trackMemories = map))
     }
 
     fun getResumePositionMs(context: Context, file: File): Long {

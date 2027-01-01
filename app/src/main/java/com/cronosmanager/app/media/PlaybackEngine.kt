@@ -14,12 +14,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -61,7 +64,7 @@ data class PlaybackUiState(
     val durationMs: Long = 0L,
     val playbackSpeed: Float = 1f,
     val videoAspect: Float = 16f / 9f,
-    val videoFps: Float = 30f,
+    val videoFps: Float = 23.976f,
     val decoderMode: VideoDecoderMode = VideoDecoderMode.AUTO,
     val eqPreset: AudioEqPreset = AudioEqPreset.FLAT,
     val audioDelayMs: Long = 0L,
@@ -74,6 +77,7 @@ data class PlaybackUiState(
     val audioTracks: List<EmbeddedTrackOption> = emptyList(),
     val subtitleTracks: List<EmbeddedTrackOption> = emptyList(),
     val embeddedSubtitlesDisabled: Boolean = false,
+    val externalAudioName: String? = null,
     val error: String? = null,
     val resumeBanner: String? = null,
 ) {
@@ -83,8 +87,9 @@ data class PlaybackUiState(
 
 /**
  * Process-scoped playback engine backed by Media3 ExoPlayer 1.5.1.
- * Survives Activity rotation, live theme switches, and background audio cleanly
- * without relying on configChanges shortcuts.
+ * Handles embedded subtitle cue emission (onCues), remembered embedded tracks,
+ * MergingMediaSource external audio attachment, A-B repeat, frame stepping,
+ * and seamless rotation/theme-switch survival.
  */
 @OptIn(UnstableApi::class)
 object PlaybackEngine {
@@ -97,6 +102,10 @@ object PlaybackEngine {
     private val _positionMs = MutableStateFlow(0L)
     val positionMs: StateFlow<Long> = _positionMs.asStateFlow()
 
+    /** Isolated flow for Media3 embedded subtitle cues (MKV/MP4/WebM text tracks). */
+    private val _embeddedCueText = MutableStateFlow<String?>(null)
+    val embeddedCueText: StateFlow<String?> = _embeddedCueText.asStateFlow()
+
     private val _audioMeta = MutableStateFlow<AudioTrackMeta?>(null)
     val audioMeta: StateFlow<AudioTrackMeta?> = _audioMeta.asStateFlow()
 
@@ -107,8 +116,12 @@ object PlaybackEngine {
     private val delayProcessor = AudioDelayProcessor()
     private var pollJob: Job? = null
     private var sleepJob: Job? = null
+    private var appliedTrackMemoryForPath: String? = null
 
-    private val videoExts = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts")
+    private val videoExts = setOf(
+        "mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts", "mts", "m2ts",
+        "avi", "flv", "mpg", "mpeg", "vob",
+    )
 
     private fun isVideoPath(path: String): Boolean =
         path.substringAfterLast('.', "").lowercase(Locale.ROOT) in videoExts
@@ -200,17 +213,20 @@ object PlaybackEngine {
             }
             val idx = exo.currentMediaItemIndex
             val list = _state.value.playlist
-            val path = list.getOrElse(idx) { "" }
+            val path = list.getOrElse(idx) { _state.value.currentPath }
             val isVid = isVideoPath(path)
             _positionMs.value = exo.currentPosition.coerceAtLeast(0L)
+            _embeddedCueText.value = null
+            appliedTrackMemoryForPath = null
             _state.update {
                 it.copy(
-                    currentIndex = idx,
+                    currentIndex = idx.coerceIn(0, (list.size - 1).coerceAtLeast(0)),
                     currentPath = path,
                     currentTitle = File(path).nameWithoutExtension,
                     isVideo = isVid,
                     pointAMs = null,
                     pointBMs = null,
+                    externalAudioName = null,
                     error = null,
                     resumeBanner = null,
                 )
@@ -224,6 +240,18 @@ object PlaybackEngine {
                 val ratio = (size.width * size.pixelWidthHeightRatio) / size.height.toFloat()
                 _state.update { it.copy(videoAspect = ratio.coerceIn(0.3f, 4.0f)) }
             }
+        }
+
+        override fun onCues(cueGroup: CueGroup) {
+            if (_state.value.embeddedSubtitlesDisabled) {
+                _embeddedCueText.value = null
+                return
+            }
+            val combined = cueGroup.cues
+                .mapNotNull { it.text?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .joinToString("\n")
+                .ifBlank { null }
+            _embeddedCueText.value = combined
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -266,6 +294,30 @@ object PlaybackEngine {
                     subtitleTracks = subOpts,
                 )
             }
+
+            // Restore remembered embedded audio / subtitle track once per media item
+            val ctx = appContext
+            val path = _state.value.currentPath
+            if (ctx != null && path.isNotBlank() && appliedTrackMemoryForPath != path && (audioOpts.isNotEmpty() || subOpts.isNotEmpty())) {
+                appliedTrackMemoryForPath = path
+                val mem = PlaybackStore.getTrackMemory(ctx, path)
+                if (mem != null) {
+                    mem.preferredAudioLabel?.let { savedAudio ->
+                        audioOpts.firstOrNull { it.label == savedAudio && !it.selected }?.let {
+                            applyTrackOverrideInternal(it, persist = false)
+                        }
+                    }
+                    if (mem.subtitleDisabled || mem.externalSubPath != null || mem.externalSubUri != null) {
+                        disableEmbeddedSubtitles(persist = false)
+                    } else {
+                        mem.preferredEmbeddedSubLabel?.let { savedSub ->
+                            subOpts.firstOrNull { it.label == savedSub && !it.selected }?.let {
+                                applyTrackOverrideInternal(it, persist = false)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -288,7 +340,6 @@ object PlaybackEngine {
         val safeIdx = startIndex.coerceIn(0, playlist.lastIndex)
         val targetPath = playlist[safeIdx]
 
-        // If already playing this exact item and playlist, do not interrupt!
         if (_state.value.currentPath == targetPath && _state.value.playlist == playlist && exo.playbackState != Player.STATE_IDLE) {
             return
         }
@@ -297,6 +348,14 @@ object PlaybackEngine {
 
         val isVid = isVideoPath(targetPath)
         val resumeMs = if (autoResume && isVid) PlaybackStore.getResumePositionMs(ctx, File(targetPath)) else 0L
+        appliedTrackMemoryForPath = null
+        _embeddedCueText.value = null
+
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            .build()
 
         exo.setMediaItems(
             playlist.map { MediaItem.fromUri(Uri.fromFile(File(it))) },
@@ -317,6 +376,8 @@ object PlaybackEngine {
                 isVideo = isVid,
                 pointAMs = null,
                 pointBMs = null,
+                embeddedSubtitlesDisabled = false,
+                externalAudioName = null,
                 error = null,
                 resumeBanner = if (resumeMs > 3000L) "Resumed from ${formatShortTime(resumeMs)}" else null,
             )
@@ -328,6 +389,56 @@ object PlaybackEngine {
         }
         refreshMetadataAndHistory(targetPath, isVid)
         notifyService()
+    }
+
+    /**
+     * Attaches an external audio file (via SAF Uri) to the currently playing video using
+     * Media3's MergingMediaSource, preserving playback position, speed, and play state.
+     */
+    fun attachExternalAudio(context: Context, audioUri: Uri, displayName: String): Boolean {
+        val exo = player ?: return false
+        val videoPath = _state.value.currentPath
+        if (videoPath.isBlank() || !_state.value.isVideo) return false
+
+        return runCatching {
+            val ctx = context.applicationContext
+            val savedPos = exo.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exo.playWhenReady
+            val savedSpeed = _state.value.playbackSpeed
+
+            val factory = DefaultMediaSourceFactory(ctx)
+            val videoSource = factory.createMediaSource(MediaItem.fromUri(Uri.fromFile(File(videoPath))))
+            val audioSource = factory.createMediaSource(MediaItem.fromUri(audioUri))
+            val merged = MergingMediaSource(true, videoSource, audioSource)
+
+            exo.setMediaSource(merged, savedPos)
+            exo.setPlaybackSpeed(savedSpeed)
+            exo.prepare()
+            exo.playWhenReady = wasPlaying
+            _state.update { it.copy(externalAudioName = displayName, error = null) }
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Detaches external audio and restores the normal video playlist at the exact timestamp. */
+    fun clearExternalAudio(context: Context) {
+        val exo = player ?: return
+        val list = _state.value.playlist
+        if (list.isEmpty()) return
+        val savedPos = exo.currentPosition.coerceAtLeast(0L)
+        val savedIdx = _state.value.currentIndex.coerceIn(0, list.lastIndex)
+        val wasPlaying = exo.playWhenReady
+        val savedSpeed = _state.value.playbackSpeed
+
+        exo.setMediaItems(
+            list.map { MediaItem.fromUri(Uri.fromFile(File(it))) },
+            savedIdx,
+            savedPos,
+        )
+        exo.setPlaybackSpeed(savedSpeed)
+        exo.prepare()
+        exo.playWhenReady = wasPlaying
+        _state.update { it.copy(externalAudioName = null) }
     }
 
     fun attachTextureView(tv: TextureView?) {
@@ -488,7 +599,6 @@ object PlaybackEngine {
         _state.update { it.copy(eqPreset = preset) }
     }
 
-    /** Seamlessly rebuilds ExoPlayer with the new decoder mode, preserving exact index & timestamp. */
     fun setDecoderMode(context: Context, mode: VideoDecoderMode) {
         if (mode == _state.value.decoderMode) return
         val ctx = context.applicationContext
@@ -505,7 +615,7 @@ object PlaybackEngine {
         player = null
         audioFx.release()
 
-        _state.update { it.copy(decoderMode = mode, error = null) }
+        _state.update { it.copy(decoderMode = mode, externalAudioName = null, error = null) }
         val fresh = buildExoPlayer(ctx, mode)
         if (savedList.isNotEmpty()) {
             fresh.setMediaItems(
@@ -520,6 +630,10 @@ object PlaybackEngine {
     }
 
     fun selectEmbeddedTrack(option: EmbeddedTrackOption) {
+        applyTrackOverrideInternal(option, persist = true)
+    }
+
+    private fun applyTrackOverrideInternal(option: EmbeddedTrackOption, persist: Boolean) {
         val exo = player ?: return
         val group = exo.currentTracks.groups.getOrNull(option.groupIndex) ?: return
         val builder = exo.trackSelectionParameters.buildUpon()
@@ -529,14 +643,42 @@ object PlaybackEngine {
         if (option.trackType == C.TRACK_TYPE_TEXT) {
             _state.update { it.copy(embeddedSubtitlesDisabled = false) }
         }
+        if (persist) {
+            val ctx = appContext
+            val path = _state.value.currentPath
+            if (ctx != null && path.isNotBlank()) {
+                val existing = PlaybackStore.getTrackMemory(ctx, path) ?: MediaTrackMemory()
+                val updated = if (option.trackType == C.TRACK_TYPE_AUDIO) {
+                    existing.copy(preferredAudioLabel = option.label)
+                } else {
+                    existing.copy(
+                        preferredEmbeddedSubLabel = option.label,
+                        externalSubPath = null,
+                        externalSubUri = null,
+                        externalSubName = null,
+                        subtitleDisabled = false,
+                    )
+                }
+                PlaybackStore.saveTrackMemory(ctx, path, updated)
+            }
+        }
     }
 
-    fun disableEmbeddedSubtitles() {
+    fun disableEmbeddedSubtitles(persist: Boolean = true) {
         val exo = player ?: return
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .build()
+        _embeddedCueText.value = null
         _state.update { it.copy(embeddedSubtitlesDisabled = true) }
+        if (persist) {
+            val ctx = appContext
+            val path = _state.value.currentPath
+            if (ctx != null && path.isNotBlank()) {
+                val existing = PlaybackStore.getTrackMemory(ctx, path) ?: MediaTrackMemory()
+                PlaybackStore.saveTrackMemory(ctx, path, existing.copy(preferredEmbeddedSubLabel = null))
+            }
+        }
     }
 
     fun setSleepTimer(option: SleepTimerOption) {
@@ -575,7 +717,9 @@ object PlaybackEngine {
         player?.stop()
         player?.clearMediaItems()
         _positionMs.value = 0L
+        _embeddedCueText.value = null
         _audioMeta.value = null
+        appliedTrackMemoryForPath = null
         _state.update {
             it.copy(
                 playlist = emptyList(),
@@ -589,6 +733,7 @@ object PlaybackEngine {
                 pointBMs = null,
                 sleepTimer = SleepTimerOption.OFF,
                 sleepRemainingMs = 0L,
+                externalAudioName = null,
                 error = null,
             )
         }

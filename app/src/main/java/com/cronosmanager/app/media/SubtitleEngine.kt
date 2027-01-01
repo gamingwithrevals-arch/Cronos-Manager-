@@ -28,19 +28,43 @@ enum class SubtitleFpsSync(val label: String, val ratio: Double) {
     CINE_TO_FILM("24→23.976", 24.0 / 23.976),
 }
 
+data class SidecarSubtitleCandidate(
+    val file: File,
+    val languageCode: String?,
+    val languageLabel: String,
+    val isForced: Boolean,
+    val isSdh: Boolean,
+    val score: Int,
+)
+
 data class LoadedSubtitle(
     val displayName: String,
     val detectedCharset: String,
     val cues: List<SubtitleCue>,
+    val sourcePath: String? = null,
+    val sourceUri: String? = null,
 )
 
 /**
- * Pure-Kotlin subtitle engine reverse-engineered from REX Player's SubtitleEncodingUtils
- * and SubtitleOps, with zero external JNI/mpv dependencies.
+ * Pure-Kotlin subtitle engine supporting SRT, VTT, ASS/SSA, SAMI (.smi/.sami),
+ * and text MicroDVD (.sub) with multi-charset detection, language-aware sidecar
+ * matching, O(log N) lookup, FPS drift math, and cue-snap offset estimation.
+ *
+ * Note: Synchronization is deterministic (filename matching, manual offset, FPS ratio,
+ * and cue-to-timestamp snapping) — not AI speech-to-text alignment.
  */
 object SubtitleEngine {
     private const val MAX_SUBTITLE_BYTES = 15 * 1024 * 1024
-    val SUPPORTED_EXTS = setOf("srt", "vtt", "ass", "ssa")
+    val SUPPORTED_EXTS = setOf("srt", "vtt", "ass", "ssa", "smi", "sami", "sub")
+
+    val PREFERRED_LANGUAGES: List<Pair<String, String>> = listOf(
+        "auto" to "Auto",
+        "en" to "English",
+        "hi" to "Hindi",
+        "es" to "Spanish",
+        "fr" to "French",
+        "ja" to "Japanese",
+    )
 
     val ENCODINGS: List<SubtitleEncodingOption> = listOf(
         SubtitleEncodingOption("auto", "Auto"),
@@ -55,13 +79,69 @@ object SubtitleEngine {
         SubtitleEncodingOption("ISO-8859-1", "Latin-1"),
     )
 
-    fun loadFromFile(file: File, encodingCode: String = "auto"): LoadedSubtitle? {
+    private val langMap = mapOf(
+        "en" to ("en" to "English"),
+        "eng" to ("en" to "English"),
+        "english" to ("en" to "English"),
+        "hi" to ("hi" to "Hindi"),
+        "hin" to ("hi" to "Hindi"),
+        "hindi" to ("hi" to "Hindi"),
+        "es" to ("es" to "Spanish"),
+        "spa" to ("es" to "Spanish"),
+        "spanish" to ("es" to "Spanish"),
+        "fr" to ("fr" to "French"),
+        "fre" to ("fr" to "French"),
+        "fra" to ("fr" to "French"),
+        "french" to ("fr" to "French"),
+        "de" to ("de" to "German"),
+        "ger" to ("de" to "German"),
+        "deu" to ("de" to "German"),
+        "ja" to ("ja" to "Japanese"),
+        "jpn" to ("ja" to "Japanese"),
+        "japanese" to ("ja" to "Japanese"),
+        "ko" to ("ko" to "Korean"),
+        "kor" to ("ko" to "Korean"),
+        "zh" to ("zh" to "Chinese"),
+        "chi" to ("zh" to "Chinese"),
+        "zho" to ("zh" to "Chinese"),
+        "ar" to ("ar" to "Arabic"),
+        "ara" to ("ar" to "Arabic"),
+        "ru" to ("ru" to "Russian"),
+        "rus" to ("ru" to "Russian"),
+        "pt" to ("pt" to "Portuguese"),
+        "por" to ("pt" to "Portuguese"),
+        "it" to ("it" to "Italian"),
+        "ita" to ("it" to "Italian"),
+        "tr" to ("tr" to "Turkish"),
+        "tur" to ("tr" to "Turkish"),
+        "id" to ("id" to "Indonesian"),
+        "ind" to ("id" to "Indonesian"),
+    )
+
+    fun loadFromFile(
+        file: File,
+        encodingCode: String = "auto",
+        videoFps: Double = 23.976,
+    ): LoadedSubtitle? {
         if (!file.exists() || !file.isFile || file.length() > MAX_SUBTITLE_BYTES) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        return decodeAndParse(file.name, bytes, encodingCode)
+        return decodeAndParse(
+            name = file.name,
+            bytes = bytes,
+            encodingCode = encodingCode,
+            videoFps = videoFps,
+            sourcePath = file.absolutePath,
+            sourceUri = null,
+        )
     }
 
-    fun loadFromUri(context: Context, uri: Uri, displayName: String, encodingCode: String = "auto"): LoadedSubtitle? {
+    fun loadFromUri(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        encodingCode: String = "auto",
+        videoFps: Double = 23.976,
+    ): LoadedSubtitle? {
         val bytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 val out = java.io.ByteArrayOutputStream()
@@ -77,26 +157,40 @@ object SubtitleEngine {
                 out.toByteArray()
             }
         }.getOrNull() ?: return null
-        return decodeAndParse(displayName, bytes, encodingCode)
+        return decodeAndParse(
+            name = displayName,
+            bytes = bytes,
+            encodingCode = encodingCode,
+            videoFps = videoFps,
+            sourcePath = null,
+            sourceUri = uri.toString(),
+        )
     }
 
     /**
-     * Smart same-folder matcher: scores exact basename matches, language suffixes,
-     * and normalized movie/episode tokens (e.g. S01E02) to pick the best sidecar subtitle.
+     * Scans the video's parent directory and returns ALL matching sidecar subtitle files
+     * ranked by release-name similarity and the user's [preferredLang].
      */
-    fun findBestMatchingSubtitle(videoFile: File): File? {
-        val parent = videoFile.parentFile ?: return null
-        val siblings = parent.listFiles()?.filter {
-            it.isFile && it.extension.lowercase(Locale.ROOT) in SUPPORTED_EXTS
-        } ?: return null
-        if (siblings.isEmpty()) return null
+    fun findAllMatchingSubtitles(
+        videoFile: File,
+        preferredLang: String = "auto",
+    ): List<SidecarSubtitleCandidate> {
+        val parent = videoFile.parentFile ?: return emptyList()
+        val siblings = runCatching {
+            parent.listFiles()?.filter {
+                it.isFile && it.extension.lowercase(Locale.ROOT) in SUPPORTED_EXTS
+            }
+        }.getOrNull() ?: return emptyList()
+        if (siblings.isEmpty()) return emptyList()
 
         val videoBase = videoFile.nameWithoutExtension.lowercase(Locale.ROOT)
         val videoTokens = tokenize(videoBase)
+        val pref = preferredLang.lowercase(Locale.ROOT)
 
         return siblings.mapNotNull { sub ->
             val subBase = sub.nameWithoutExtension.lowercase(Locale.ROOT)
-            val score = when {
+            val (langCode, langLabel, isForced, isSdh) = detectLanguageTag(subBase)
+            val baseScore = when {
                 subBase == videoBase -> 1000
                 subBase.startsWith("$videoBase.") || subBase.startsWith("${videoBase}_") || subBase.startsWith("$videoBase-") -> 900
                 else -> {
@@ -105,19 +199,33 @@ object SubtitleEngine {
                     if (shared == 0) 0 else shared * 100 - abs(videoTokens.size - subTokens.size) * 10
                 }
             }
+            if (baseScore < 200) return@mapNotNull null
+
             val langBonus = when {
-                subBase.endsWith(".en") || subBase.endsWith(".eng") -> 25
-                subBase.endsWith(".hi") || subBase.endsWith(".hin") -> 15
+                pref != "auto" && langCode == pref -> 120
+                pref == "auto" && langCode == "en" -> 30
+                pref == "auto" && langCode == "hi" -> 20
                 else -> 0
             }
-            val total = score + langBonus
-            if (total >= 200) sub to total else null
-        }.maxByOrNull { it.second }?.first
+            val forcedPenalty = if (isForced) -15 else 0
+            SidecarSubtitleCandidate(
+                file = sub,
+                languageCode = langCode,
+                languageLabel = langLabel,
+                isForced = isForced,
+                isSdh = isSdh,
+                score = baseScore + langBonus + forcedPenalty,
+            )
+        }.sortedByDescending { it.score }
     }
 
+    /** Convenience wrapper returning the top ranked match (preserved for callers). */
+    fun findBestMatchingSubtitle(videoFile: File, preferredLang: String = "auto"): File? =
+        findAllMatchingSubtitles(videoFile, preferredLang).firstOrNull()?.file
+
     /**
-     * Returns the active subtitle text for [positionMs], applying manual [offsetMs]
-     * and optional [fpsSync] drift compensation via binary search (O(log N)).
+     * Returns active subtitle text for [positionMs], applying manual [offsetMs]
+     * and optional [fpsSync] drift compensation via binary search O(log N).
      */
     fun findCueAt(
         cues: List<SubtitleCue>,
@@ -157,8 +265,8 @@ object SubtitleEngine {
     }
 
     /**
-     * One-tap smart sync: calculates the exact offset (ms) needed to snap the nearest
-     * subtitle cue to the current playback position.
+     * Cue-based snap sync: calculates the offset (ms) needed to align the nearest
+     * subtitle cue timestamp to the current playback position.
      */
     fun estimateSnapOffsetMs(
         cues: List<SubtitleCue>,
@@ -173,14 +281,74 @@ object SubtitleEngine {
         return (positionMs - idealPos).coerceIn(-60_000L, 60_000L)
     }
 
-    private fun decodeAndParse(name: String, bytes: ByteArray, encodingCode: String): LoadedSubtitle {
-        val (text, charsetName) = decodeBytes(bytes, encodingCode)
+    private data class TagInfo(
+        val code: String?,
+        val label: String,
+        val forced: Boolean,
+        val sdh: Boolean,
+    )
+
+    private fun detectLanguageTag(subBaseLower: String): TagInfo {
+        val parts = subBaseLower.split('.', '_', '-', ' ').filter { it.isNotBlank() }
+        val tail = parts.takeLast(3)
+        var code: String? = null
+        var label = "Default"
+        var forced = false
+        var sdh = false
+        for (tok in tail) {
+            when (tok) {
+                "forced" -> forced = true
+                "sdh", "cc", "hi_cc" -> sdh = true
+                else -> langMap[tok]?.let { (c, l) ->
+                    code = c
+                    label = l
+                }
+            }
+        }
+        val suffix = buildList {
+            if (sdh) add("SDH")
+            if (forced) add("Forced")
+        }.joinToString(" ")
+        val fullLabel = if (suffix.isNotEmpty()) "$label ($suffix)" else label
+        return TagInfo(code, fullLabel, forced, sdh)
+    }
+
+    private fun decodeAndParse(
+        name: String,
+        bytes: ByteArray,
+        encodingCode: String,
+        videoFps: Double,
+        sourcePath: String?,
+        sourceUri: String?,
+    ): LoadedSubtitle? {
+        // Guard against binary VobSub .sub files (not plain text MicroDVD)
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext == "sub" && looksBinary(bytes)) return null
+
+        val (text, charsetName) = decodeBytes(bytes, encodingCode)
         val cues = when {
-            ext == "ass" || ext == "ssa" || text.contains("[Events]") -> parseAss(text)
+            ext == "ass" || ext == "ssa" || text.contains("[Events]", ignoreCase = true) -> parseAss(text)
+            ext == "smi" || ext == "sami" || text.contains("<SAMI>", ignoreCase = true) || text.contains("<SYNC", ignoreCase = true) -> parseSami(text)
+            ext == "sub" -> parseMicroDvd(text, videoFps.coerceIn(12.0, 120.0))
             else -> parseSrtOrVtt(text)
         }.sortedBy { it.startMs }
-        return LoadedSubtitle(displayName = name, detectedCharset = charsetName, cues = cues)
+        return LoadedSubtitle(
+            displayName = name,
+            detectedCharset = charsetName,
+            cues = cues,
+            sourcePath = sourcePath,
+            sourceUri = sourceUri,
+        )
+    }
+
+    private fun looksBinary(bytes: ByteArray): Boolean {
+        val sampleLen = minOf(bytes.size, 512)
+        if (sampleLen == 0) return true
+        var zeros = 0
+        for (i in 0 until sampleLen) {
+            if (bytes[i] == 0.toByte()) zeros++
+        }
+        return zeros > sampleLen / 10
     }
 
     private fun decodeBytes(bytes: ByteArray, encodingCode: String): Pair<String, String> {
@@ -213,6 +381,9 @@ object SubtitleEngine {
     private val timeRegex = Regex("""(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{2,3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{2,3})""")
     private val htmlTagRegex = Regex("""<[^>]+>""")
     private val assTagRegex = Regex("""\{[^}]*\}""")
+    private val samiSyncRegex = Regex("""<SYNC\s+Start\s*=\s*(\d+)[^>]*>""", RegexOption.IGNORE_CASE)
+    private val brTagRegex = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+    private val microDvdRegex = Regex("""^\{(\d+)\}\{(\d+)\}(.+)$""")
 
     private fun parseSrtOrVtt(raw: String): List<SubtitleCue> {
         val out = mutableListOf<SubtitleCue>()
@@ -262,6 +433,58 @@ object SubtitleEngine {
                 .trim()
             if (text.isNotEmpty() && end >= start) {
                 out.add(SubtitleCue(start, end, text))
+            }
+        }
+        return out
+    }
+
+    private fun parseSami(raw: String): List<SubtitleCue> {
+        val matches = samiSyncRegex.findAll(raw).toList()
+        if (matches.isEmpty()) return emptyList()
+        val out = mutableListOf<SubtitleCue>()
+        for (idx in matches.indices) {
+            val startMs = matches[idx].groupValues[1].toLongOrNull() ?: continue
+            val bodyStart = matches[idx].range.last + 1
+            val bodyEnd = if (idx + 1 < matches.size) matches[idx + 1].range.first else raw.length
+            val nextStartMs = if (idx + 1 < matches.size) {
+                matches[idx + 1].groupValues[1].toLongOrNull() ?: (startMs + 5000L)
+            } else {
+                startMs + 5000L
+            }
+            val cleaned = raw.substring(bodyStart, bodyEnd)
+                .replace(brTagRegex, "\n")
+                .replace(htmlTagRegex, "")
+                .replace("&nbsp;", " ", ignoreCase = true)
+                .replace("&amp;", "&", ignoreCase = true)
+                .replace("&lt;", "<", ignoreCase = true)
+                .replace("&gt;", ">", ignoreCase = true)
+                .lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            if (cleaned.isNotEmpty() && nextStartMs > startMs) {
+                out.add(SubtitleCue(startMs, nextStartMs, cleaned))
+            }
+        }
+        return out
+    }
+
+    private fun parseMicroDvd(raw: String, fps: Double): List<SubtitleCue> {
+        val out = mutableListOf<SubtitleCue>()
+        val lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        for (line in lines) {
+            val m = microDvdRegex.matchEntire(line.trim()) ?: continue
+            val startFrame = m.groupValues[1].toLongOrNull() ?: continue
+            val endFrame = m.groupValues[2].toLongOrNull() ?: continue
+            if (endFrame <= startFrame) continue
+            val startMs = ((startFrame * 1000.0) / fps).toLong()
+            val endMs = ((endFrame * 1000.0) / fps).toLong()
+            val text = m.groupValues[3]
+                .replace(assTagRegex, "")
+                .replace("|", "\n")
+                .trim()
+            if (text.isNotEmpty()) {
+                out.add(SubtitleCue(startMs, endMs, text))
             }
         }
         return out
