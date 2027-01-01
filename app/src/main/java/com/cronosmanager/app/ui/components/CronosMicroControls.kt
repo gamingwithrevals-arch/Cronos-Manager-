@@ -914,11 +914,13 @@ fun CronosElasticSlider(
     enabled: Boolean = true,
     activeColor: Color = CronosCyan,
     trackColor: Color = if (IsLightTheme) Color(0x22000000) else GlassWhite.copy(alpha = 0.16f),
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     var widthPx by remember { mutableIntStateOf(1) }
     var dragging by remember { mutableStateOf(false) }
     var overscroll by remember { mutableFloatStateOf(0f) }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
 
     val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f))
         .coerceIn(0f, 1f)
@@ -939,31 +941,39 @@ fun CronosElasticSlider(
             .height(32.dp)
             .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
             .pointerInput(enabled, valueRange) {
-                if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
+                    if (!enabled) return@detectTapGestures
                     val f = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
                     latestOnValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
+                    latestOnValueChangeFinished?.invoke()
                 }
             }
             .pointerInput(enabled, valueRange) {
-                if (!enabled) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
+                        if (!enabled) return@detectHorizontalDragGestures
                         dragging = true
                         overscroll = 0f
                         val f = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
                         latestOnValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
                     },
                     onDragEnd = {
-                        dragging = false
-                        overscroll = 0f
+                        if (dragging) {
+                            dragging = false
+                            overscroll = 0f
+                            latestOnValueChangeFinished?.invoke()
+                        }
                     },
                     onDragCancel = {
-                        dragging = false
-                        overscroll = 0f
+                        if (dragging) {
+                            dragging = false
+                            overscroll = 0f
+                            latestOnValueChangeFinished?.invoke()
+                        }
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
+                        if (!enabled) return@detectHorizontalDragGestures
                         val rawX = change.position.x
                         overscroll = when {
                             rawX < 0f -> CronosMotion.rubberband(rawX, widthPx.toFloat(), 0.55f)
