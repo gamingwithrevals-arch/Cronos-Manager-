@@ -56,8 +56,11 @@ import com.cronosmanager.app.util.PeIconExtractor
 import com.cronosmanager.app.util.isArchive
 import java.io.File
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 private enum class ThumbKind { Apk, Exe, Pdf, Epub, Image, Video, Other }
@@ -71,16 +74,23 @@ private val thumbCache = object : LruCache<String, ImageBitmap>(thumbCacheLimitK
         ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
 }
 
+// Bounded negative cache so corrupt, DRM, or oversized files are not re-decoded on every scroll pass
+private val failedThumbCache = LruCache<String, Boolean>(512)
+
 fun trimFileThumbCache(evictAll: Boolean) {
     if (evictAll) {
         thumbCache.evictAll()
+        failedThumbCache.evictAll()
     } else {
         thumbCache.trimToSize(thumbCacheLimitKb / 2)
     }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private val thumbDispatcher = Dispatchers.IO.limitedParallelism(3)
+private val imageThumbDispatcher = Dispatchers.IO.limitedParallelism(3)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+private val heavyThumbDispatcher = Dispatchers.IO.limitedParallelism(2)
 
 private val audioExtensions = setOf("mp3", "m4a", "flac", "ogg", "wav", "aac", "opus")
 private val wordExtensions = setOf("doc", "docx", "docm", "odt", "fodt", "rtf")
@@ -181,12 +191,21 @@ fun FileThumb(
     val context = LocalContext.current
     val density = LocalDensity.current
     val px = with(density) { size.roundToPx() }.coerceIn(48, 280)
-    val cacheKey = remember(item.path, item.modified, px, kind) { "${item.path}|${item.modified}|$px" }
+    val cacheKey = remember(item.path, item.modified, item.size, px, kind) { "${item.path}|${item.modified}|${item.size}|$px" }
     val cached = remember(cacheKey) { thumbCache.get(cacheKey) }
 
     val thumb by produceState<ImageBitmap?>(initialValue = cached, cacheKey, kind) {
-        if (value != null) return@produceState
-        value = withContext(thumbDispatcher) { loadThumb(context, item, kind, px, cacheKey) }
+        if (value != null || failedThumbCache.get(cacheKey) == true) return@produceState
+        val dispatcher = if (kind == ThumbKind.Image) imageThumbDispatcher else heavyThumbDispatcher
+        // Short settle delay for heavy native decoders (Video/PDF/EPUB/APK/EXE) so fast flings
+        // cancel cleanly before touching MediaMetadataRetriever, PdfRenderer, or ZipFile.
+        if (kind != ThumbKind.Image) {
+            delay(35L)
+        }
+        value = withContext(dispatcher) {
+            ensureActive()
+            loadThumb(context, item, kind, px, cacheKey)
+        }
     }
 
     val bitmap = thumb
@@ -216,6 +235,7 @@ fun FileThumb(
 
 private fun loadThumb(context: Context, item: FileItem, kind: ThumbKind, px: Int, key: String): ImageBitmap? {
     thumbCache.get(key)?.let { return it }
+    var transientFailure = false
     val bitmap: Bitmap? = try {
         when (kind) {
             ThumbKind.Image -> decodeImage(item.path, item.name, px)
@@ -226,10 +246,24 @@ private fun loadThumb(context: Context, item: FileItem, kind: ThumbKind, px: Int
             ThumbKind.Epub -> epubCover(item.path, px)
             ThumbKind.Other -> null
         }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: OutOfMemoryError) {
+        transientFailure = true
+        null
+    } catch (_: java.io.IOException) {
+        transientFailure = true
+        null
     } catch (_: Throwable) {
         null
     }
-    val image = bitmap?.asImageBitmap() ?: return null
+    val image = bitmap?.asImageBitmap()
+    if (image == null) {
+        if (!transientFailure) {
+            failedThumbCache.put(key, true)
+        }
+        return null
+    }
     thumbCache.put(key, image)
     return image
 }

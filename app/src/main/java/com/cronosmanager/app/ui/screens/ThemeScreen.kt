@@ -54,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -414,26 +415,21 @@ internal fun HsvColorWheelPicker(
                     }
                 },
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val radius = size.minDimension / 2f
-                val center = Offset(size.width / 2f, size.height / 2f)
-
-                // Hue sweep gradient
-                drawCircle(
-                    brush = Brush.sweepGradient(wheelHueColors, center = center),
-                    radius = radius,
-                    center = center,
-                )
-                // White center radial fade for saturation
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White, Color.Transparent),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = center,
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val radius = size.minDimension / 2f
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val hueBrush = Brush.sweepGradient(wheelHueColors, center = center)
+                        val satBrush = Brush.radialGradient(
+                            colors = listOf(Color.White, Color.Transparent),
+                            center = center,
+                            radius = radius,
+                        )
+                        onDrawBehind {
+                            drawCircle(brush = hueBrush, radius = radius, center = center)
+                            drawCircle(brush = satBrush, radius = radius, center = center)
                 // Darken overlay for brightness (value)
                 if (value < 1f) {
                     drawCircle(
@@ -466,7 +462,9 @@ internal fun HsvColorWheelPicker(
                     center = thumbCenter,
                     style = Stroke(width = 1.dp.toPx()),
                 )
-            }
+                                    }
+                    },
+            )
         }
 
         Spacer(Modifier.height(10.dp))

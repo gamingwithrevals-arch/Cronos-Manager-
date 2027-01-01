@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -397,23 +398,26 @@ private fun CategoryStackedBar(
     val nonZero = categories.filter { it.bytes > 0L }
     val sumCat = nonZero.sumOf { it.bytes }.coerceAtLeast(1L)
 
-    Canvas(
+    val fallbackColors = remember(CronosBlue, CronosCyan) { listOf(CronosBlue, CronosCyan) }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(8.dp)
             .clip(RoundedCornerShape(50))
-            .background(glassTrackColor(0.08f)),
-    ) {
-        val usedWidth = size.width * usedFraction
-        if (nonZero.isEmpty()) {
-            if (usedWidth > 0f) {
-                drawRect(
-                    brush = Brush.horizontalGradient(listOf(CronosBlue, CronosCyan)),
-                    size = Size(usedWidth, size.height),
-                )
-            }
-            return@Canvas
-        }
+            .background(glassTrackColor(0.08f))
+            .drawWithCache {
+                val fallbackBrush = Brush.horizontalGradient(fallbackColors)
+                onDrawBehind {
+                    val usedWidth = size.width * usedFraction
+                    if (nonZero.isEmpty()) {
+                        if (usedWidth > 0f) {
+                            drawRect(
+                                brush = fallbackBrush,
+                                size = Size(usedWidth, size.height),
+                            )
+                        }
+                        return@onDrawBehind
+                    }
         var x = 0f
         nonZero.forEach { stat ->
             val slice = usedWidth * (stat.bytes.toFloat() / sumCat.toFloat())
@@ -427,7 +431,9 @@ private fun CategoryStackedBar(
                 x += w
             }
         }
-    }
+                    }
+            },
+    )
 }
 
 @Composable

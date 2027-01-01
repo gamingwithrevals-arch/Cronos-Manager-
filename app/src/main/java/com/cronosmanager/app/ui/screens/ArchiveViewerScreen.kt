@@ -1094,7 +1094,7 @@ private fun FullscreenArchiveBrowserDialog(
             ) {
                 if (search.isBlank()) {
                     if (currentDir.isNotEmpty()) {
-                        item(key = "..up..") {
+                        item(key = "..up..", contentType = "up") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1122,7 +1122,7 @@ private fun FullscreenArchiveBrowserDialog(
                             }
                         }
                     }
-                    itemsIndexed(nodes, key = { idx, node -> "${node.fullPath}#$idx" }) { _, node ->
+                    itemsIndexed(nodes, key = { idx, node -> "${node.fullPath}#$idx" }, contentType = { _, _ -> "node" }) { _, node ->
                         ArchiveTreeRow(
                             node = node,
                             selecting = selecting,
@@ -1135,7 +1135,7 @@ private fun FullscreenArchiveBrowserDialog(
                         )
                     }
                 } else {
-                    itemsIndexed(searchMatches, key = { idx, entry -> "${entry.path}#$idx" }) { _, entry ->
+                    itemsIndexed(searchMatches, key = { idx, entry -> "${entry.path}#$idx" }, contentType = { _, _ -> "searchMatch" }) { _, entry ->
                         val isDir = entry.kind == "dir"
                         val name = entry.path.substringAfterLast('/').ifEmpty { entry.path }
                         ArchiveTreeRow(

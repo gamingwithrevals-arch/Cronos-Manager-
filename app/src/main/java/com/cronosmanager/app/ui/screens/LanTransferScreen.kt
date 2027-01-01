@@ -1968,31 +1968,32 @@ private fun ShareRadarOrb(active: Boolean) {
 
 @Composable
 private fun RadarPulseRings() {
-    val pulse = if (MotionPrefs.enabled) {
+    val pulseState = if (MotionPrefs.enabled) {
         rememberInfiniteTransition(label = "lanRadar").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(animation = tween(1800, easing = LinearEasing), repeatMode = RepeatMode.Restart),
             label = "radarPulse",
-        ).value
+        )
     } else {
-        0.25f
+        null
     }
     Box(
         modifier = Modifier
             .size(92.dp)
             .graphicsLayer {
+                val pulse = pulseState?.value ?: 0.25f
                 val s = 0.65f + (pulse * 0.45f)
                 scaleX = s; scaleY = s; alpha = (1f - pulse) * 0.55f
             }
             .clip(CircleShape)
             .border(2.dp, CronosCyan, CircleShape),
     )
-    val second = (pulse + 0.5f) % 1f
     Box(
         modifier = Modifier
             .size(92.dp)
             .graphicsLayer {
+                val second = ((pulseState?.value ?: 0.25f) + 0.5f) % 1f
                 val s = 0.65f + (second * 0.45f)
                 scaleX = s; scaleY = s; alpha = (1f - second) * 0.55f
             }

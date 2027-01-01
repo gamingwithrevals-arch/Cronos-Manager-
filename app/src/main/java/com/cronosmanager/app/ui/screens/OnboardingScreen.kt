@@ -368,7 +368,7 @@ fun OnboardingScreen(
 
 @Composable
 private fun WelcomeStep() {
-    val glowScale = if (MotionPrefs.enabled) {
+    val glowScaleState = if (MotionPrefs.enabled) {
         rememberInfiniteTransition(label = "welcomePulse").animateFloat(
             initialValue = 0.94f,
             targetValue = 1.07f,
@@ -377,9 +377,9 @@ private fun WelcomeStep() {
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "glowScale",
-        ).value
+        )
     } else {
-        1f
+        null
     }
 
     Column(
@@ -397,8 +397,9 @@ private fun WelcomeStep() {
                 modifier = Modifier
                     .size(144.dp)
                     .graphicsLayer {
-                        scaleX = glowScale
-                        scaleY = glowScale
+                        val s = glowScaleState?.value ?: 1f
+                        scaleX = s
+                        scaleY = s
                     }
                     .clip(CircleShape)
                     .background(

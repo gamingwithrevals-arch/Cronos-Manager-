@@ -302,7 +302,7 @@ private fun CompactFolderList(
     Box(Modifier.fillMaxSize()) {
         LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
             if (parent != null) {
-                item(key = "up") {
+                item(key = "up", contentType = "up") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -317,7 +317,7 @@ private fun CompactFolderList(
                     Box(Modifier.fillMaxWidth().height(0.6.dp).background(glassHairlineColor(0.07f)))
                 }
             }
-            itemsIndexed(entries, key = { _, item -> item.path }) { index, item ->
+            itemsIndexed(entries, key = { _, item -> item.path }, contentType = { _, _ -> "entry" }) { index, item ->
                 CompactBrowserRow(
                     item = item,
                     divider = index < entries.lastIndex,
@@ -325,7 +325,7 @@ private fun CompactFolderList(
                 )
             }
             if (entries.isEmpty()) {
-                item(key = "empty") {
+                item(key = "empty", contentType = "empty") {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 22.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -337,7 +337,7 @@ private fun CompactFolderList(
                     }
                 }
             }
-            item(key = "footer") {
+            item(key = "footer", contentType = "footer") {
                 Text(
                     text = if (mode == BrowserMode.Archive) ARCHIVE_FOOTER else FOLDER_FOOTER,
                     style = MaterialTheme.typography.labelSmall,

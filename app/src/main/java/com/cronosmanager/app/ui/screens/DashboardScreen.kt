@@ -90,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -1076,11 +1077,11 @@ internal fun AnimatedCronosLogo(
     val isLight = IsLightTheme
     val primaryAccent = CronosBlue
     val secondaryAccent = CronosCyan
-    val glowAlpha: Float
-    val foldPulse: Float
+    val glowAlphaState: androidx.compose.runtime.State<Float>?
+    val foldPulseState: androidx.compose.runtime.State<Float>?
     if (MotionPrefs.enabled) {
         val transition = rememberInfiniteTransition(label = "cronosLogo")
-        glowAlpha = transition.animateFloat(
+        glowAlphaState = transition.animateFloat(
             initialValue = 0.25f,
             targetValue = 0.72f,
             animationSpec = infiniteRepeatable(
@@ -1088,8 +1089,8 @@ internal fun AnimatedCronosLogo(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "cronosLogoGlow",
-        ).value
-        foldPulse = transition.animateFloat(
+        )
+        foldPulseState = transition.animateFloat(
             initialValue = 0.86f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
@@ -1097,10 +1098,10 @@ internal fun AnimatedCronosLogo(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "cronosFoldPulse",
-        ).value
+        )
     } else {
-        glowAlpha = 0.50f
-        foldPulse = 1.0f
+        glowAlphaState = null
+        foldPulseState = null
     }
 
     val tabPath = remember {
@@ -1122,34 +1123,51 @@ internal fun AnimatedCronosLogo(
 
     val tileBg = if (isLight) Color(0xFFF4F6FB) else Color(0xFF0C0C0C)
     val mainGlyphColor = if (isLight) Color(0xFF141B29) else Color(0xFFF4F5FA)
+    val tileShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(tileShape)
             .background(tileBg)
-            .border(
-                width = 1.2.dp,
-                brush = Brush.linearGradient(
-                    listOf(
-                        secondaryAccent.copy(alpha = glowAlpha),
-                        primaryAccent.copy(alpha = glowAlpha * 0.85f),
-                    ),
-                ),
-                shape = RoundedCornerShape(cornerRadius),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
-            val scale = minOf(this.size.width, this.size.height) / 512f
-            withTransform({
-                scale(scaleX = scale, scaleY = scale, pivot = androidx.compose.ui.geometry.Offset.Zero)
-            }) {
-                drawPath(path = tabPath, color = mainGlyphColor)
-                drawPath(path = bodyPath, color = mainGlyphColor)
-                drawPath(path = foldOuterPath, color = secondaryAccent.copy(alpha = foldPulse))
-                drawPath(path = foldInnerPath, color = primaryAccent.copy(alpha = foldPulse))
-            }
-        }
-    }
+            .drawWithCache {
+                val padPx = 3.dp.toPx()
+                val innerSpan = (minOf(this.size.width, this.size.height) - padPx * 2f).coerceAtLeast(1f)
+                val scale = innerSpan / 512f
+                val strokePx = 1.2.dp.toPx()
+                val halfStroke = strokePx / 2f
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
+                val insetTopLeft = androidx.compose.ui.geometry.Offset(halfStroke, halfStroke)
+                val insetSize = androidx.compose.ui.geometry.Size(
+                    (this.size.width - strokePx).coerceAtLeast(0f),
+                    (this.size.height - strokePx).coerceAtLeast(0f),
+                )
+                val insetRadius = (cornerRadius.toPx() - halfStroke).coerceAtLeast(0f)
+                val cr = androidx.compose.ui.geometry.CornerRadius(insetRadius, insetRadius)
+                val borderBrush = Brush.linearGradient(
+                    listOf(secondaryAccent, primaryAccent.copy(alpha = 0.85f)),
+                )
+                onDrawBehind {
+                    val foldPulse = foldPulseState?.value ?: 1.0f
+                    val glowAlpha = glowAlphaState?.value ?: 0.50f
+                    withTransform({
+                        translate(left = padPx, top = padPx)
+                        scale(scaleX = scale, scaleY = scale, pivot = androidx.compose.ui.geometry.Offset.Zero)
+                    }) {
+                        drawPath(path = tabPath, color = mainGlyphColor)
+                        drawPath(path = bodyPath, color = mainGlyphColor)
+                        drawPath(path = foldOuterPath, color = secondaryAccent, alpha = foldPulse)
+                        drawPath(path = foldInnerPath, color = primaryAccent, alpha = foldPulse)
+                    }
+                    drawRoundRect(
+                        brush = borderBrush,
+                        topLeft = insetTopLeft,
+                        size = insetSize,
+                        cornerRadius = cr,
+                        alpha = glowAlpha,
+                        style = stroke,
+                    )
+                }
+            },
+    )
 }

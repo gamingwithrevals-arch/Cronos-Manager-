@@ -243,6 +243,7 @@ import com.cronosmanager.app.ui.components.GlassChip
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.bounceClick
+import com.cronosmanager.app.ui.components.staggeredEntrance
 import com.cronosmanager.app.ui.components.cronosDockEnter
 import com.cronosmanager.app.ui.components.cronosDockExit
 import com.cronosmanager.app.ui.theme.CronosBlue
@@ -291,7 +292,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.ui.composed
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -4406,20 +4406,36 @@ private fun PaneView(
                                                 else -> formatBytes(item.size)
                                             }
                                         }
-                                        val cardBg by animateColorAsState(
-                                            targetValue = when {
-                                                isChecked -> CronosCyan.copy(alpha = 0.18f)
-                                                IsLightTheme -> Color.White.copy(alpha = 0.72f)
-                                                else -> GlassWhite.copy(alpha = 0.045f)
-                                            },
-                                            animationSpec = CronosMotion.fastTween(),
-                                            label = "gridCardBg",
-                                        )
-                                        val cardRim by animateColorAsState(
-                                            targetValue = if (isChecked) CronosCyan else glassHairlineColor(0.08f),
-                                            animationSpec = CronosMotion.fastTween(),
-                                            label = "gridCardRim",
-                                        )
+                                        val targetCardBg = when {
+                                            isChecked -> CronosCyan.copy(alpha = 0.18f)
+                                            IsLightTheme -> Color.White.copy(alpha = 0.72f)
+                                            else -> GlassWhite.copy(alpha = 0.045f)
+                                        }
+                                        val targetCardRim = if (isChecked) CronosCyan else glassHairlineColor(0.08f)
+                                        val latestGridChecked by rememberUpdatedState(isChecked)
+                                        var keepGridAnim by remember(item.path) { mutableStateOf(isChecked) }
+                                        if (isChecked && !keepGridAnim) keepGridAnim = true
+                                        val cardBg = if (sel.selecting || keepGridAnim) {
+                                            animateColorAsState(
+                                                targetValue = targetCardBg,
+                                                animationSpec = CronosMotion.fastTween(),
+                                                finishedListener = {
+                                                    if (!sel.selecting && !latestGridChecked) keepGridAnim = false
+                                                },
+                                                label = "gridCardBg",
+                                            ).value
+                                        } else {
+                                            targetCardBg
+                                        }
+                                        val cardRim = if (sel.selecting || keepGridAnim) {
+                                            animateColorAsState(
+                                                targetValue = targetCardRim,
+                                                animationSpec = CronosMotion.fastTween(),
+                                                label = "gridCardRim",
+                                            ).value
+                                        } else {
+                                            targetCardRim
+                                        }
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
@@ -5418,22 +5434,8 @@ private fun BreadcrumbBar(
     }
 }
 
-private fun Modifier.cronosReveal(delayMillis: Int = 0): Modifier = composed {
-    val progress = remember { Animatable(if (MotionPrefs.enabled) 0f else 1f) }
-    LaunchedEffect(Unit) {
-        if (MotionPrefs.enabled) {
-            if (delayMillis > 0) kotlinx.coroutines.delay(delayMillis.toLong())
-            progress.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 420f))
-        } else {
-            progress.snapTo(1f)
-        }
-    }
-    this.graphicsLayer {
-        val p = progress.value
-        alpha = p.coerceIn(0f, 1f)
-        translationY = (1f - p) * 20f
-    }
-}
+private fun Modifier.cronosReveal(delayMillis: Int = 0): Modifier =
+    this.staggeredEntrance(index = (delayMillis / 20).coerceIn(0, 8), offsetDp = 12f)
 
 @Composable
 private fun TopBar(
@@ -6286,7 +6288,6 @@ private fun UpRow(compact: Boolean, onClick: () -> Unit) {
     }
 }
 
-private val EntryRowShape = RoundedCornerShape(12.dp)
 private val EntryThumbShape = RoundedCornerShape(10.dp)
 private val EntryBadgeShape = RoundedCornerShape(6.dp)
 
@@ -6307,45 +6308,73 @@ private fun EntryRow(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rowBg by animateColorAsState(
-        targetValue = when {
-            selecting && checked -> CronosBlue.copy(alpha = 0.16f)
-            isNew -> CronosCyan.copy(alpha = 0.07f)
-            else -> Color.Transparent
-        },
-        animationSpec = CronosMotion.fastTween(),
-        label = "entryRowBg",
-    )
-    var pulseAlphaValue = 0f
-    if (returnHighlightSeq > 0) {
-        val pulseAlpha = remember(item.path, returnHighlightSeq) { Animatable(0f) }
-        LaunchedEffect(returnHighlightSeq) {
-            pulseAlpha.snapTo(0f)
-            pulseAlpha.animateTo(0.24f, tween(170))
-            pulseAlpha.animateTo(0.08f, tween(160))
-            pulseAlpha.animateTo(0.20f, tween(170))
-            pulseAlpha.animateTo(0f, tween(380))
-        }
-        pulseAlphaValue = pulseAlpha.value
+    val targetBg = when {
+        selecting && checked -> CronosBlue.copy(alpha = 0.16f)
+        isNew -> CronosCyan.copy(alpha = 0.07f)
+        else -> Color.Transparent
     }
+    val latestTargetBg by rememberUpdatedState(targetBg)
+    var keepBgAnimActive by remember(item.path) { mutableStateOf(targetBg != Color.Transparent) }
+    if (targetBg != Color.Transparent && !keepBgAnimActive) {
+        keepBgAnimActive = true
+    }
+    val rowBgState = if (keepBgAnimActive) {
+        animateColorAsState(
+            targetValue = targetBg,
+            animationSpec = CronosMotion.fastTween(),
+            finishedListener = { finalColor ->
+                if (finalColor.alpha <= 0.002f && latestTargetBg == Color.Transparent) {
+                    keepBgAnimActive = false
+                }
+            },
+            label = "entryRowBg",
+        )
+    } else {
+        null
+    }
+    val pulseAnim = if (returnHighlightSeq > 0) {
+        val a = remember(item.path, returnHighlightSeq) { Animatable(0f) }
+        LaunchedEffect(returnHighlightSeq) {
+            a.snapTo(0f)
+            a.animateTo(0.24f, tween(170))
+            a.animateTo(0.08f, tween(160))
+            a.animateTo(0.20f, tween(170))
+            a.animateTo(0f, tween(380))
+        }
+        a
+    } else {
+        null
+    }
+    val isLight = IsLightTheme
+    val pulseBase = if (isLight) CronosCyan else Color.White
 
     Column(modifier.fillMaxWidth()) {
-        val bgMod = when {
-            pulseAlphaValue > 0.005f -> {
-                val pulseBase = if (IsLightTheme) CronosCyan else Color.White
-                Modifier
-                    .clip(EntryRowShape)
-                    .background(pulseBase.copy(alpha = pulseAlphaValue))
-                    .border(
-                        width = 1.dp,
-                        color = pulseBase.copy(alpha = (pulseAlphaValue * 1.8f).coerceAtMost(0.55f)),
-                        shape = EntryRowShape,
+        val bgMod = if (rowBgState != null || pulseAnim != null) {
+            Modifier.drawBehind {
+                val cr = 12.dp.toPx()
+                val pa = pulseAnim?.value ?: 0f
+                if (pa > 0.005f) {
+                    drawRoundRect(
+                        color = pulseBase.copy(alpha = pa),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
                     )
+                    drawRoundRect(
+                        color = pulseBase.copy(alpha = (pa * 1.8f).coerceAtMost(0.55f)),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()),
+                    )
+                } else {
+                    val bg = rowBgState?.value ?: Color.Transparent
+                    if (bg.alpha > 0.002f) {
+                        drawRoundRect(
+                            color = bg,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cr, cr),
+                        )
+                    }
+                }
             }
-            rowBg != Color.Transparent -> Modifier
-                .clip(EntryRowShape)
-                .background(rowBg)
-            else -> Modifier
+        } else {
+            Modifier
         }
         Row(
             modifier = Modifier

@@ -391,7 +391,7 @@ fun LanQrScannerOverlay(
         }
     }
 
-    val laserProgress = if (MotionPrefs.enabled) {
+    val laserProgressState = if (MotionPrefs.enabled) {
         rememberInfiniteTransition(label = "qrLaser").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -400,9 +400,9 @@ fun LanQrScannerOverlay(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "laserY",
-        ).value
+        )
     } else {
-        0.5f
+        null
     }
 
     Box(
@@ -416,7 +416,7 @@ fun LanQrScannerOverlay(
         )
 
         ScannerReticleMask(
-            laserProgress = laserProgress,
+            laserProgressProvider = { laserProgressState?.value ?: 0.5f },
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -492,7 +492,7 @@ fun LanQrScannerOverlay(
 
 @Composable
 private fun ScannerReticleMask(
-    laserProgress: Float,
+    laserProgressProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     Canvas(
@@ -533,7 +533,7 @@ private fun ScannerReticleMask(
 
         // Smooth scanning laser bar
         val pad = 16.dp.toPx()
-        val laserY = top + pad + (boxSide - pad * 2f) * laserProgress
+        val laserY = top + pad + (boxSide - pad * 2f) * laserProgressProvider()
         drawLine(
             brush = Brush.horizontalGradient(
                 colors = listOf(Color.Transparent, CronosCyan, CronosBlue, CronosCyan, Color.Transparent),
