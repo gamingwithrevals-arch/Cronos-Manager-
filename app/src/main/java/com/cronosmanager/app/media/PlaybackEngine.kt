@@ -42,6 +42,24 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val embeddedBrRegex = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+// Allowlist of known subtitle markup tags (WebVTT/SRT/TTML) so ordinary dialogue like "x < y > z" or "<3" is preserved
+private val embeddedHtmlTagRegex = Regex("</?(?:i|b|u|s|font|span|c|v|ruby|rt|lang|div|p)(?:\\b[^>]*)?>", RegexOption.IGNORE_CASE)
+// Match ASS/SSA override blocks ({\...}) only, preserving ordinary {braces} in dialogue
+private val embeddedAssTagRegex = Regex("\\{\\\\[^}]*\\}")
+
+internal fun sanitizeEmbeddedCueText(raw: String): String =
+    raw.replace(embeddedBrRegex, "\n")
+        .replace(embeddedHtmlTagRegex, "")
+        .replace(embeddedAssTagRegex, "")
+        .replace("&nbsp;", " ", ignoreCase = true)
+        .replace("&amp;", "&", ignoreCase = true)
+        .replace("&lt;", "<", ignoreCase = true)
+        .replace("&gt;", ">", ignoreCase = true)
+        .replace("&quot;", "\"", ignoreCase = true)
+        .replace("&#39;", "'", ignoreCase = true)
+        .trim()
+
 data class EmbeddedTrackOption(
     val groupIndex: Int,
     val trackIndex: Int,
@@ -147,23 +165,6 @@ object PlaybackEngine {
         }
     }
 
-    private val embeddedBrRegex = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
-    // Allowlist of known subtitle markup tags (WebVTT/SRT/TTML) so ordinary dialogue like "x < y > z" or "<3" is preserved
-    private val embeddedHtmlTagRegex = Regex("</?(?:i|b|u|s|font|span|c|v|ruby|rt|lang|div|p)(?:\\b[^>]*)?>", RegexOption.IGNORE_CASE)
-    // Match ASS/SSA override blocks ({\...}) only, preserving ordinary {braces} in dialogue
-    private val embeddedAssTagRegex = Regex("\\{\\\\[^}]*\\}")
-
-    internal fun sanitizeEmbeddedCueText(raw: String): String =
-        raw.replace(embeddedBrRegex, "\n")
-            .replace(embeddedHtmlTagRegex, "")
-            .replace(embeddedAssTagRegex, "")
-            .replace("&nbsp;", " ", ignoreCase = true)
-            .replace("&amp;", "&", ignoreCase = true)
-            .replace("&lt;", "<", ignoreCase = true)
-            .replace("&gt;", ">", ignoreCase = true)
-            .replace("&quot;", "\"", ignoreCase = true)
-            .replace("&#39;", "'", ignoreCase = true)
-            .trim()
 
     private val videoExts = setOf(
         "mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts", "mts", "m2ts",
