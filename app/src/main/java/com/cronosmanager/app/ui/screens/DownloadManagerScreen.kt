@@ -1,5 +1,9 @@
 package com.cronosmanager.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +29,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -36,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,20 +54,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cronosmanager.app.data.SafStorage
 import com.cronosmanager.app.download.DownloadFilenameResolver
 import com.cronosmanager.app.download.DownloadItem
 import com.cronosmanager.app.download.DownloadManager
 import com.cronosmanager.app.download.DownloadProgressSnapshot
 import com.cronosmanager.app.download.DownloadRequestSpec
 import com.cronosmanager.app.download.DownloadStatus
+import com.cronosmanager.app.download.DuplicateDownloadSheet
+import com.cronosmanager.app.download.DuplicateResolution
+import com.cronosmanager.app.download.ProbeResult
+import com.cronosmanager.app.download.openDownloadItem
 import com.cronosmanager.app.ui.components.CronosBottomSheet
 import com.cronosmanager.app.ui.components.GlassCard
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.ScreenHeader
 import com.cronosmanager.app.ui.components.SecondaryButton
+import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.ui.components.glassTrackColor
@@ -86,10 +100,12 @@ fun DownloadManagerScreen(
     onBack: () -> Unit,
     onOpenDownloadsFolder: () -> Unit,
 ) {
+    val context = LocalContext.current
     val allItems by DownloadManager.items.collectAsState()
     val summary by DownloadManager.summary.collectAsState()
     var filter by remember { mutableStateOf(DownloadFilter.Active) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var updateLinkTarget by remember { mutableStateOf<DownloadItem?>(null) }
 
     val filtered = remember(allItems, filter) {
         when (filter) {
@@ -122,6 +138,21 @@ fun DownloadManagerScreen(
                 onBack = onBack,
                 trailing = {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (summary.activeCount > 0) {
+                            HeaderIconButton(
+                                icon = Icons.Rounded.Pause,
+                                contentDescription = "Pause all",
+                                tint = Warning,
+                                onClick = { DownloadManager.pauseAll() },
+                            )
+                        } else if (summary.pausedCount > 0) {
+                            HeaderIconButton(
+                                icon = Icons.Rounded.PlayArrow,
+                                contentDescription = "Resume all",
+                                tint = Success,
+                                onClick = { DownloadManager.resumeAll() },
+                            )
+                        }
                         HeaderIconButton(
                             icon = Icons.Rounded.FolderOpen,
                             contentDescription = "Browse Downloads folder",
@@ -148,7 +179,6 @@ fun DownloadManagerScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // Filter Pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -229,7 +259,11 @@ fun DownloadManagerScreen(
                     contentPadding = PaddingValues(bottom = 24.dp),
                 ) {
                     items(filtered, key = { it.id }, contentType = { "downloadCard" }) { item ->
-                        DownloadCardLeaf(item = item)
+                        DownloadCardLeaf(
+                            item = item,
+                            onOpenCompleted = { openDownloadItem(context, item) },
+                            onUpdateLink = { updateLinkTarget = item },
+                        )
                     }
                 }
             }
@@ -239,9 +273,21 @@ fun DownloadManagerScreen(
     if (showAddSheet) {
         AddDownloadSheet(
             onDismiss = { showAddSheet = false },
-            onAdd = { spec ->
-                DownloadManager.enqueue(spec)
+            onEnqueued = {
                 showAddSheet = false
+                filter = DownloadFilter.Active
+            },
+        )
+    }
+
+    val linkTarget = updateLinkTarget
+    if (linkTarget != null) {
+        UpdateDownloadLinkSheet(
+            item = linkTarget,
+            onDismiss = { updateLinkTarget = null },
+            onUpdate = { newUrl ->
+                DownloadManager.updateDownloadUrl(linkTarget.id, newUrl)
+                updateLinkTarget = null
                 filter = DownloadFilter.Active
             },
         )
@@ -250,7 +296,11 @@ fun DownloadManagerScreen(
 
 /** Leaf composable collecting live progress strictly for a single download card. */
 @Composable
-private fun DownloadCardLeaf(item: DownloadItem) {
+private fun DownloadCardLeaf(
+    item: DownloadItem,
+    onOpenCompleted: () -> Unit,
+    onUpdateLink: () -> Unit,
+) {
     val progressMap by DownloadManager.progressMap.collectAsState()
     val live: DownloadProgressSnapshot? = progressMap[item.id]
     val downloaded = live?.downloadedBytes ?: item.downloadedBytes
@@ -266,7 +316,13 @@ private fun DownloadCardLeaf(item: DownloadItem) {
         else -> CronosCyan
     }
 
-    GlassCard(modifier = Modifier.fillMaxWidth()) {
+    val cardMod = if (item.status == DownloadStatus.COMPLETED) {
+        Modifier.fillMaxWidth().bounceClick(onClick = onOpenCompleted)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    GlassCard(modifier = cardMod) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -303,9 +359,11 @@ private fun DownloadCardLeaf(item: DownloadItem) {
                         CardActionButton(Icons.Rounded.Pause, "Pause", accent) { DownloadManager.pause(item.id) }
                     }
                     DownloadStatus.PAUSED -> {
+                        CardActionButton(Icons.Rounded.Link, "Update link", TextSecondary, onUpdateLink)
                         CardActionButton(Icons.Rounded.PlayArrow, "Resume", CronosCyan) { DownloadManager.resume(item.id) }
                     }
                     DownloadStatus.FAILED -> {
+                        CardActionButton(Icons.Rounded.Link, "Update link", CronosCyan, onUpdateLink)
                         CardActionButton(Icons.Rounded.Refresh, "Retry", Warning) { DownloadManager.retry(item.id) }
                     }
                     else -> Unit
@@ -377,27 +435,100 @@ private fun CardActionButton(
 @Composable
 private fun AddDownloadSheet(
     onDismiss: () -> Unit,
-    onAdd: (DownloadRequestSpec) -> Unit,
+    onEnqueued: () -> Unit,
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var url by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf("") }
+    var destinationDir by remember { mutableStateOf(DownloadManager.defaultDownloadDir()) }
     var connections by remember { mutableIntStateOf(4) }
     var wifiOnly by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var probeResult by remember { mutableStateOf<ProbeResult?>(null) }
+    var conflictItem by remember { mutableStateOf<DownloadItem?>(null) }
 
-    CronosBottomSheet(onDismiss = onDismiss) {
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            destinationDir = uri.toString()
+        }
+    }
+
+    LaunchedEffect(url) {
+        val trimmed = url.trim()
+        probeResult = if (DownloadFilenameResolver.isValidHttpUrl(trimmed)) {
+            DownloadManager.probePreview(trimmed)
+        } else null
+        if (probeResult != null && fileName.isBlank()) {
+            val resolved = DownloadFilenameResolver.resolve(
+                url = probeResult!!.finalUrl,
+                contentDisposition = probeResult!!.contentDisposition,
+                mimeType = probeResult!!.mimeType,
+            )
+            if (resolved.isNotBlank() && resolved != "download.bin") {
+                fileName = resolved
+            }
+        }
+    }
+
+    fun trySubmit(overrideName: String? = null, overwriteId: String? = null) {
+        val trimmed = url.trim()
+        if (!DownloadFilenameResolver.isValidHttpUrl(trimmed)) {
+            errorText = "Enter a valid http:// or https:// URL"
+            return
+        }
+        val chosenName = (overrideName ?: fileName.trim()).takeIf { it.isNotEmpty() }
+            ?: DownloadFilenameResolver.resolve(trimmed, probeResult?.contentDisposition, probeResult?.mimeType)
+        val spec = DownloadRequestSpec(
+            url = trimmed,
+            suggestedFileName = chosenName,
+            destinationDir = destinationDir,
+            mimeType = probeResult?.mimeType,
+            maxConnections = connections,
+            wifiOnly = wifiOnly,
+            startImmediately = true,
+        )
+        if (overwriteId != null) {
+            DownloadManager.enqueueOverwrite(overwriteId, spec)
+            onEnqueued()
+            return
+        }
+        val dup = DownloadManager.findExistingConflict(trimmed, chosenName, destinationDir)
+        if (dup != null && overrideName == null) {
+            conflictItem = dup
+            return
+        }
+        DownloadManager.enqueue(spec)
+        onEnqueued()
+    }
+
+    CronosBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            Text(
-                text = "New Download",
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "New Download",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                probeResult?.let { pr ->
+                    val lbl = buildString {
+                        if (pr.totalBytes > 0L) append("${formatBytes(pr.totalBytes)} · ")
+                        append(if (pr.supportsRange) "Resume: Yes" else "Resume: No")
+                    }
+                    StatusPill(text = lbl, color = if (pr.supportsRange) Success else Warning)
+                }
+            }
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = url,
@@ -439,6 +570,26 @@ private fun AddDownloadSheet(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Folder, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = SafStorage.locationLabel(context, destinationDir),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                SecondaryButton(text = "Folder", onClick = { folderPicker.launch(null) })
+            }
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -480,24 +631,113 @@ private fun AddDownloadSheet(
                 PrimaryButton(
                     text = "Start",
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        val trimmed = url.trim()
-                        if (!DownloadFilenameResolver.isValidHttpUrl(trimmed)) {
-                            errorText = "Enter a valid http:// or https:// URL"
-                            return@PrimaryButton
-                        }
-                        onAdd(
-                            DownloadRequestSpec(
-                                url = trimmed,
-                                suggestedFileName = fileName.trim().takeIf { it.isNotEmpty() },
-                                maxConnections = connections,
-                                wifiOnly = wifiOnly,
-                                startImmediately = true,
-                            ),
-                        )
-                    },
+                    onClick = { trySubmit() },
                 )
             }
+        }
+    }
+
+    val existing = conflictItem
+    if (existing != null) {
+        DuplicateDownloadSheet(
+            existing = existing,
+            onDismiss = { conflictItem = null },
+            onConfirm = { choice ->
+                conflictItem = null
+                when (choice) {
+                    DuplicateResolution.DO_NOTHING -> onDismiss()
+                    DuplicateResolution.NUMBERED_DUPLICATE -> {
+                        val numbered = DownloadManager.nextNumberedFileName(fileName.ifBlank { existing.fileName }, destinationDir)
+                        trySubmit(overrideName = numbered)
+                    }
+                    DuplicateResolution.RENAME_AND_DOWNLOAD -> {
+                        fileName = DownloadManager.nextNumberedFileName(fileName.ifBlank { existing.fileName }, destinationDir)
+                    }
+                    DuplicateResolution.OVERWRITE_EXISTING -> {
+                        trySubmit(overwriteId = existing.id)
+                    }
+                    DuplicateResolution.OPEN_EXISTING -> {
+                        openDownloadItem(context, existing)
+                        onDismiss()
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun UpdateDownloadLinkSheet(
+    item: DownloadItem,
+    onDismiss: () -> Unit,
+    onUpdate: (String) -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var newUrl by remember(item.id) { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        Text(
+            text = "Update Download Link",
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Paste a fresh URL for ${item.fileName} to resume from saved progress.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = newUrl,
+            onValueChange = {
+                newUrl = it
+                errorText = null
+            },
+            label = { Text("New HTTP / HTTPS URL") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            trailingIcon = {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .bounceClick {
+                            val pasted = clipboard.getText()?.text
+                            newUrl = DownloadFilenameResolver.extractValidUrlFromText(pasted) ?: pasted.orEmpty()
+                            errorText = null
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste URL", tint = CronosCyan, modifier = Modifier.size(18.dp))
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (errorText != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(errorText.orEmpty(), style = MaterialTheme.typography.labelSmall, color = Danger)
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SecondaryButton(text = "Cancel", modifier = Modifier.weight(1f), onClick = onDismiss)
+            PrimaryButton(
+                text = "Resume",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val trimmed = newUrl.trim()
+                    if (!DownloadFilenameResolver.isValidHttpUrl(trimmed)) {
+                        errorText = "Enter a valid http:// or https:// URL"
+                        return@PrimaryButton
+                    }
+                    onUpdate(trimmed)
+                },
+            )
         }
     }
 }

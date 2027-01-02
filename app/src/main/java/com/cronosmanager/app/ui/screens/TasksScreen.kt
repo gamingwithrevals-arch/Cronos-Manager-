@@ -134,7 +134,7 @@ fun TasksScreen(
     val hasDownloads = downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0
     val hasLanTransfer = (lanTransfer.active && lanTransfer.progress != null) || lanServerAct.activeTransfer != null
     val hasLanLive = lanServerStatus.running
-    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean || hasLanTransfer || hasLanLive
+    val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean || hasDownloads || hasLanTransfer || hasLanLive
 
     Box(
         modifier = Modifier
@@ -170,6 +170,41 @@ fun TasksScreen(
                 color = CronosCyan,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+        }
+
+        if (hasDownloads) {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bounceClick(onClick = onOpenDownloads),
+                glow = CronosCyan,
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Downloads",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (downloadSummary.activeCount > 0) {
+                                "${downloadSummary.activeCount} active · ${formatBytes(downloadSummary.totalSpeedBps)}/s"
+                            } else {
+                                "${downloadSummary.queuedCount} queued"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                    StatusPill("Open", CronosCyan)
+                }
+            }
         }
 
         if (interrupted.isNotEmpty() && !extraction.running) {
