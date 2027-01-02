@@ -938,11 +938,11 @@ private fun DownloadSettingsSheet(onDismiss: () -> Unit) {
             if (showAdvanced) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Benchmark transport", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                    Text("OkHttp dual-pool (HTTP/1.1 multi-socket for large files)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text("Auto uses independent HTTP/1.1 sockets for ranges; HTTP/2 forces multiplexed streams", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val modes = listOf(
                             TransportMode.AUTO_OKHTTP to "Auto",
-                            TransportMode.OKHTTP_HTTP1 to "HTTP/1.1",
+                            TransportMode.OKHTTP_HTTP2 to "HTTP/2",
                         )
                         modes.forEach { (mode, label) ->
                             val active = settings.transportMode == mode
@@ -1098,6 +1098,19 @@ private fun DownloadDetailsSheet(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+
+            val metricsSnap = remember(item.id, item.updatedAtMs) {
+                DownloadManager.metricsSnapshotFor(item.id)
+            }
+            if (metricsSnap != null && (metricsSnap.sustainedBps > 0L || metricsSnap.ttfbMs > 0L)) {
+                Text(
+                    text = "Engine: ${metricsSnap.compactSummary()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
 
             if (!item.errorMessage.isNullOrBlank() && item.status == DownloadStatus.FAILED) {
                 Text(
