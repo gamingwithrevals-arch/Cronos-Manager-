@@ -171,6 +171,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.commons.net)
     implementation(libs.okhttp)
+    implementation(libs.play.services.cronet)
+    implementation(libs.cronet.okhttp)
     implementation(libs.rikka.shizuku.api)
     implementation(libs.rikka.shizuku.provider)
 
