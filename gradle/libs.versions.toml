@@ -18,6 +18,8 @@ hiddenapibypass = "6.1"
 pdfboxAndroid = "2.0.27.0"
 bouncycastle = "1.87"
 okhttp = "4.12.0"
+playServicesCronet = "18.1.1"
+cronetOkhttp = "0.1.2"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -50,6 +52,8 @@ bcpkix-jdk15to18 = { group = "org.bouncycastle", name = "bcpkix-jdk15to18", vers
 bcutil-jdk15to18 = { group = "org.bouncycastle", name = "bcutil-jdk15to18", version.ref = "bouncycastle" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
+play-services-cronet = { group = "com.google.android.gms", name = "play-services-cronet", version.ref = "playServicesCronet" }
+cronet-okhttp = { group = "com.google.net.cronet", name = "cronet-okhttp", version.ref = "cronetOkhttp" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
