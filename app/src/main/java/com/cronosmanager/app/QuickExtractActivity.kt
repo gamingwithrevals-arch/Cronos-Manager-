@@ -49,6 +49,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.cronosmanager.app.data.AppPrefs
 import com.cronosmanager.app.data.ThemeMode
 import com.cronosmanager.app.data.UiEffect
+import com.cronosmanager.app.download.DownloadIntentActivity
 import com.cronosmanager.app.ui.KeepScreenOn
 import com.cronosmanager.app.ui.components.ArchivePasswordDialog
 import com.cronosmanager.app.ui.components.CronosBottomSheet
@@ -121,6 +122,11 @@ class QuickExtractActivity : ComponentActivity() {
             windowManager = windowManager,
             onTierChanged = { tier -> blurTierState.value = tier },
         )
+
+        if (forwardHttpDownloadIfPresent(intent)) {
+            closeActivity()
+            return
+        }
 
         val initialUri = extractUri(intent)
         if (initialUri == null) {
@@ -385,6 +391,10 @@ class QuickExtractActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (forwardHttpDownloadIfPresent(intent)) {
+            closeActivity()
+            return
+        }
         val nextUri = extractUri(intent)
         if (nextUri != null) {
             activeRequestState.value = IncomingArchiveRequest(nextUri, ++requestSeq)
@@ -403,6 +413,19 @@ class QuickExtractActivity : ComponentActivity() {
         unbindBlur?.invoke()
         unbindBlur = null
         super.onDestroy()
+    }
+
+    private fun forwardHttpDownloadIfPresent(intent: Intent?): Boolean {
+        val url = DownloadIntentActivity.extractDownloadUrl(intent) ?: return false
+        val forward = Intent(this, DownloadIntentActivity::class.java).apply {
+            action = intent?.action ?: Intent.ACTION_VIEW
+            data = Uri.parse(url)
+            intent?.extras?.let { putExtras(it) }
+            putExtra("extra_url", url)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+        runCatching { startActivity(forward) }
+        return true
     }
 
     private fun extractUri(intent: Intent?): Uri? {
