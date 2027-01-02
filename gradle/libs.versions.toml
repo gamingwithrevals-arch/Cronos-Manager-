@@ -19,7 +19,7 @@ pdfboxAndroid = "2.0.27.0"
 bouncycastle = "1.87"
 okhttp = "4.12.0"
 playServicesCronet = "18.1.1"
-cronetOkhttp = "0.1.2"
+cronetOkhttp = "0.1.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
