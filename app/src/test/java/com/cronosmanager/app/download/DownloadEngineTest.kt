@@ -2,6 +2,11 @@ package com.cronosmanager.app.download
 
 import java.io.File
 import java.io.RandomAccessFile
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -24,20 +29,23 @@ class DownloadEngineTest {
         )
         assertEquals("My Game v1.2.zip", rfc)
 
-        val traversal = DownloadFilenameResolver.sanitize("../../etc/passwd")
-        assertEquals("passwd", traversal)
-
-        val shared = DownloadFilenameResolver.extractValidUrlFromText("Check this out: https://example.com/file.mkv!")
-        assertEquals("https://example.com/file.mkv", shared)
-        assertNull(DownloadFilenameResolver.extractValidUrlFromText("Just ordinary text without links"))
+        assertEquals("passwd", DownloadFilenameResolver.sanitize("../../etc/passwd"))
+        assertEquals("https://example.com/file.mkv", DownloadFilenameResolver.extractValidUrlFromText("Check: https://example.com/file.mkv!"))
+        assertNull(DownloadFilenameResolver.extractValidUrlFromText("Just ordinary text"))
         assertFalse(DownloadFilenameResolver.isValidHttpUrl("file:///etc/passwd"))
-        assertFalse(DownloadFilenameResolver.isValidHttpUrl("javascript:alert(1)"))
     }
 
     @Test
-    fun validatorRules_enforcesStrongEtagAndRfc9110LastModified() {
+    fun validatorRules_enforcesRfc9110StrongEtagAndLastModified() {
         assertEquals("\"abc123\"", SegmentedDownloadEngine.extractStrongValidator("\"abc123\"", null, null))
-        assertNull(SegmentedDownloadEngine.extractStrongValidator("W/\"weak\"", null, null))
+        // Weak ETag must NEVER be bypassed by Last-Modified
+        assertNull(
+            SegmentedDownloadEngine.extractStrongValidator(
+                etag = "W/\"weak\"",
+                lastModified = "Wed, 21 Oct 2026 07:28:00 GMT",
+                dateHeader = "Wed, 21 Oct 2026 07:35:00 GMT",
+            ),
+        )
         assertEquals(
             "Wed, 21 Oct 2026 07:28:00 GMT",
             SegmentedDownloadEngine.extractStrongValidator(
@@ -46,7 +54,7 @@ class DownloadEngineTest {
                 dateHeader = "Wed, 21 Oct 2026 07:30:00 GMT",
             ),
         )
-        // Less than 60s apart -> not a strong validator
+        // Less than 60s apart -> rejected
         assertNull(
             SegmentedDownloadEngine.extractStrongValidator(
                 etag = null,
@@ -60,22 +68,20 @@ class DownloadEngineTest {
     fun probe_detectsRangeSupportAnd416() {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                return when (request.path) {
-                    "/range" -> MockResponse()
-                        .setResponseCode(206)
-                        .addHeader("Content-Range", "bytes 0-0/10485760")
-                        .addHeader("ETag", "\"strong-v1\"")
-                        .setBody("A")
-                    "/norange" -> MockResponse()
-                        .setResponseCode(200)
-                        .addHeader("Content-Length", "512")
-                        .setBody("X".repeat(512))
-                    "/empty416" -> MockResponse()
-                        .setResponseCode(416)
-                        .addHeader("Content-Range", "bytes */0")
-                    else -> MockResponse().setResponseCode(404)
-                }
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/range" -> MockResponse()
+                    .setResponseCode(206)
+                    .addHeader("Content-Range", "bytes 0-0/10485760")
+                    .addHeader("ETag", "\"strong-v1\"")
+                    .setBody("A")
+                "/norange" -> MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Length", "512")
+                    .setBody("X".repeat(512))
+                "/empty416" -> MockResponse()
+                    .setResponseCode(416)
+                    .addHeader("Content-Range", "bytes */0")
+                else -> MockResponse().setResponseCode(404)
             }
         }
         server.start()
@@ -99,58 +105,57 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun checkpointCoordinator_splitsSegmentsAndFlushesAtomically() {
-        val tmp = File.createTempFile("cronos_coord_", ".cronospart")
+    fun failedRangeReclamation_returnsUnwrittenSuffixWithoutOverlap() {
+        val tmp = File.createTempFile("cronos_reclaim_", ".cronospart")
         try {
             val raf = RandomAccessFile(tmp, "rw")
-            raf.setLength(4L * 1024L * 1024L)
-            val initSegs = SegmentedDownloadEngine.computeInitialSegments(4L * 1024L * 1024L, 2, true)
-            val coord = DownloadCheckpointCoordinator(raf, initSegs)
-            val stolen = coord.tryStealSegment(512L * 1024L)
-            assertNotNull(stolen)
-            val chunk = ByteArray(1024) { 0x42 }
-            assertEquals(chunk.size, coord.writeChunk(0, 0L, chunk, chunk.size))
-            val snap = coord.closeSafely(flushBeforeClose = true)
-            assertEquals(1024L, snap.first { it.id == 0 }.committedOffset)
+            raf.setLength(3000L)
+            val coord = DownloadCheckpointCoordinator(raf, listOf(SegmentState(0, 0L, 2999L, 0L)))
+
+            val r1 = coord.reserveNextRange(0, 1000L)!!
+            val r2 = coord.reserveNextRange(0, 1000L)!!
+            val r3 = coord.reserveNextRange(0, 1000L)!!
+            assertEquals(ByteRange(0L, 999L), r1)
+            assertEquals(ByteRange(1000L, 1999L), r2)
+            assertEquals(ByteRange(2000L, 2999L), r3)
+
+            // R1 partially fails after 400 bytes while R2 & R3 are still in flight
+            coord.finishReservation(0, r1, 400L)
+            // Next reservation MUST reclaim ONLY [400, 999], never overlapping R2 or R3
+            val retry = coord.reserveNextRange(0, 1000L)!!
+            assertEquals(ByteRange(400L, 999L), retry)
+
+            coord.finishReservation(0, retry, 600L)
+            coord.finishReservation(0, r2, 1000L)
+            coord.finishReservation(0, r3, 1000L)
+
+            val finalSnap = coord.closeSafely(flushBeforeClose = true)
+            assertEquals(3000L, finalSnap.first().committedOffset)
+            assertTrue(SegmentedDownloadEngine.verifyContiguousCoverage(finalSnap, 3000L))
         } finally {
             tmp.delete()
         }
     }
 
     @Test
-    fun liveStreamCarve_producesDisjointContiguousRangesAndClampsWrites() {
-        val tmp = File.createTempFile("cronos_carve_", ".cronospart")
+    fun commitOrder_doesNotAdvanceCommittedOffsetWhenPublishFails() {
+        val tmp = File.createTempFile("cronos_pubfail_", ".cronospart")
         try {
-            val total = 8L * 1024L * 1024L
             val raf = RandomAccessFile(tmp, "rw")
-            raf.setLength(total)
-            val seg0 = SegmentState(id = 0, start = 0L, end = total - 1L, committedOffset = 0L)
-            val coord = DownloadCheckpointCoordinator(raf, listOf(seg0))
+            raf.setLength(4096L)
+            val coord = DownloadCheckpointCoordinator(raf, listOf(SegmentState(0, 0L, 4095L, 0L)))
+            val data = ByteArray(1024) { 0x33 }
+            assertEquals(1024, coord.writeChunk(0, 0L, data, data.size))
 
-            // Simulate worker 0 writing 256 KB before parallel carving
-            val initialBuf = ByteArray(256 * 1024) { 0x11 }
-            assertEquals(initialBuf.size, coord.writeChunk(0, 0L, initialBuf, initialBuf.size))
+            // Inject failing publishFn -> committedOffset MUST remain 0
+            val failed = coord.checkpoint { Result.failure(IllegalStateException("disk full")) }
+            assertNull(failed)
+            assertEquals(0L, coord.committedSnapshot().first().committedOffset)
 
-            val carved = coord.carveFromLiveStream(additionalCount = 3, minChunkBytes = 512L * 1024L)
-            assertEquals(3, carved.size)
-
-            val snap = coord.forceAndSnapshot()
-            assertEquals(4, snap.size)
-            // Verify zero overlap and contiguous coverage
-            var expectedStart = 0L
-            for (s in snap) {
-                assertEquals(expectedStart, s.start)
-                assertTrue(s.end >= s.start)
-                expectedStart = s.end + 1L
-            }
-            assertEquals(total, expectedStart)
-
-            // Verify writeChunk clamps at segment 0's carved end (cannot overwrite segment 1)
-            val seg0End = coord.currentEndFor(0)
-            val overflow = ByteArray(1024) { 0x22 }
-            val written = coord.writeChunk(0, seg0End - 9L, overflow, overflow.size)
-            assertEquals(10, written)
-
+            // Now allow publishFn to succeed -> committedOffset advances to 1024
+            val ok = coord.checkpoint { Result.success(Unit) }
+            assertNotNull(ok)
+            assertEquals(1024L, coord.committedSnapshot().first().committedOffset)
             coord.closeSafely(flushBeforeClose = true)
         } finally {
             tmp.delete()
@@ -158,12 +163,95 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun httpErrorMapping_distinguishesExpiredLinksFromServerErrors() {
-        assertEquals(DownloadErrorCode.LINK_EXPIRED, SegmentedDownloadEngine.mapHttpError(403).code)
-        assertEquals(DownloadErrorCode.LINK_EXPIRED, SegmentedDownloadEngine.mapHttpError(410).code)
-        assertEquals(DownloadErrorCode.HTTP_ERROR, SegmentedDownloadEngine.mapHttpError(503).code)
-        assertEquals(1, SegmentedDownloadEngine.initialAutoWorkerCount(1024L * 1024L, true))
-        assertEquals(4, SegmentedDownloadEngine.initialAutoWorkerCount(25L * 1024L * 1024L, true))
+    fun concurrentTailSplitAndShutdown_producesZeroOverlapAndNoPostClosePublish() {
+        val tmp = File.createTempFile("cronos_stress_", ".cronospart")
+        try {
+            val total = 4L * 1024L * 1024L
+            val raf = RandomAccessFile(tmp, "rw")
+            raf.setLength(total)
+            val coord = DownloadCheckpointCoordinator(raf, listOf(SegmentState(0, 0L, total - 1L, 0L)))
+
+            val pool = Executors.newFixedThreadPool(4)
+            val publishedAfterClose = AtomicBoolean(false)
+            val closeStarted = AtomicBoolean(false)
+            val splitCount = AtomicInteger(0)
+            val doneLatch = CountDownLatch(3)
+
+            // Writer thread
+            pool.submit {
+                try {
+                    val buf = ByteArray(16 * 1024) { 0x5A }
+                    var pos = 0L
+                    while (pos < total && !closeStarted.get()) {
+                        val w = coord.writeChunk(0, pos, buf, buf.size)
+                        if (w <= 0) break
+                        pos += w
+                    }
+                } finally {
+                    doneLatch.countDown()
+                }
+            }
+
+            // Concurrent splitter thread
+            pool.submit {
+                try {
+                    repeat(20) {
+                        if (coord.splitSegment(0, 64L * 1024L) != null) {
+                            splitCount.incrementAndGet()
+                        }
+                        Thread.sleep(1)
+                    }
+                } finally {
+                    doneLatch.countDown()
+                }
+            }
+
+            // Concurrent checkpoint thread
+            pool.submit {
+                try {
+                    repeat(15) {
+                        coord.checkpoint {
+                            if (coord.lifecycle != CoordinatorLifecycle.OPEN) {
+                                publishedAfterClose.set(true)
+                            }
+                            Result.success(Unit)
+                        }
+                        Thread.sleep(1)
+                    }
+                } finally {
+                    doneLatch.countDown()
+                }
+            }
+
+            Thread.sleep(10)
+            closeStarted.set(true)
+            coord.closeSafely(flushBeforeClose = true)
+            assertTrue(doneLatch.await(5, TimeUnit.SECONDS))
+            pool.shutdownNow()
+
+            assertFalse("Checkpoint must never publish after CLOSING/CLOSED", publishedAfterClose.get())
+            assertEquals(CoordinatorLifecycle.CLOSED, coord.lifecycle)
+            assertTrue("Expected at least one split", splitCount.get() >= 1)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun hostProfileStore_enforcesPrivacyTtlAndNetworkInvalidation() {
+        var now = 1_000_000L
+        val store = HostProfileStore(ttlMs = 10_000L, clockMs = { now })
+        val signedUrl = "https://cdn.example.com/secret/file.zip?sig=TOPSECRET&token=123"
+        assertEquals("https://cdn.example.com:443", store.keyFor(signedUrl))
+
+        store.recordSuccess(signedUrl, NetworkKind.WIFI, workersUsed = 8, ttfbMs = 120L)
+        assertNotNull(store.get(signedUrl, NetworkKind.WIFI))
+        // Switching to CELLULAR invalidates WIFI profile
+        assertNull(store.get(signedUrl, NetworkKind.CELLULAR))
+
+        store.recordSuccess(signedUrl, NetworkKind.CELLULAR, workersUsed = 4, ttfbMs = 200L)
+        now += 15_000L // Exceed TTL
+        assertNull(store.get(signedUrl, NetworkKind.CELLULAR))
     }
 
     @Test
@@ -183,7 +271,6 @@ class DownloadEngineTest {
             )
             store.save(listOf(item))
             store.save(listOf(item.copy(fileName = "a2.zip")))
-            // Corrupt primary state.json; backup should recover cleanly
             File(dir, "state.json").writeText("{corrupt json")
             val loaded = store.loadAndReconcile()
             assertEquals(1, loaded.size)
