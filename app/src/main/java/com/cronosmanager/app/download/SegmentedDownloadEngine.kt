@@ -518,10 +518,10 @@ class SegmentedDownloadEngine(
     companion object {
         private const val MIN_SEGMENTED_SIZE_BYTES = 2L * 1024L * 1024L
         private const val MIN_SPLIT_BYTES = 512L * 1024L
-        private const val BUFFER_BYTES = 256 * 1024
+        private const val BUFFER_BYTES = 512 * 1024
         private const val CHECKPOINT_INTERVAL_MS = 5_000L
         private const val CHECKPOINT_MIN_BYTES = 512L * 1024L
-        private const val CHECKPOINT_MAX_BYTES = 16L * 1024L * 1024L
+        private const val CHECKPOINT_MAX_BYTES = 32L * 1024L * 1024L
         private const val MAX_RETRIES = 5
         private const val MAX_REDIRECTS = 10
         private const val AUTO_SAFETY_CEILING = 16
@@ -531,9 +531,9 @@ class SegmentedDownloadEngine(
         fun initialAutoWorkerCount(totalBytes: Long, supportsRange: Boolean): Int {
             if (!supportsRange || totalBytes < MIN_SEGMENTED_SIZE_BYTES) return 1
             return when {
-                totalBytes < 10L * 1024L * 1024L -> 2
-                totalBytes < 50L * 1024L * 1024L -> 4
-                else -> 6
+                totalBytes < 10L * 1024L * 1024L -> 4
+                totalBytes < 50L * 1024L * 1024L -> 8
+                else -> 12
             }
         }
 
@@ -1041,7 +1041,7 @@ class SegmentedDownloadEngine(
             var evaluatingRamp = false
 
             while (jobs.any { it.isActive }) {
-                delay(250L)
+                delay(150L)
                 firstError.get()?.let { err ->
                     jobs.forEach { it.cancel() }
                     throw err

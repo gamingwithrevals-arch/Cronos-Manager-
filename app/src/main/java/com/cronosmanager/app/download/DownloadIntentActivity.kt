@@ -386,7 +386,7 @@ private fun DownloadPopupSheet(
 
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                glow = if (wontFit) Danger else null,
+                glow = if (wontFit) Danger else CronosBlue,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(

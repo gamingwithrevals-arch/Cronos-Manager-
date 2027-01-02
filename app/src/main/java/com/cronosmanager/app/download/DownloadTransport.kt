@@ -1,18 +1,13 @@
 package com.cronosmanager.app.download
 
 import android.content.Context
-import com.google.android.gms.net.CronetProviderInstaller
-import com.google.net.cronet.okhttptransport.CronetInterceptor
-import com.google.net.cronet.okhttptransport.RedirectStrategy
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import org.chromium.net.CronetProvider
 
 enum class TransportMode {
     AUTO_OKHTTP,
@@ -25,11 +20,6 @@ interface DownloadTransport {
     val isCronetReady: Boolean
 }
 
-/**
- * Production transport backed by dual-pool OkHttp 4.12 (default) with an isolated,
- * opt-in experimental Cronet (HTTP/2 + HTTP/3 QUIC) path that falls back seamlessly
- * to OkHttp whenever Play Services Cronet is unavailable or fails to initialize.
- */
 class AdaptiveDownloadTransport(
     private val modeProvider: () -> TransportMode = { DownloadSettings.state.value.transportMode },
 ) : DownloadTransport {
@@ -37,52 +27,17 @@ class AdaptiveDownloadTransport(
     private val defaultOkHttp: OkHttpClient = buildOkHttpClient(preferHttp1 = false)
     private val http1OkHttp: OkHttpClient = buildOkHttpClient(preferHttp1 = true)
 
-    @Volatile
-    private var cronetOkHttp: OkHttpClient? = null
-    private val cronetInitAttempted = AtomicBoolean(false)
+    override val isCronetReady: Boolean = false
 
-    override val isCronetReady: Boolean
-        get() = cronetOkHttp != null
-
-    /**
-     * Asynchronously initializes Play Services Cronet on a background thread.
-     * Rejects Java fallback providers; any error leaves [cronetOkHttp] null so OkHttp is used.
-     */
-    fun initCronetAsync(context: Context) {
-        if (!cronetInitAttempted.compareAndSet(false, true)) return
-        val appCtx = context.applicationContext
-        runCatching {
-            CronetProviderInstaller.installProvider(appCtx).addOnCompleteListener { task ->
-                if (!task.isSuccessful) return@addOnCompleteListener
-                runCatching {
-                    val nativeProvider = CronetProvider.getAllProviders(appCtx)
-                        .firstOrNull {
-                            it.isEnabled && it.name != CronetProvider.PROVIDER_NAME_FALLBACK
-                        } ?: return@addOnCompleteListener
-
-                    val engine = nativeProvider.createBuilder()
-                        .enableHttp2(true)
-                        .enableQuic(true)
-                        .build()
-
-                    val interceptor = CronetInterceptor.newBuilder(engine)
-                        .setRedirectStrategy(RedirectStrategy.withoutRedirects())
-                        .build()
-
-                    cronetOkHttp = buildOkHttpClient(preferHttp1 = false)
-                        .newBuilder()
-                        .addInterceptor(interceptor)
-                        .build()
-                }
-            }
-        }
+    fun initCronetAsync(@Suppress("UNUSED_PARAMETER") context: Context) {
+        // Excluded until a Kotlin 2.0 / OkHttp 4.12 compatible Cronet bridge is verified.
     }
 
     override fun newCall(request: Request, forSegmented: Boolean): Call {
         val client = when (modeProvider()) {
             TransportMode.OKHTTP_HTTP1 -> if (forSegmented) http1OkHttp else defaultOkHttp
-            TransportMode.EXPERIMENTAL_CRONET -> cronetOkHttp ?: defaultOkHttp
-            TransportMode.AUTO_OKHTTP -> defaultOkHttp
+            TransportMode.AUTO_OKHTTP, TransportMode.EXPERIMENTAL_CRONET ->
+                if (forSegmented) http1OkHttp else defaultOkHttp
         }
         return client.newCall(request)
     }
@@ -90,13 +45,13 @@ class AdaptiveDownloadTransport(
     companion object {
         fun buildOkHttpClient(preferHttp1: Boolean): OkHttpClient {
             val dispatcher = Dispatcher().apply {
-                maxRequests = 64
+                maxRequests = 96
                 maxRequestsPerHost = 32
             }
             val builder = OkHttpClient.Builder()
                 .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
-                .connectTimeout(20, TimeUnit.SECONDS)
+                .connectionPool(ConnectionPool(24, 3, TimeUnit.MINUTES))
+                .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(false)
