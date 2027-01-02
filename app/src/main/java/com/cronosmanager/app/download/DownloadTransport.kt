@@ -1,6 +1,5 @@
 package com.cronosmanager.app.download
 
-import android.content.Context
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -10,34 +9,32 @@ import okhttp3.Protocol
 import okhttp3.Request
 
 enum class TransportMode {
+    /** Production default: independent HTTP/1.1 TCP connections for segmented range workers; negotiated HTTP/2 for probes/single-stream. */
     AUTO_OKHTTP,
-    OKHTTP_HTTP1,
-    EXPERIMENTAL_CRONET,
+    /** Benchmark mode: negotiated HTTP/2 multiplexing for all requests including segmented range workers. */
+    OKHTTP_HTTP2,
 }
 
 interface DownloadTransport {
     fun newCall(request: Request, forSegmented: Boolean): Call
-    val isCronetReady: Boolean
 }
 
+/**
+ * Dual-pool OkHttp 4.12 transport providing genuinely distinct HTTP/1.1 multi-socket
+ * and HTTP/2 multiplexed modes for controlled benchmarking while keeping OkHttp 4.12
+ * as the reliable production transport with zero experimental Cronet dependencies.
+ */
 class AdaptiveDownloadTransport(
     private val modeProvider: () -> TransportMode = { DownloadSettings.state.value.transportMode },
 ) : DownloadTransport {
 
-    private val defaultOkHttp: OkHttpClient = buildOkHttpClient(preferHttp1 = false)
-    private val http1OkHttp: OkHttpClient = buildOkHttpClient(preferHttp1 = true)
-
-    override val isCronetReady: Boolean = false
-
-    fun initCronetAsync(@Suppress("UNUSED_PARAMETER") context: Context) {
-        // Excluded until a Kotlin 2.0 / OkHttp 4.12 compatible Cronet bridge is verified.
-    }
+    internal val negotiatedHttp2Client: OkHttpClient = buildOkHttpClient(preferHttp1 = false)
+    internal val independentHttp1Client: OkHttpClient = buildOkHttpClient(preferHttp1 = true)
 
     override fun newCall(request: Request, forSegmented: Boolean): Call {
         val client = when (modeProvider()) {
-            TransportMode.OKHTTP_HTTP1 -> if (forSegmented) http1OkHttp else defaultOkHttp
-            TransportMode.AUTO_OKHTTP, TransportMode.EXPERIMENTAL_CRONET ->
-                if (forSegmented) http1OkHttp else defaultOkHttp
+            TransportMode.AUTO_OKHTTP -> if (forSegmented) independentHttp1Client else negotiatedHttp2Client
+            TransportMode.OKHTTP_HTTP2 -> negotiatedHttp2Client
         }
         return client.newCall(request)
     }

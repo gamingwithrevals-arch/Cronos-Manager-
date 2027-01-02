@@ -40,9 +40,11 @@ object DownloadSettings {
     fun load(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
-        val modeName = sp.getString(KEY_TRANSPORT_MODE, TransportMode.AUTO_OKHTTP.name)
-        val parsedMode = runCatching { TransportMode.valueOf(modeName.orEmpty()) }
-            .getOrDefault(TransportMode.AUTO_OKHTTP)
+        val modeName = sp.getString(KEY_TRANSPORT_MODE, TransportMode.AUTO_OKHTTP.name).orEmpty()
+        val parsedMode = when (modeName) {
+            TransportMode.OKHTTP_HTTP2.name -> TransportMode.OKHTTP_HTTP2
+            else -> TransportMode.AUTO_OKHTTP
+        }
         _state.value = DownloadSettingsState(
             maxSimultaneousDownloads = sp.getInt(KEY_MAX_SIMULTANEOUS, 3).coerceIn(1, 5),
             defaultFolder = sp.getString(KEY_DEFAULT_FOLDER, "").orEmpty(),

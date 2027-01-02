@@ -35,11 +35,15 @@ object DownloadManager {
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val transport = AdaptiveDownloadTransport()
     private val hostProfiles = HostProfileStore()
+    private val concurrencyBudget = DownloadConcurrencyBudget(maxGlobalSlots = 24, maxPerDownload = 16)
+    private val activeGenerationByDownload = ConcurrentHashMap<String, Long>()
+    private val metricsByDownload = ConcurrentHashMap<String, DownloadMetrics>()
     @Volatile
     private var currentNetworkKind: NetworkKind = NetworkKind.UNKNOWN
     private val engine = SegmentedDownloadEngine(
         transport = transport,
         hostProfiles = hostProfiles,
+        concurrencyBudget = concurrencyBudget,
         networkKindProvider = { currentNetworkKind },
     )
 
@@ -68,12 +72,14 @@ object DownloadManager {
     val hasActiveDownloads: Boolean
         get() = _summary.value.hasActiveWork
 
+    fun metricsSnapshotFor(id: String): DownloadMetricsSnapshot? =
+        metricsByDownload[id]?.snapshot(concurrencyBudget.usedSlots, concurrencyBudget.maxGlobalSlots)
+
     fun init(context: Context) {
         if (initialized) return
         val ctx = context.applicationContext
         appContext = ctx
         DownloadSettings.load(ctx)
-        transport.initCronetAsync(ctx)
         val stateDir = File(ctx.filesDir, "downloads").apply { mkdirs() }
         val stageDir = File(ctx.filesDir, "download-staging").apply { mkdirs() }
         stagingDir = stageDir
@@ -333,6 +339,8 @@ object DownloadManager {
                 removed = _items.value.firstOrNull { it.id == id }
                 _items.value = _items.value.filterNot { it.id == id }
                 _progressMap.update { it - id }
+                activeGenerationByDownload.remove(id)
+                metricsByDownload.remove(id)
                 recomputeSummaryLocked()
                 persistLocked()
             }
@@ -386,21 +394,31 @@ object DownloadManager {
     private fun startWorker(context: Context, item: DownloadItem) {
         if (activeJobs.containsKey(item.id)) return
         val stageDir = stagingDir ?: File(context.filesDir, "download-staging").apply { mkdirs() }
+        val metrics = metricsByDownload.computeIfAbsent(item.id) { DownloadMetrics(item.id) }
         val job = scope.launch {
             try {
                 val result = engine.executeDownload(
                     context = context,
                     initialItem = item,
                     stagingDir = stageDir,
-                    onStateChanged = { updated ->
+                    metrics = metrics,
+                    onGenerationChanged = { genId ->
+                        activeGenerationByDownload[item.id] = genId
+                    },
+                    onStateChanged = { updated, genId ->
+                        if (activeGenerationByDownload[updated.id] != genId) return@executeDownload
                         stateMutex.withLock {
+                            if (activeGenerationByDownload[updated.id] != genId) return@withLock
                             updateItemLocked(updated.id) { updated }
                             recomputeSummaryLocked()
                             persistLocked()
                         }
                     },
-                    onPublishCheckpointSync = { updated ->
+                    onPublishCheckpointSync = { updated, genId ->
                         // Strictly non-reentrant leaf persistence (Level 4 only; never acquires stateMutex)
+                        if (activeGenerationByDownload[updated.id] != genId) {
+                            return@executeDownload Result.failure(GenerationClosedException())
+                        }
                         val ds = store ?: return@executeDownload Result.success(Unit)
                         val snapshotList = _items.value.map { if (it.id == updated.id) updated else it }
                         runCatching {
@@ -408,7 +426,8 @@ object DownloadManager {
                             _items.update { cur -> cur.map { if (it.id == updated.id) updated else it } }
                         }
                     },
-                    onProgress = { snap ->
+                    onProgress = { snap, genId ->
+                        if (activeGenerationByDownload[snap.id] != genId) return@executeDownload
                         _progressMap.update { it + (snap.id to snap) }
                         val sumSpeed = _progressMap.value.values.sumOf { it.speedBps }
                         _summary.update { it.copy(totalSpeedBps = sumSpeed) }
@@ -419,6 +438,7 @@ object DownloadManager {
                 }
             } finally {
                 activeJobs.remove(item.id)
+                activeGenerationByDownload.remove(item.id)
                 _progressMap.update { it - item.id }
                 scheduleNext(context)
             }
