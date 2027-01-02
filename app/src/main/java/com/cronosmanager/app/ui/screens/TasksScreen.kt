@@ -6,6 +6,7 @@ import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.lan.LanServerService
 import androidx.compose.material.icons.rounded.Wifi
+import com.cronosmanager.app.download.DownloadManager
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.util.formatDuration
 import com.cronosmanager.app.lan.LanTransferManager
@@ -94,6 +95,7 @@ fun TasksScreen(
     onOpenExtractScreen: () -> Unit,
     onOpenBatchScreen: () -> Unit = {},
     onOpenLan: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
 ) {
     val extraction by viewModel.extraction.collectAsState()
     val batch by BatchExtractor.state.collectAsState()
@@ -103,6 +105,7 @@ fun TasksScreen(
     val lanTransfer by LanTransferManager.state.collectAsState()
     val lanServerStatus by LanShare.status.collectAsState()
     val lanServerAct by LanShare.activity.collectAsState()
+    val downloadSummary by DownloadManager.summary.collectAsState()
     val history = viewModel.history
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
@@ -128,6 +131,7 @@ fun TasksScreen(
     val hasTransfer = transfer != null
     val hasCompression = compression != null
     val hasCacheClean = cacheProgress?.running == true
+    val hasDownloads = downloadSummary.activeCount > 0 || downloadSummary.queuedCount > 0
     val hasLanTransfer = (lanTransfer.active && lanTransfer.progress != null) || lanServerAct.activeTransfer != null
     val hasLanLive = lanServerStatus.running
     val hasAnyActive = hasExtraction || hasActiveBatch || hasTransfer || hasCompression || hasCacheClean || hasLanTransfer || hasLanLive

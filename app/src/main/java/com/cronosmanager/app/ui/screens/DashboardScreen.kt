@@ -9,6 +9,7 @@ import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
 import com.cronosmanager.app.lan.LanTransferManager
+import com.cronosmanager.app.download.DownloadManager
 import com.cronosmanager.app.lan.LanShare
 import androidx.compose.runtime.collectAsState
 import com.cronosmanager.app.ui.components.glassTrackColor
@@ -178,6 +179,7 @@ fun DashboardScreen(
     @Suppress("UNUSED_PARAMETER") onOpenExtract: () -> Unit,
     onOpenBackupApps: () -> Unit,
     onOpenLan: () -> Unit,
+    onOpenDownloads: () -> Unit = { onOpenBrowse("Downloads", null) },
     onOpenArchive: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -240,6 +242,14 @@ fun DashboardScreen(
         lanStatus.running -> "Receiving · Live"
         else -> "File sharing"
     }
+    val dlSummary by DownloadManager.summary.collectAsState()
+    val downloadsSubtitle = when {
+        dlSummary.activeCount > 0 && dlSummary.totalSpeedBps > 0L ->
+            "${dlSummary.activeCount} active · ${formatBytes(dlSummary.totalSpeedBps)}/s"
+        dlSummary.activeCount > 0 -> "${dlSummary.activeCount} active"
+        dlSummary.queuedCount > 0 -> "${dlSummary.queuedCount} queued"
+        else -> "Recent files"
+    }
     val extractSubtitle = if (pausedArchives.isNotEmpty()) {
         "${pausedArchives.size} paused"
     } else {
@@ -248,7 +258,7 @@ fun DashboardScreen(
 
     val quickAccessCards = listOf(
         BentoSpec("Quick Extract", extractSubtitle, Icons.Rounded.Archive, Color(0xFFA78BFA)) { onOpenBrowse("Compress", null) },
-        BentoSpec("Downloads", "Recent files", Icons.Rounded.Download, Color(0xFF38BDF8)) { onOpenBrowse("Downloads", null) },
+        BentoSpec("Downloads", downloadsSubtitle, Icons.Rounded.Download, Color(0xFF38BDF8), onOpenDownloads),
         BentoSpec("Cronos Share", shareSubtitle, Icons.Rounded.Wifi, Color(0xFF2DD4BF), onOpenLan),
         BentoSpec("Backup Apps", "Export APK", Icons.Rounded.Apps, Success, onOpenBackupApps),
     )
