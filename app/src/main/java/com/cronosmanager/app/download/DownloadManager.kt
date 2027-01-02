@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Environment
+import com.cronosmanager.app.data.FileOperations
 import com.cronosmanager.app.data.SafStorage
 import java.io.File
 import java.util.UUID
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -91,6 +93,85 @@ object DownloadManager {
                 it.destinationDir == destinationDir &&
                 it.status != DownloadStatus.CANCELLED
         }
+    }
+
+    fun findExistingConflict(url: String, fileName: String, destinationDir: String): DownloadItem? {
+        val normalizedUrl = url.trim()
+        val normalizedName = fileName.trim().lowercase()
+        return _items.value.firstOrNull { item ->
+            item.status != DownloadStatus.CANCELLED && (
+                (item.url.trim() == normalizedUrl && item.destinationDir == destinationDir) ||
+                    (normalizedName.isNotEmpty() && item.destinationDir == destinationDir && item.fileName.lowercase() == normalizedName)
+                )
+        }
+    }
+
+    fun nextNumberedFileName(fileName: String, destinationDir: String): String {
+        val existingNames = _items.value
+            .filter { it.destinationDir == destinationDir && it.status != DownloadStatus.CANCELLED }
+            .map { it.fileName.lowercase() }
+            .toMutableSet()
+        if (!SafStorage.isSaf(destinationDir)) {
+            val dir = File(destinationDir)
+            if (dir.isDirectory) {
+                dir.list()?.forEach { existingNames.add(it.lowercase()) }
+            }
+        }
+        val (base, ext) = FileOperations.splitNameForUnique(fileName, isDirectory = false)
+        var idx = 1
+        var candidate = "$base ($idx)$ext"
+        while (candidate.lowercase() in existingNames && idx < 999) {
+            idx++
+            candidate = "$base ($idx)$ext"
+        }
+        return candidate
+    }
+
+    suspend fun probePreview(url: String, headers: Map<String, String> = emptyMap()): ProbeResult? =
+        withContext(Dispatchers.IO) {
+            if (!DownloadFilenameResolver.isValidHttpUrl(url)) return@withContext null
+            runCatching { engine.probe(url.trim(), headers) }.getOrNull()
+        }
+
+    fun enqueueOverwrite(existingId: String, spec: DownloadRequestSpec): DownloadItem? {
+        val existing = _items.value.firstOrNull { it.id == existingId }
+        if (existing != null) {
+            if (!existing.isSafDestination && existing.outputPath != null) {
+                runCatching { File(existing.outputPath).delete() }
+            }
+            cancel(existingId, deletePartial = true)
+        }
+        return enqueue(spec)
+    }
+
+    /**
+     * Replaces an expired/broken download URL (e.g. HTTP 403/410 CDN link) while preserving
+     * existing partial file & committed segment offsets so the download can resume cleanly.
+     */
+    fun updateDownloadUrl(id: String, newUrl: String, newHeaders: Map<String, String> = emptyMap()): Boolean {
+        val ctx = appContext ?: return false
+        val trimmed = newUrl.trim()
+        if (!DownloadFilenameResolver.isValidHttpUrl(trimmed)) return false
+        scope.launch {
+            activeJobs.remove(id)?.cancel()
+            stateMutex.withLock {
+                updateItemLocked(id) { item ->
+                    item.copy(
+                        url = trimmed,
+                        finalUrl = trimmed,
+                        requestHeaders = if (newHeaders.isNotEmpty()) newHeaders else item.requestHeaders,
+                        status = DownloadStatus.QUEUED,
+                        errorCode = null,
+                        errorMessage = null,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                }
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            scheduleNext(ctx)
+        }
+        return true
     }
 
     fun enqueue(spec: DownloadRequestSpec): DownloadItem? {
