@@ -7,6 +7,7 @@ import com.cronosmanager.app.data.StorageAnalyzerCache
 import com.cronosmanager.app.data.FileScan
 import com.cronosmanager.app.util.CrashLog
 import com.cronosmanager.app.data.AppPrefs
+import com.cronosmanager.app.download.DownloadManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.system.Os
@@ -23,6 +24,7 @@ class CronosManagerApplication : Application() {
         CrashLog.install(this)
         val stateDir = File(filesDir, "hatchzip-state").apply { mkdirs() }
         runCatching { Os.setenv("HATCHZIP_STATE_DIR", stateDir.absolutePath, true) }
+        DownloadManager.init(this)
         sweepOrphanedTempFiles()
     }
 
