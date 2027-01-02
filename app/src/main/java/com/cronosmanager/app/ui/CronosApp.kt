@@ -6,6 +6,7 @@ import com.cronosmanager.app.ui.components.ArchivePasswordDialog
 import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.glassTrackColor
+import com.cronosmanager.app.download.DownloadManager
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
@@ -120,6 +121,7 @@ import com.cronosmanager.app.ui.screens.BatchExtractScreen
 import com.cronosmanager.app.ui.screens.BrowseRequest
 import com.cronosmanager.app.ui.screens.BrowseRequests
 import com.cronosmanager.app.ui.screens.DashboardScreen
+import com.cronosmanager.app.ui.screens.DownloadManagerScreen
 import com.cronosmanager.app.ui.screens.FileBrowserScreen
 import com.cronosmanager.app.ui.screens.FileManagerScreen
 import com.cronosmanager.app.ui.screens.InstalledAppsScreen
@@ -150,6 +152,7 @@ private object Routes {
     const val Lan = "lan"
     const val Apps = "apps"
     const val Tasks = "tasks"
+    const val Downloads = "downloads"
 
     fun browser(mode: BrowserMode) = "browser/${mode.name}"
 }
@@ -349,6 +352,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         onOpenExtract = { nav.navigate(Routes.browser(BrowserMode.Archive)) },
                         onOpenBackupApps = { nav.navigate(Routes.Apps) { launchSingleTop = true } },
                         onOpenLan = { nav.navigate(Routes.Lan) { launchSingleTop = true } },
+                        onOpenDownloads = { nav.navigate(Routes.Downloads) { launchSingleTop = true } },
                         onOpenArchive = { archiveSheetPath = it },
                     )
                 }
@@ -371,6 +375,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                         },
                         onOpenBatchScreen = { batchSheetOpen = true },
                         onOpenLan = { nav.navigate(Routes.Lan) },
+                        onOpenDownloads = { nav.navigate(Routes.Downloads) },
                     )
                 }
                 composable(Routes.Settings) {
@@ -391,6 +396,15 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 composable(Routes.ThemePicker) { ThemeScreen(viewModel = viewModel) { nav.popBackStack() } }
                 composable(Routes.Lan) { LanTransferScreen { nav.popBackStack() } }
                 composable(Routes.Apps) { InstalledAppsScreen { nav.popBackStack() } }
+                composable(Routes.Downloads) {
+                    DownloadManagerScreen(
+                        onBack = { nav.popBackStack() },
+                        onOpenDownloadsFolder = {
+                            BrowseRequests.pending = BrowseRequest("Downloads", null)
+                            openFilesTab(nav)
+                        },
+                    )
+                }
             }
         }
 
@@ -640,7 +654,7 @@ private fun isAnyBackgroundWorkActive(viewModel: CronosViewModel): Boolean {
     val lanSrv = LanShare.status.value
     val lanAct = LanShare.activity.value
     return ext.running || ext.paused || batch.running || transfer != null || comp != null ||
-        cache?.running == true || lanTx.active || lanAct.activeTransfer != null || lanSrv.running
+        cache?.running == true || lanTx.active || lanAct.activeTransfer != null || lanSrv.running || DownloadManager.hasActiveDownloads
 }
 
 /**
@@ -728,9 +742,10 @@ private fun CronosBottomNavHost(
     val cacheProgress by CacheCleaner.progress.collectAsState()
     val lanTransferState by LanTransferManager.state.collectAsState()
     val lanServerActivity by LanShare.activity.collectAsState()
+    val downloadSummary by DownloadManager.summary.collectAsState()
     val hasActiveTasks = extraction.running || extraction.paused || batchState.running ||
         activeTransfer != null || activeCompression != null || cacheProgress?.running == true ||
-        lanTransferState.active || lanServerActivity.activeTransfer != null
+        lanTransferState.active || lanServerActivity.activeTransfer != null || downloadSummary.hasActiveWork
 
     BottomNav(
         selected = selected,
