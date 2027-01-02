@@ -182,6 +182,26 @@ class DownloadIntentActivity : ComponentActivity() {
     }
 
     companion object {
+        internal fun extractDownloadUrl(intent: Intent?): String? {
+            if (intent == null) return null
+            intent.dataString?.trim()?.takeIf(DownloadFilenameResolver::isValidHttpUrl)?.let { return it }
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.let { shared ->
+                DownloadFilenameResolver.extractValidUrlFromText(shared)?.let { return it }
+            }
+            for (key in listOf("extra_url", "url", "download_url", "link", "android.intent.extra.URL")) {
+                intent.getStringExtra(key)?.trim()?.takeIf(DownloadFilenameResolver::isValidHttpUrl)?.let { return it }
+            }
+            val clip = intent.clipData
+            if (clip != null && clip.itemCount > 0) {
+                val item = clip.getItemAt(0)
+                item.uri?.toString()?.trim()?.takeIf(DownloadFilenameResolver::isValidHttpUrl)?.let { return it }
+                item.text?.toString()?.let { txt ->
+                    DownloadFilenameResolver.extractValidUrlFromText(txt)?.let { return it }
+                }
+            }
+            return null
+        }
+
         internal fun extractHeadersFromIntent(intent: Intent): Map<String, String> {
             val headers = linkedMapOf<String, String>()
             // 1. Standard browser headers Bundle (Chrome / Soul / Samsung Internet / Custom Tabs)
@@ -225,15 +245,7 @@ class DownloadIntentActivity : ComponentActivity() {
 
     private fun parseIncomingIntent(intent: Intent?): DownloadRequestSpec? {
         if (intent == null) return null
-        val url: String? = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString?.takeIf(DownloadFilenameResolver::isValidHttpUrl)
-            Intent.ACTION_SEND -> {
-                val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-                DownloadFilenameResolver.extractValidUrlFromText(shared)
-            }
-            else -> null
-        }
-        if (url == null) return null
+        val url = extractDownloadUrl(intent) ?: return null
 
         val rawName = intent.getStringExtra("extra_filename")
             ?: intent.getStringExtra("filename")
