@@ -7,6 +7,7 @@ import com.cronosmanager.app.ui.components.MotionPrefs
 import com.cronosmanager.app.ui.components.CronosMotion
 import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.download.DownloadManager
+import com.cronosmanager.app.download.DownloadNavigationBridge
 import com.cronosmanager.app.lan.LanShare
 import com.cronosmanager.app.lan.LanTransferManager
 import com.cronosmanager.app.ui.components.LocalChromeVisibilityHost
@@ -171,6 +172,7 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
     val appContext = LocalContext.current
     remember { AppPrefs.load(appContext) }
     val pendingExternalArchive by ExternalArchiveBridge.pendingArchive.collectAsState()
+    val pendingDownloadsSeq by DownloadNavigationBridge.requestSeq.collectAsState()
     val animateNav = MotionPrefs.enabled
     val nav = rememberNavController()
     var archiveSheetPath by remember { mutableStateOf<String?>(null) }
@@ -230,6 +232,11 @@ fun CronosApp(viewModel: CronosViewModel = viewModel()) {
                 snackbar.showSnackbar(exitHint, duration = SnackbarDuration.Short)
             }
         }
+    }
+
+    LaunchedEffect(pendingDownloadsSeq) {
+        if (!DownloadNavigationBridge.consumeIfPending(pendingDownloadsSeq)) return@LaunchedEffect
+        nav.navigate(Routes.Downloads) { launchSingleTop = true }
     }
 
     LaunchedEffect(pendingExternalArchive) {
