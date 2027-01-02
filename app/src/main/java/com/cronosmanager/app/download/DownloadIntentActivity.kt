@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.StatFs
 import androidx.activity.ComponentActivity
@@ -13,7 +14,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,14 +36,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,15 +62,11 @@ import com.cronosmanager.app.ui.components.NativeWindowBlur
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.SheetOverlayHost
-import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.WindowBlurTier
 import com.cronosmanager.app.ui.components.bounceClick
-import com.cronosmanager.app.ui.components.glassHairlineColor
-import com.cronosmanager.app.ui.components.glassTrackColor
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
-import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.theme.Warning
@@ -96,11 +90,10 @@ private data class IncomingDownloadRequest(
 )
 
 /**
- * Floating translucent hardware-blurred download confirmation popup for external browser
- * ACTION_VIEW / ACTION_SEND handoffs — matches QuickExtractActivity's smoked-glass blur
- * (AOSP Cross-Window Blur + Samsung One UI SemBlurInfo) without opening full Cronos Manager.
+ * Floating translucent hardware-blurred download confirmation popup for Soul Browser and other
+ * Android browsers (ACTION_VIEW / ACTION_SEND) — matches QuickExtractActivity's smoked-glass blur.
  *
- * Treats all incoming intent metadata as untrusted; never logs cookies or auth headers.
+ * Shows only: Filename, File size + Free space, Destination (remembers last folder), Download, Cancel.
  */
 class DownloadIntentActivity : ComponentActivity() {
     private val blurTierState = mutableStateOf(WindowBlurTier.None)
@@ -188,6 +181,48 @@ class DownloadIntentActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    companion object {
+        internal fun extractHeadersFromIntent(intent: Intent): Map<String, String> {
+            val headers = linkedMapOf<String, String>()
+            // 1. Standard browser headers Bundle (Chrome / Soul / Samsung Internet / Custom Tabs)
+            val bundleHeaders: Bundle? = intent.getBundleExtra("com.android.browser.headers")
+                ?: intent.getBundleExtra("extra_headers")
+                ?: intent.getBundleExtra("headers")
+            bundleHeaders?.keySet()?.forEach { key ->
+                val value = bundleHeaders.getString(key)?.trim()
+                if (!value.isNullOrEmpty()) {
+                    headers[key] = value
+                }
+            }
+            // 2. Flat string extras used by external-downloader integrations
+            intent.getStringExtra("User-Agent")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { headers.putIfAbsent("User-Agent", it) }
+            intent.getStringExtra("user_agent")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { headers.putIfAbsent("User-Agent", it) }
+            intent.getStringExtra("Referer")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { headers.putIfAbsent("Referer", it) }
+            intent.getStringExtra("extra_referer")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { headers.putIfAbsent("Referer", it) }
+            intent.getStringExtra("Cookie")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { headers.putIfAbsent("Cookie", it) }
+            intent.getStringExtra("cookies")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { headers.putIfAbsent("Cookie", it) }
+
+            // 3. Android EXTRA_REFERRER / EXTRA_REFERRER_NAME
+            val refUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_REFERRER, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_REFERRER)
+            }
+            val refStr = refUri?.toString() ?: intent.getStringExtra(Intent.EXTRA_REFERRER_NAME)
+            if (!refStr.isNullOrBlank() && DownloadFilenameResolver.isValidHttpUrl(refStr)) {
+                headers.putIfAbsent("Referer", refStr)
+            }
+            return headers
+        }
+    }
+
     private fun parseIncomingIntent(intent: Intent?): DownloadRequestSpec? {
         if (intent == null) return null
         val url: String? = when (intent.action) {
@@ -205,16 +240,11 @@ class DownloadIntentActivity : ComponentActivity() {
             ?: intent.getStringExtra("android.intent.extra.TITLE")
         val safeName = rawName?.let(DownloadFilenameResolver::sanitize)?.takeIf { it.isNotBlank() }
 
-        val headers = linkedMapOf<String, String>()
-        intent.getStringExtra("User-Agent")?.takeIf { it.isNotBlank() }?.let { headers["User-Agent"] = it }
-        intent.getStringExtra("Referer")?.takeIf { it.isNotBlank() }?.let { headers["Referer"] = it }
-        intent.getStringExtra("Cookie")?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
-
         return DownloadRequestSpec(
             url = url,
             suggestedFileName = safeName ?: DownloadFilenameResolver.resolve(url = url, mimeType = intent.type),
-            mimeType = intent.type?.takeIf { it != "text/plain" },
-            headers = headers,
+            mimeType = intent.type?.takeIf { it != "text/plain" && it != "*/*" },
+            headers = extractHeadersFromIntent(intent),
         )
     }
 }
@@ -226,22 +256,27 @@ private fun DownloadPopupSheet(
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
+    val settings = DownloadSettings.state.value
     var fileName by remember(spec) { mutableStateOf(spec.suggestedFileName.orEmpty()) }
     var userEditedName by remember(spec) { mutableStateOf(false) }
-    var destinationDir by remember(spec) { mutableStateOf(spec.destinationDir ?: DownloadManager.defaultDownloadDir()) }
-    var connections by remember(spec) { mutableIntStateOf(spec.maxConnections.coerceIn(1, 16)) }
-    var wifiOnly by remember(spec) { mutableStateOf(spec.wifiOnly) }
+    var destinationDir by remember(spec) {
+        mutableStateOf(
+            spec.destinationDir?.takeIf { it.isNotBlank() }
+                ?: settings.defaultFolder.takeIf { it.isNotBlank() }
+                ?: DownloadManager.defaultDownloadDir(),
+        )
+    }
     var probing by remember(spec) { mutableStateOf(true) }
     var probeResult by remember(spec) { mutableStateOf<ProbeResult?>(null) }
     var freeBytes by remember(destinationDir) { mutableStateOf<Long?>(null) }
     var conflictItem by remember { mutableStateOf<DownloadItem?>(null) }
-    var pendingStartImmediately by remember { mutableStateOf(true) }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
             destinationDir = uri.toString()
+            DownloadSettings.rememberFolder(destinationDir)
         }
     }
 
@@ -269,17 +304,17 @@ private fun DownloadPopupSheet(
         }
     }
 
-    fun submitDownload(startImmediately: Boolean, overrideName: String? = null, overwriteId: String? = null) {
+    fun submitDownload(overrideName: String? = null, overwriteId: String? = null) {
         val chosenName = (overrideName ?: fileName).trim().ifBlank { "download.bin" }
+        DownloadSettings.rememberFolder(destinationDir)
         val finalSpec = DownloadRequestSpec(
             url = spec.url,
             suggestedFileName = chosenName,
             destinationDir = destinationDir,
             mimeType = probeResult?.mimeType ?: spec.mimeType,
-            maxConnections = connections,
-            wifiOnly = wifiOnly,
+            wifiOnly = settings.wifiOnly,
             headers = spec.headers,
-            startImmediately = startImmediately,
+            startImmediately = true,
         )
         if (overwriteId != null) {
             DownloadManager.enqueueOverwrite(overwriteId, finalSpec)
@@ -288,7 +323,6 @@ private fun DownloadPopupSheet(
         }
         val dup = DownloadManager.findExistingConflict(spec.url, chosenName, destinationDir)
         if (dup != null && overrideName == null) {
-            pendingStartImmediately = startImmediately
             conflictItem = dup
             return
         }
@@ -306,29 +340,12 @@ private fun DownloadPopupSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Download File",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                )
-                val resumeLabel = when {
-                    probing -> "Checking…"
-                    probeResult?.supportsRange == true -> "Resume: Yes"
-                    else -> "Resume: No"
-                }
-                val resumeColor = when {
-                    probing -> CronosCyan
-                    probeResult?.supportsRange == true -> Success
-                    else -> Warning
-                }
-                StatusPill(text = resumeLabel, color = resumeColor)
-            }
+            Text(
+                text = "Download File",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
 
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -359,7 +376,8 @@ private fun DownloadPopupSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val sizeText = probeResult?.totalBytes?.takeIf { it > 0L }?.let(::formatBytes) ?: "Unknown size"
+                        val sizeText = probeResult?.totalBytes?.takeIf { it > 0L }?.let(::formatBytes)
+                            ?: if (probing) "Checking size…" else "Unknown size"
                         val freeText = freeBytes?.let { " · Free ${formatBytes(it)}" }.orEmpty()
                         Text(
                             text = "$sizeText$freeText",
@@ -414,54 +432,17 @@ private fun DownloadPopupSheet(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Segments: ${connections}x", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 4, 8, 16).forEach { count ->
-                        val active = connections == count
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) CronosBlue.copy(alpha = 0.25f) else glassTrackColor(0.08f))
-                                .border(0.8.dp, if (active) CronosCyan else glassHairlineColor(0.10f), RoundedCornerShape(10.dp))
-                                .bounceClick { connections = count }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text("${count}x", style = MaterialTheme.typography.labelMedium, color = if (active) TextPrimary else TextSecondary)
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SecondaryButton(
-                    text = "Add",
-                    modifier = Modifier.weight(0.85f),
-                    onClick = { submitDownload(startImmediately = false) },
-                )
                 SecondaryButton(
                     text = "Cancel",
-                    modifier = Modifier.weight(0.85f),
+                    modifier = Modifier.weight(0.9f),
                     onClick = onDismiss,
                 )
                 PrimaryButton(
-                    text = "Start",
+                    text = "Download",
                     modifier = Modifier.weight(1.1f),
-                    onClick = { submitDownload(startImmediately = true) },
+                    onClick = { submitDownload() },
                 )
             }
         }
@@ -478,15 +459,14 @@ private fun DownloadPopupSheet(
                     DuplicateResolution.DO_NOTHING -> onDismiss()
                     DuplicateResolution.NUMBERED_DUPLICATE -> {
                         val numbered = DownloadManager.nextNumberedFileName(fileName.ifBlank { existing.fileName }, destinationDir)
-                        submitDownload(startImmediately = pendingStartImmediately, overrideName = numbered)
+                        submitDownload(overrideName = numbered)
                     }
                     DuplicateResolution.RENAME_AND_DOWNLOAD -> {
-                        val numbered = DownloadManager.nextNumberedFileName(fileName.ifBlank { existing.fileName }, destinationDir)
-                        fileName = numbered
+                        fileName = DownloadManager.nextNumberedFileName(fileName.ifBlank { existing.fileName }, destinationDir)
                         userEditedName = true
                     }
                     DuplicateResolution.OVERWRITE_EXISTING -> {
-                        submitDownload(startImmediately = pendingStartImmediately, overwriteId = existing.id)
+                        submitDownload(overwriteId = existing.id)
                     }
                     DuplicateResolution.OPEN_EXISTING -> {
                         openDownloadItem(context, existing)

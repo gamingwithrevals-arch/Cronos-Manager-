@@ -177,6 +177,7 @@ class DownloadService : Service() {
         const val CHANNEL_ID = "cronos_downloads"
         const val ONGOING_NOTIF_ID = 4501
         const val ALERT_NOTIF_ID = 4502
+        const val COMPLETE_NOTIF_ID = 4503
         const val ACTION_PAUSE_ALL = "com.cronosmanager.app.download.ACTION_PAUSE_ALL"
         const val ACTION_RESUME_ALL = "com.cronosmanager.app.download.ACTION_RESUME_ALL"
 
@@ -202,6 +203,28 @@ class DownloadService : Service() {
             runCatching {
                 context.startForegroundService(Intent(context, DownloadService::class.java))
             }
+        }
+
+        fun postCompletedNotification(context: Context, fileName: String) {
+            if (!DownloadSettings.state.value.notificationsEnabled) return
+            ensureChannels(context)
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            val openIntent = PendingIntent.getActivity(
+                context,
+                4504,
+                Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                .setContentTitle("Download complete")
+                .setContentText(fileName)
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .build()
+            nm.notify(COMPLETE_NOTIF_ID, notif)
         }
 
         fun stop(context: Context) {

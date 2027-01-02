@@ -64,6 +64,7 @@ object DownloadManager {
         if (initialized) return
         val ctx = context.applicationContext
         appContext = ctx
+        DownloadSettings.load(ctx)
         val stateDir = File(ctx.filesDir, "downloads").apply { mkdirs() }
         val stageDir = File(ctx.filesDir, "download-staging").apply { mkdirs() }
         stagingDir = stageDir
@@ -353,7 +354,8 @@ object DownloadManager {
             val toLaunch = mutableListOf<DownloadItem>()
             stateMutex.withLock {
                 val runningCount = activeJobs.size
-                val slots = (maxConcurrentDownloads - runningCount).coerceAtLeast(0)
+                val limit = DownloadSettings.state.value.maxSimultaneousDownloads.coerceIn(1, 5)
+                val slots = (limit - runningCount).coerceAtLeast(0)
                 if (slots > 0) {
                     val queued = _items.value
                         .filter { it.status == DownloadStatus.QUEUED }
@@ -377,7 +379,7 @@ object DownloadManager {
         val stageDir = stagingDir ?: File(context.filesDir, "download-staging").apply { mkdirs() }
         val job = scope.launch {
             try {
-                engine.executeDownload(
+                val result = engine.executeDownload(
                     context = context,
                     initialItem = item,
                     stagingDir = stageDir,
@@ -394,6 +396,9 @@ object DownloadManager {
                         _summary.update { it.copy(totalSpeedBps = sumSpeed) }
                     },
                 )
+                if (result.status == DownloadStatus.COMPLETED && DownloadSettings.state.value.notificationsEnabled) {
+                    DownloadService.postCompletedNotification(context, result.fileName)
+                }
             } finally {
                 activeJobs.remove(item.id)
                 _progressMap.update { it - item.id }
@@ -430,6 +435,36 @@ object DownloadManager {
         runCatching { ds.save(_items.value) }
     }
 
+    private fun resumeTransientFailures(context: Context) {
+        scope.launch {
+            var changed = false
+            stateMutex.withLock {
+                _items.value = _items.value.map { item ->
+                    val transient = item.status == DownloadStatus.FAILED &&
+                        item.errorCode in listOf(
+                            DownloadErrorCode.OFFLINE,
+                            DownloadErrorCode.NETWORK_ERROR,
+                            DownloadErrorCode.TIMEOUT,
+                        )
+                    if (transient) {
+                        changed = true
+                        item.copy(
+                            status = DownloadStatus.QUEUED,
+                            errorCode = null,
+                            errorMessage = null,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    } else item
+                }
+                if (changed) {
+                    recomputeSummaryLocked()
+                    persistLocked()
+                }
+            }
+            if (changed) scheduleNext(context)
+        }
+    }
+
     private fun syncServiceState() {
         val ctx = appContext ?: return
         if (activeJobs.isEmpty() && !_summary.value.hasActiveWork) {
@@ -444,6 +479,12 @@ object DownloadManager {
 
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (DownloadSettings.state.value.autoRetryAndResume) {
+                        resumeTransientFailures(context)
+                    }
+                }
+
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     val unmetered = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     val changed = unmetered != isUnmeteredNetwork
