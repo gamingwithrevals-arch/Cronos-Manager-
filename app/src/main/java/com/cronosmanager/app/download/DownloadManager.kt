@@ -1,0 +1,377 @@
+package com.cronosmanager.app.download
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Environment
+import com.cronosmanager.app.data.SafStorage
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Authoritative Kotlin singleton owning Cronos Download Manager state, queue scheduling,
+ * Wi-Fi-only connectivity monitoring, and DownloadService lifecycle coordination.
+ */
+object DownloadManager {
+    private const val DEFAULT_MAX_CONCURRENT = 3
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val stateMutex = Mutex()
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val engine = SegmentedDownloadEngine()
+
+    @Volatile
+    private var appContext: Context? = null
+    @Volatile
+    private var store: DownloadStore? = null
+    @Volatile
+    private var stagingDir: File? = null
+    @Volatile
+    private var initialized = false
+    @Volatile
+    private var maxConcurrentDownloads = DEFAULT_MAX_CONCURRENT
+    @Volatile
+    private var isUnmeteredNetwork = true
+
+    private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
+    val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
+
+    private val _progressMap = MutableStateFlow<Map<String, DownloadProgressSnapshot>>(emptyMap())
+    val progressMap: StateFlow<Map<String, DownloadProgressSnapshot>> = _progressMap.asStateFlow()
+
+    private val _summary = MutableStateFlow(DownloadSummaryState())
+    val summary: StateFlow<DownloadSummaryState> = _summary.asStateFlow()
+
+    val hasActiveDownloads: Boolean
+        get() = _summary.value.hasActiveWork
+
+    fun init(context: Context) {
+        if (initialized) return
+        val ctx = context.applicationContext
+        appContext = ctx
+        val stateDir = File(ctx.filesDir, "downloads").apply { mkdirs() }
+        val stageDir = File(ctx.filesDir, "download-staging").apply { mkdirs() }
+        stagingDir = stageDir
+        val ds = DownloadStore(stateDir, stageDir)
+        store = ds
+        initialized = true
+
+        registerNetworkMonitor(ctx)
+        scope.launch {
+            val loaded = ds.loadAndReconcile()
+            stateMutex.withLock {
+                _items.value = loaded
+                recomputeSummaryLocked()
+            }
+        }
+    }
+
+    fun defaultDownloadDir(): String {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        return dir?.absolutePath ?: File(Environment.getExternalStorageDirectory(), "Download").absolutePath
+    }
+
+    fun findDuplicate(url: String, destinationDir: String): DownloadItem? {
+        val normalized = url.trim()
+        return _items.value.firstOrNull {
+            it.url.trim() == normalized &&
+                it.destinationDir == destinationDir &&
+                it.status != DownloadStatus.CANCELLED
+        }
+    }
+
+    fun enqueue(spec: DownloadRequestSpec): DownloadItem? {
+        val ctx = appContext ?: return null
+        if (!DownloadFilenameResolver.isValidHttpUrl(spec.url)) return null
+
+        val dest = spec.destinationDir?.takeIf { it.isNotBlank() } ?: defaultDownloadDir()
+        val isSaf = SafStorage.isSaf(dest)
+        val initialName = DownloadFilenameResolver.resolve(
+            url = spec.url,
+            mimeType = spec.mimeType,
+            userProvidedName = spec.suggestedFileName,
+        )
+        val item = DownloadItem(
+            id = UUID.randomUUID().toString(),
+            url = spec.url.trim(),
+            finalUrl = spec.url.trim(),
+            fileName = initialName,
+            destinationDir = dest,
+            isSafDestination = isSaf,
+            mimeType = spec.mimeType,
+            maxConnections = spec.maxConnections.coerceIn(1, 16),
+            wifiOnly = spec.wifiOnly,
+            expectedSha256 = spec.expectedSha256?.trim()?.takeIf { it.isNotEmpty() },
+            requestHeaders = spec.headers,
+            status = if (spec.startImmediately) DownloadStatus.QUEUED else DownloadStatus.PAUSED,
+        )
+
+        scope.launch {
+            stateMutex.withLock {
+                _items.value = listOf(item) + _items.value
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            if (spec.startImmediately) {
+                scheduleNext(ctx)
+            }
+        }
+        return item
+    }
+
+    fun pause(id: String) {
+        scope.launch {
+            activeJobs.remove(id)?.cancel()
+            stateMutex.withLock {
+                updateItemLocked(id) {
+                    if (it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.PROBING || it.status == DownloadStatus.QUEUED) {
+                        it.copy(status = DownloadStatus.PAUSED, updatedAtMs = System.currentTimeMillis())
+                    } else it
+                }
+                _progressMap.update { it - id }
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            syncServiceState()
+        }
+    }
+
+    fun resume(id: String) {
+        val ctx = appContext ?: return
+        scope.launch {
+            stateMutex.withLock {
+                updateItemLocked(id) {
+                    if (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) {
+                        it.copy(
+                            status = DownloadStatus.QUEUED,
+                            errorCode = null,
+                            errorMessage = null,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    } else it
+                }
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            scheduleNext(ctx)
+        }
+    }
+
+    fun retry(id: String) = resume(id)
+
+    fun pauseAll() {
+        scope.launch {
+            val jobs = activeJobs.values.toList()
+            activeJobs.clear()
+            jobs.forEach { it.cancel() }
+            stateMutex.withLock {
+                _items.value = _items.value.map {
+                    if (it.isActive || it.status == DownloadStatus.QUEUED) {
+                        it.copy(status = DownloadStatus.PAUSED, updatedAtMs = System.currentTimeMillis())
+                    } else it
+                }
+                _progressMap.value = emptyMap()
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            syncServiceState()
+        }
+    }
+
+    /**
+     * Non-blocking pause invoked from DownloadService.onTimeout() so the FGS stops promptly
+     * within Android 15's deadline without blocking the main thread on disk I/O.
+     */
+    fun pauseAllNonBlocking() {
+        val jobs = activeJobs.values.toList()
+        activeJobs.clear()
+        jobs.forEach { it.cancel() }
+        scope.launch {
+            stateMutex.withLock {
+                _items.value = _items.value.map {
+                    if (it.isActive || it.status == DownloadStatus.QUEUED) {
+                        it.copy(status = DownloadStatus.PAUSED, updatedAtMs = System.currentTimeMillis())
+                    } else it
+                }
+                _progressMap.value = emptyMap()
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+        }
+    }
+
+    fun resumeAll() {
+        val ctx = appContext ?: return
+        scope.launch {
+            stateMutex.withLock {
+                _items.value = _items.value.map {
+                    if (it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED) {
+                        it.copy(
+                            status = DownloadStatus.QUEUED,
+                            errorCode = null,
+                            errorMessage = null,
+                            updatedAtMs = System.currentTimeMillis(),
+                        )
+                    } else it
+                }
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            scheduleNext(ctx)
+        }
+    }
+
+    fun cancel(id: String, deletePartial: Boolean = true) {
+        scope.launch {
+            activeJobs.remove(id)?.cancel()
+            var removed: DownloadItem? = null
+            stateMutex.withLock {
+                removed = _items.value.firstOrNull { it.id == id }
+                _items.value = _items.value.filterNot { it.id == id }
+                _progressMap.update { it - id }
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+            if (deletePartial) {
+                removed?.let { item ->
+                    item.stagingPath?.let { runCatching { File(it).delete() } }
+                    if (!item.isSafDestination) {
+                        runCatching { File(item.destinationDir, "${item.fileName}.cronospart").delete() }
+                    }
+                }
+            }
+            syncServiceState()
+        }
+    }
+
+    fun clearCompleted() {
+        scope.launch {
+            stateMutex.withLock {
+                _items.value = _items.value.filterNot { it.status == DownloadStatus.COMPLETED }
+                recomputeSummaryLocked()
+                persistLocked()
+            }
+        }
+    }
+
+    private fun scheduleNext(context: Context) {
+        scope.launch {
+            val toLaunch = mutableListOf<DownloadItem>()
+            stateMutex.withLock {
+                val runningCount = activeJobs.size
+                val slots = (maxConcurrentDownloads - runningCount).coerceAtLeast(0)
+                if (slots > 0) {
+                    val queued = _items.value
+                        .filter { it.status == DownloadStatus.QUEUED }
+                        .filter { !it.wifiOnly || isUnmeteredNetwork }
+                        .sortedByDescending { it.priority }
+                        .take(slots)
+                    toLaunch.addAll(queued)
+                }
+            }
+
+            if (toLaunch.isNotEmpty()) {
+                DownloadService.startSafely(context)
+                toLaunch.forEach { startWorker(context, it) }
+            }
+            syncServiceState()
+        }
+    }
+
+    private fun startWorker(context: Context, item: DownloadItem) {
+        if (activeJobs.containsKey(item.id)) return
+        val stageDir = stagingDir ?: File(context.filesDir, "download-staging").apply { mkdirs() }
+        val job = scope.launch {
+            try {
+                engine.executeDownload(
+                    context = context,
+                    initialItem = item,
+                    stagingDir = stageDir,
+                    onStateChanged = { updated ->
+                        stateMutex.withLock {
+                            updateItemLocked(updated.id) { updated }
+                            recomputeSummaryLocked()
+                            persistLocked()
+                        }
+                    },
+                    onProgress = { snap ->
+                        _progressMap.update { it + (snap.id to snap) }
+                        val sumSpeed = _progressMap.value.values.sumOf { it.speedBps }
+                        _summary.update { it.copy(totalSpeedBps = sumSpeed) }
+                    },
+                )
+            } finally {
+                activeJobs.remove(item.id)
+                _progressMap.update { it - item.id }
+                scheduleNext(context)
+            }
+        }
+        activeJobs[item.id] = job
+    }
+
+    private fun updateItemLocked(id: String, transform: (DownloadItem) -> DownloadItem) {
+        _items.value = _items.value.map { if (it.id == id) transform(it) else it }
+    }
+
+    private fun recomputeSummaryLocked() {
+        val list = _items.value
+        val active = list.count { it.isActive }
+        val queued = list.count { it.status == DownloadStatus.QUEUED }
+        val paused = list.count { it.status == DownloadStatus.PAUSED }
+        val failed = list.count { it.status == DownloadStatus.FAILED }
+        val completed = list.count { it.status == DownloadStatus.COMPLETED }
+        val speed = if (active > 0) _progressMap.value.values.sumOf { it.speedBps } else 0L
+        _summary.value = DownloadSummaryState(
+            activeCount = active,
+            queuedCount = queued,
+            pausedCount = paused,
+            failedCount = failed,
+            completedCount = completed,
+            totalSpeedBps = speed,
+        )
+    }
+
+    private suspend fun persistLocked() {
+        val ds = store ?: return
+        runCatching { ds.save(_items.value) }
+    }
+
+    private fun syncServiceState() {
+        val ctx = appContext ?: return
+        if (activeJobs.isEmpty() && !_summary.value.hasActiveWork) {
+            DownloadService.stop(ctx)
+        }
+    }
+
+    private fun registerNetworkMonitor(context: Context) {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        isUnmeteredNetwork = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    val unmetered = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    val changed = unmetered != isUnmeteredNetwork
+                    isUnmeteredNetwork = unmetered
+                    if (changed && unmetered) {
+                        scheduleNext(context)
+                    }
+                }
+            })
+        }
+    }
+}
