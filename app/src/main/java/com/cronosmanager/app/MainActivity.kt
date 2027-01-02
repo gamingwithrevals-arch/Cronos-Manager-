@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.cronosmanager.app.data.AppIconManager
 import com.cronosmanager.app.data.VolumeMonitor
+import com.cronosmanager.app.download.DownloadNavigationBridge
+import com.cronosmanager.app.download.DownloadService
 import com.cronosmanager.app.ui.CronosApp
 import com.cronosmanager.app.ui.screens.BrowseRequest
 import com.cronosmanager.app.ui.screens.BrowseRequests
@@ -49,7 +51,18 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+        if (intent == null) return
+        if (intent.action == DownloadService.ACTION_OPEN_DOWNLOADS ||
+            intent.getBooleanExtra(DownloadService.EXTRA_OPEN_DOWNLOADS, false)
+        ) {
+            intent.removeExtra(DownloadService.EXTRA_OPEN_DOWNLOADS)
+            if (intent.action == DownloadService.ACTION_OPEN_DOWNLOADS) {
+                intent.action = null
+            }
+            DownloadNavigationBridge.requestOpen()
+            return
+        }
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             val volumes = VolumeMonitor.listRemovableVolumes(this)
             val usbVol = volumes.firstOrNull { it.isUsb } ?: volumes.firstOrNull()
             BrowseRequests.pending = BrowseRequest(folder = usbVol?.path)
