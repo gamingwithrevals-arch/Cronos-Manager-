@@ -152,17 +152,6 @@ gradle.taskGraph.whenReady {
     }
 }
 
-configurations.configureEach {
-    resolutionStrategy {
-        force(
-            "org.jetbrains.kotlin:kotlin-stdlib:2.0.21",
-            "org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.0.21",
-            "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.0.21",
-            "com.squareup.okhttp3:okhttp:4.12.0",
-        )
-    }
-}
-
 dependencies {
     implementation("org.tukaani:xz:1.10")
     implementation("org.apache.commons:commons-compress:1.27.1")
@@ -182,8 +171,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.commons.net)
     implementation(libs.okhttp)
-    implementation(libs.play.services.cronet)
-    implementation(libs.cronet.okhttp)
     implementation(libs.rikka.shizuku.api)
     implementation(libs.rikka.shizuku.provider)
 
