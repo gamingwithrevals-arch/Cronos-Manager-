@@ -287,8 +287,14 @@
         </service>
         <activity
             android:name=".download.DownloadIntentActivity"
+            android:allowTaskReparenting="false"
+            android:autoRemoveFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
+            android:excludeFromRecents="true"
             android:exported="true"
-            android:theme="@style/Theme.CronosManager">
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.CronosManager.Transparent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
