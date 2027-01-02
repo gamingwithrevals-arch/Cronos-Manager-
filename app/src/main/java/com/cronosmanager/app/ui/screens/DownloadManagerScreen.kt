@@ -938,12 +938,11 @@ private fun DownloadSettingsSheet(onDismiss: () -> Unit) {
             if (showAdvanced) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Benchmark transport", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                    Text("Auto (OkHttp) is default; Cronet falls back automatically if unavailable", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Text("OkHttp dual-pool (HTTP/1.1 multi-socket for large files)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val modes = listOf(
                             TransportMode.AUTO_OKHTTP to "Auto",
                             TransportMode.OKHTTP_HTTP1 to "HTTP/1.1",
-                            TransportMode.EXPERIMENTAL_CRONET to "Cronet",
                         )
                         modes.forEach { (mode, label) ->
                             val active = settings.transportMode == mode
