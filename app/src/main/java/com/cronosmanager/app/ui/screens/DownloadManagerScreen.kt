@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +48,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,6 +66,7 @@ import com.cronosmanager.app.download.DownloadItem
 import com.cronosmanager.app.download.DownloadManager
 import com.cronosmanager.app.download.DownloadProgressSnapshot
 import com.cronosmanager.app.download.DownloadRequestSpec
+import com.cronosmanager.app.download.DownloadSettings
 import com.cronosmanager.app.download.DownloadStatus
 import com.cronosmanager.app.download.DuplicateDownloadSheet
 import com.cronosmanager.app.download.DuplicateResolution
@@ -74,7 +77,6 @@ import com.cronosmanager.app.ui.components.GlassCard
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.ScreenHeader
 import com.cronosmanager.app.ui.components.SecondaryButton
-import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.components.glassHairlineColor
 import com.cronosmanager.app.ui.components.glassTrackColor
@@ -90,7 +92,6 @@ import com.cronosmanager.app.util.formatDuration
 
 private enum class DownloadFilter(val label: String) {
     Active("Active"),
-    Queued("Queued"),
     Completed("Done"),
     Failed("Failed"),
 }
@@ -105,12 +106,14 @@ fun DownloadManagerScreen(
     val summary by DownloadManager.summary.collectAsState()
     var filter by remember { mutableStateOf(DownloadFilter.Active) }
     var showAddSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var updateLinkTarget by remember { mutableStateOf<DownloadItem?>(null) }
 
     val filtered = remember(allItems, filter) {
         when (filter) {
-            DownloadFilter.Active -> allItems.filter { it.isActive || it.status == DownloadStatus.PAUSED }
-            DownloadFilter.Queued -> allItems.filter { it.status == DownloadStatus.QUEUED }
+            DownloadFilter.Active -> allItems.filter {
+                it.isActive || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PAUSED
+            }
             DownloadFilter.Completed -> allItems.filter { it.status == DownloadStatus.COMPLETED }
             DownloadFilter.Failed -> allItems.filter { it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELLED }
         }
@@ -133,7 +136,7 @@ fun DownloadManagerScreen(
                         "${summary.activeCount} active · ${formatBytes(summary.totalSpeedBps)}/s"
                     summary.activeCount > 0 -> "${summary.activeCount} active"
                     summary.queuedCount > 0 -> "${summary.queuedCount} queued"
-                    else -> "Cronos Download Manager"
+                    else -> "Cronos Downloads"
                 },
                 onBack = onBack,
                 trailing = {
@@ -153,12 +156,6 @@ fun DownloadManagerScreen(
                                 onClick = { DownloadManager.resumeAll() },
                             )
                         }
-                        HeaderIconButton(
-                            icon = Icons.Rounded.FolderOpen,
-                            contentDescription = "Browse Downloads folder",
-                            tint = CronosCyan,
-                            onClick = onOpenDownloadsFolder,
-                        )
                         if (filter == DownloadFilter.Completed && filtered.isNotEmpty()) {
                             HeaderIconButton(
                                 icon = Icons.Rounded.DeleteSweep,
@@ -167,6 +164,18 @@ fun DownloadManagerScreen(
                                 onClick = { DownloadManager.clearCompleted() },
                             )
                         }
+                        HeaderIconButton(
+                            icon = Icons.Rounded.FolderOpen,
+                            contentDescription = "Browse Downloads folder",
+                            tint = CronosCyan,
+                            onClick = onOpenDownloadsFolder,
+                        )
+                        HeaderIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "Download settings",
+                            tint = TextSecondary,
+                            onClick = { showSettingsSheet = true },
+                        )
                         HeaderIconButton(
                             icon = Icons.Rounded.Add,
                             contentDescription = "Add download URL",
@@ -186,8 +195,7 @@ fun DownloadManagerScreen(
                 DownloadFilter.entries.forEach { tab ->
                     val selected = filter == tab
                     val count = when (tab) {
-                        DownloadFilter.Active -> summary.activeCount + summary.pausedCount
-                        DownloadFilter.Queued -> summary.queuedCount
+                        DownloadFilter.Active -> summary.activeCount + summary.queuedCount + summary.pausedCount
                         DownloadFilter.Completed -> summary.completedCount
                         DownloadFilter.Failed -> summary.failedCount
                     }
@@ -235,7 +243,6 @@ fun DownloadManagerScreen(
                         Text(
                             text = when (filter) {
                                 DownloadFilter.Active -> "No active downloads"
-                                DownloadFilter.Queued -> "Queue is empty"
                                 DownloadFilter.Completed -> "No completed downloads"
                                 DownloadFilter.Failed -> "No failed downloads"
                             },
@@ -244,7 +251,7 @@ fun DownloadManagerScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Tap + to add a URL or share a link from any browser",
+                            text = "Tap + to add a link or download directly from your browser",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                         )
@@ -280,6 +287,10 @@ fun DownloadManagerScreen(
         )
     }
 
+    if (showSettingsSheet) {
+        DownloadSettingsSheet(onDismiss = { showSettingsSheet = false })
+    }
+
     val linkTarget = updateLinkTarget
     if (linkTarget != null) {
         UpdateDownloadLinkSheet(
@@ -294,7 +305,6 @@ fun DownloadManagerScreen(
     }
 }
 
-/** Leaf composable collecting live progress strictly for a single download card. */
 @Composable
 private fun DownloadCardLeaf(
     item: DownloadItem,
@@ -338,11 +348,16 @@ private fun DownloadCardLeaf(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                val meta = buildString {
-                    append(formatBytes(downloaded))
-                    if (total > 0L) append(" / ${formatBytes(total)}")
-                    if (speedBps > 0L) append(" · ${formatBytes(speedBps)}/s")
-                    if (etaSec != null && etaSec > 0L) append(" · ${formatDuration(etaSec)}")
+                val meta = when (item.status) {
+                    DownloadStatus.QUEUED -> "Queued"
+                    DownloadStatus.PAUSED -> "Paused · ${formatBytes(downloaded)}" + if (total > 0L) " / ${formatBytes(total)}" else ""
+                    DownloadStatus.FINALIZING -> "Saving file…"
+                    else -> buildString {
+                        append(formatBytes(downloaded))
+                        if (total > 0L) append(" / ${formatBytes(total)}")
+                        if (speedBps > 0L) append(" · ${formatBytes(speedBps)}/s")
+                        if (etaSec != null && etaSec > 0L) append(" · ${formatDuration(etaSec)}")
+                    }
                 }
                 Text(
                     text = item.errorMessage?.takeIf { item.status == DownloadStatus.FAILED } ?: meta,
@@ -439,11 +454,12 @@ private fun AddDownloadSheet(
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val settings = DownloadSettings.state.value
     var url by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf("") }
-    var destinationDir by remember { mutableStateOf(DownloadManager.defaultDownloadDir()) }
-    var connections by remember { mutableIntStateOf(4) }
-    var wifiOnly by remember { mutableStateOf(false) }
+    var destinationDir by remember {
+        mutableStateOf(settings.defaultFolder.takeIf { it.isNotBlank() } ?: DownloadManager.defaultDownloadDir())
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
     var probeResult by remember { mutableStateOf<ProbeResult?>(null) }
     var conflictItem by remember { mutableStateOf<DownloadItem?>(null) }
@@ -453,6 +469,7 @@ private fun AddDownloadSheet(
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
             destinationDir = uri.toString()
+            DownloadSettings.rememberFolder(destinationDir)
         }
     }
 
@@ -481,13 +498,13 @@ private fun AddDownloadSheet(
         }
         val chosenName = (overrideName ?: fileName.trim()).takeIf { it.isNotEmpty() }
             ?: DownloadFilenameResolver.resolve(trimmed, probeResult?.contentDisposition, probeResult?.mimeType)
+        DownloadSettings.rememberFolder(destinationDir)
         val spec = DownloadRequestSpec(
             url = trimmed,
             suggestedFileName = chosenName,
             destinationDir = destinationDir,
             mimeType = probeResult?.mimeType,
-            maxConnections = connections,
-            wifiOnly = wifiOnly,
+            wifiOnly = settings.wifiOnly,
             startImmediately = true,
         )
         if (overwriteId != null) {
@@ -510,25 +527,12 @@ private fun AddDownloadSheet(
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "New Download",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                )
-                probeResult?.let { pr ->
-                    val lbl = buildString {
-                        if (pr.totalBytes > 0L) append("${formatBytes(pr.totalBytes)} · ")
-                        append(if (pr.supportsRange) "Resume: Yes" else "Resume: No")
-                    }
-                    StatusPill(text = lbl, color = if (pr.supportsRange) Success else Warning)
-                }
-            }
+            Text(
+                text = "New Download",
+                style = MaterialTheme.typography.titleMedium,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
             Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = url,
@@ -546,8 +550,7 @@ private fun AddDownloadSheet(
                             .clip(CircleShape)
                             .bounceClick {
                                 val pasted = clipboard.getText()?.text
-                                val extracted = DownloadFilenameResolver.extractValidUrlFromText(pasted) ?: pasted.orEmpty()
-                                url = extracted
+                                url = DownloadFilenameResolver.extractValidUrlFromText(pasted) ?: pasted.orEmpty()
                                 errorText = null
                             },
                         contentAlignment = Alignment.Center,
@@ -565,7 +568,7 @@ private fun AddDownloadSheet(
             OutlinedTextField(
                 value = fileName,
                 onValueChange = { fileName = it },
-                label = { Text("Custom file name (optional)") },
+                label = { Text("File name (optional)") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -590,49 +593,13 @@ private fun AddDownloadSheet(
                 Spacer(Modifier.width(8.dp))
                 SecondaryButton(text = "Folder", onClick = { folderPicker.launch(null) })
             }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Segments: ${connections}x", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1, 4, 8, 16).forEach { count ->
-                        val active = connections == count
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) CronosBlue.copy(alpha = 0.25f) else glassTrackColor(0.08f))
-                                .border(0.8.dp, if (active) CronosCyan else glassHairlineColor(0.10f), RoundedCornerShape(10.dp))
-                                .bounceClick { connections = count }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text("${count}x", style = MaterialTheme.typography.labelMedium, color = if (active) TextPrimary else TextSecondary)
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
-                Switch(checked = wifiOnly, onCheckedChange = { wifiOnly = it })
-            }
             Spacer(Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SecondaryButton(text = "Cancel", modifier = Modifier.weight(1f), onClick = onDismiss)
-                PrimaryButton(
-                    text = "Start",
-                    modifier = Modifier.weight(1f),
-                    onClick = { trySubmit() },
-                )
+                PrimaryButton(text = "Download", modifier = Modifier.weight(1f), onClick = { trySubmit() })
             }
         }
     }
@@ -663,6 +630,181 @@ private fun AddDownloadSheet(
                 }
             },
         )
+    }
+}
+
+/**
+ * Clean 6-setting Download Settings sheet (with collapsed Advanced Diagnostics).
+ */
+@Composable
+private fun DownloadSettingsSheet(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val settings by DownloadSettings.state.collectAsState()
+    var showAdvanced by remember { mutableStateOf(false) }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+            DownloadSettings.rememberFolder(uri.toString())
+        }
+    }
+
+    CronosBottomSheet(onDismissRequest = onDismiss, glow = CronosCyan) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Download Settings",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
+
+            // 1. Maximum simultaneous downloads
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Simultaneous downloads", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 2, 3, 5).forEach { count ->
+                        val active = settings.maxSimultaneousDownloads == count
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) CronosBlue.copy(alpha = 0.25f) else glassTrackColor(0.08f))
+                                .border(0.8.dp, if (active) CronosCyan else glassHairlineColor(0.10f), RoundedCornerShape(10.dp))
+                                .bounceClick { DownloadSettings.update { it.copy(maxSimultaneousDownloads = count) } }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text("$count", style = MaterialTheme.typography.labelMedium, color = if (active) TextPrimary else TextSecondary)
+                        }
+                    }
+                }
+            }
+
+            // 2. Download location
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Download location", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                    Text(
+                        text = SafStorage.locationLabel(
+                            context,
+                            settings.defaultFolder.ifBlank { DownloadManager.defaultDownloadDir() },
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                SecondaryButton(text = "Change", onClick = { folderPicker.launch(null) })
+            }
+
+            // 3. Wi-Fi only
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Wi-Fi only", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Switch(
+                    checked = settings.wifiOnly,
+                    onCheckedChange = { v -> DownloadSettings.update { it.copy(wifiOnly = v) } },
+                )
+            }
+
+            // 4. Automatic retry & resume
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Auto retry & resume", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Switch(
+                    checked = settings.autoRetryAndResume,
+                    onCheckedChange = { v -> DownloadSettings.update { it.copy(autoRetryAndResume = v) } },
+                )
+            }
+
+            // 5. Download notifications
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Download notifications", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Switch(
+                    checked = settings.notificationsEnabled,
+                    onCheckedChange = { v -> DownloadSettings.update { it.copy(notificationsEnabled = v) } },
+                )
+            }
+
+            // 6. Download speed limit
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Speed limit", style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val presets = listOf(
+                        0L to "Unlimited",
+                        2L * 1024L * 1024L to "2 MB/s",
+                        5L * 1024L * 1024L to "5 MB/s",
+                        15L * 1024L * 1024L to "15 MB/s",
+                    )
+                    presets.forEach { (bps, label) ->
+                        val active = settings.speedLimitBps == bps
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) CronosBlue.copy(alpha = 0.25f) else glassTrackColor(0.08f))
+                                .border(0.8.dp, if (active) CronosCyan else glassHairlineColor(0.10f), RoundedCornerShape(10.dp))
+                                .bounceClick { DownloadSettings.update { it.copy(speedLimitBps = bps) } }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) TextPrimary else TextSecondary)
+                        }
+                    }
+                }
+            }
+
+            // Optional hidden Advanced Diagnostics section
+            Text(
+                text = if (showAdvanced) "Hide advanced" else "Advanced",
+                style = MaterialTheme.typography.labelMedium,
+                color = CronosCyan,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .bounceClick { showAdvanced = !showAdvanced }
+                    .padding(vertical = 4.dp),
+            )
+            if (showAdvanced) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Separate TCP connections (HTTP/1.1)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                        Text("Diagnostic toggle for mobile benchmark testing", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    }
+                    Switch(
+                        checked = settings.preferHttp1ForSegments,
+                        onCheckedChange = { v -> DownloadSettings.update { it.copy(preferHttp1ForSegments = v) } },
+                    )
+                }
+            }
+
+            PrimaryButton(text = "Done", modifier = Modifier.fillMaxWidth(), onClick = onDismiss)
+        }
     }
 }
 
