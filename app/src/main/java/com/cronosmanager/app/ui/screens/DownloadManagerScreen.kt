@@ -67,6 +67,7 @@ import com.cronosmanager.app.download.DownloadManager
 import com.cronosmanager.app.download.DownloadProgressSnapshot
 import com.cronosmanager.app.download.DownloadRequestSpec
 import com.cronosmanager.app.download.DownloadSettings
+import com.cronosmanager.app.download.TransportMode
 import com.cronosmanager.app.download.DownloadStatus
 import com.cronosmanager.app.download.DuplicateDownloadSheet
 import com.cronosmanager.app.download.DuplicateResolution
@@ -787,19 +788,29 @@ private fun DownloadSettingsSheet(onDismiss: () -> Unit) {
                     .padding(vertical = 4.dp),
             )
             if (showAdvanced) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Separate TCP connections (HTTP/1.1)", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                        Text("Diagnostic toggle for mobile benchmark testing", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Benchmark transport", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                    Text("Auto (OkHttp) is default; Cronet falls back automatically if unavailable", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val modes = listOf(
+                            TransportMode.AUTO_OKHTTP to "Auto",
+                            TransportMode.OKHTTP_HTTP1 to "HTTP/1.1",
+                            TransportMode.EXPERIMENTAL_CRONET to "Cronet",
+                        )
+                        modes.forEach { (mode, label) ->
+                            val active = settings.transportMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) CronosBlue.copy(alpha = 0.25f) else glassTrackColor(0.08f))
+                                    .border(0.8.dp, if (active) CronosCyan else glassHairlineColor(0.10f), RoundedCornerShape(10.dp))
+                                    .bounceClick { DownloadSettings.update { it.copy(transportMode = mode) } }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) TextPrimary else TextSecondary)
+                            }
+                        }
                     }
-                    Switch(
-                        checked = settings.preferHttp1ForSegments,
-                        onCheckedChange = { v -> DownloadSettings.update { it.copy(preferHttp1ForSegments = v) } },
-                    )
                 }
             }
 
