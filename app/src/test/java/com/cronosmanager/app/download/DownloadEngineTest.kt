@@ -109,12 +109,61 @@ class DownloadEngineTest {
             val stolen = coord.tryStealSegment(512L * 1024L)
             assertNotNull(stolen)
             val chunk = ByteArray(1024) { 0x42 }
-            assertTrue(coord.writeChunk(0, 0L, chunk, chunk.size))
+            assertEquals(chunk.size, coord.writeChunk(0, 0L, chunk, chunk.size))
             val snap = coord.closeSafely(flushBeforeClose = true)
             assertEquals(1024L, snap.first { it.id == 0 }.committedOffset)
         } finally {
             tmp.delete()
         }
+    }
+
+    @Test
+    fun liveStreamCarve_producesDisjointContiguousRangesAndClampsWrites() {
+        val tmp = File.createTempFile("cronos_carve_", ".cronospart")
+        try {
+            val total = 8L * 1024L * 1024L
+            val raf = RandomAccessFile(tmp, "rw")
+            raf.setLength(total)
+            val seg0 = SegmentState(id = 0, start = 0L, end = total - 1L, committedOffset = 0L)
+            val coord = DownloadCheckpointCoordinator(raf, listOf(seg0))
+
+            // Simulate worker 0 writing 256 KB before parallel carving
+            val initialBuf = ByteArray(256 * 1024) { 0x11 }
+            assertEquals(initialBuf.size, coord.writeChunk(0, 0L, initialBuf, initialBuf.size))
+
+            val carved = coord.carveFromLiveStream(additionalCount = 3, minChunkBytes = 512L * 1024L)
+            assertEquals(3, carved.size)
+
+            val snap = coord.forceAndSnapshot()
+            assertEquals(4, snap.size)
+            // Verify zero overlap and contiguous coverage
+            var expectedStart = 0L
+            for (s in snap) {
+                assertEquals(expectedStart, s.start)
+                assertTrue(s.end >= s.start)
+                expectedStart = s.end + 1L
+            }
+            assertEquals(total, expectedStart)
+
+            // Verify writeChunk clamps at segment 0's carved end (cannot overwrite segment 1)
+            val seg0End = coord.currentEndFor(0)
+            val overflow = ByteArray(1024) { 0x22 }
+            val written = coord.writeChunk(0, seg0End - 9L, overflow, overflow.size)
+            assertEquals(10, written)
+
+            coord.closeSafely(flushBeforeClose = true)
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun httpErrorMapping_distinguishesExpiredLinksFromServerErrors() {
+        assertEquals(DownloadErrorCode.LINK_EXPIRED, SegmentedDownloadEngine.mapHttpError(403).code)
+        assertEquals(DownloadErrorCode.LINK_EXPIRED, SegmentedDownloadEngine.mapHttpError(410).code)
+        assertEquals(DownloadErrorCode.HTTP_ERROR, SegmentedDownloadEngine.mapHttpError(503).code)
+        assertEquals(1, SegmentedDownloadEngine.initialAutoWorkerCount(1024L * 1024L, true))
+        assertEquals(4, SegmentedDownloadEngine.initialAutoWorkerCount(25L * 1024L * 1024L, true))
     }
 
     @Test
