@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.StatFs
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -62,11 +63,14 @@ import com.cronosmanager.app.ui.components.NativeWindowBlur
 import com.cronosmanager.app.ui.components.PrimaryButton
 import com.cronosmanager.app.ui.components.SecondaryButton
 import com.cronosmanager.app.ui.components.SheetOverlayHost
+import com.cronosmanager.app.ui.components.StatusPill
 import com.cronosmanager.app.ui.components.WindowBlurTier
 import com.cronosmanager.app.ui.components.bounceClick
 import com.cronosmanager.app.ui.theme.CronosBlue
 import com.cronosmanager.app.ui.theme.CronosCyan
 import com.cronosmanager.app.ui.theme.CronosManagerTheme
+import com.cronosmanager.app.ui.theme.Danger
+import com.cronosmanager.app.ui.theme.Success
 import com.cronosmanager.app.ui.theme.TextPrimary
 import com.cronosmanager.app.ui.theme.TextSecondary
 import com.cronosmanager.app.ui.theme.Warning
@@ -330,6 +334,7 @@ private fun DownloadPopupSheet(
         )
         if (overwriteId != null) {
             DownloadManager.enqueueOverwrite(overwriteId, finalSpec)
+            Toast.makeText(context, "Downloading $chosenName…", Toast.LENGTH_SHORT).show()
             onFinished()
             return
         }
@@ -339,6 +344,7 @@ private fun DownloadPopupSheet(
             return
         }
         DownloadManager.enqueue(finalSpec)
+        Toast.makeText(context, "Downloading $chosenName…", Toast.LENGTH_SHORT).show()
         onFinished()
     }
 
@@ -352,20 +358,42 @@ private fun DownloadPopupSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Download File",
-                style = MaterialTheme.typography.titleLarge,
-                color = TextPrimary,
-                fontWeight = FontWeight.Bold,
-            )
+            val totalBytes = probeResult?.totalBytes?.takeIf { it > 0L }
+            val safetyHeadroom = 32L * 1024L * 1024L
+            val tightThreshold = 512L * 1024L * 1024L
+            val wontFit = totalBytes != null && freeBytes != null && freeBytes!! < (totalBytes + safetyHeadroom)
+            val tightFit = totalBytes != null && freeBytes != null && !wontFit &&
+                freeBytes!! < (totalBytes + safetyHeadroom + tightThreshold)
+            val fitsCleanly = totalBytes != null && freeBytes != null && !wontFit && !tightFit
 
-            GlassCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Download File",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                )
+                when {
+                    wontFit -> StatusPill("Won't fit", Danger)
+                    tightFit -> StatusPill("Tight fit", Warning)
+                    fitsCleanly -> StatusPill("Fits", Success)
+                }
+            }
+
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                glow = if (wontFit) Danger else null,
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(CronosBlue.copy(alpha = 0.18f)),
+                            .background((if (wontFit) Danger else CronosBlue).copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (probing) {
@@ -375,7 +403,12 @@ private fun DownloadPopupSheet(
                                 strokeWidth = 2.dp,
                             )
                         } else {
-                            Icon(Icons.Rounded.Download, contentDescription = null, tint = CronosCyan, modifier = Modifier.size(22.dp))
+                            Icon(
+                                Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = if (wontFit) Danger else CronosCyan,
+                                modifier = Modifier.size(22.dp),
+                            )
                         }
                     }
                     Spacer(Modifier.width(12.dp))
@@ -388,16 +421,37 @@ private fun DownloadPopupSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val sizeText = probeResult?.totalBytes?.takeIf { it > 0L }?.let(::formatBytes)
+                        val typeLabel = resolveFileTypeLabel(fileName, probeResult?.mimeType ?: spec.mimeType)
+                        val sizeText = totalBytes?.let(::formatBytes)
                             ?: if (probing) "Checking size…" else "Unknown size"
                         val freeText = freeBytes?.let { " · Free ${formatBytes(it)}" }.orEmpty()
                         Text(
-                            text = "$sizeText$freeText",
+                            text = "$typeLabel · $sizeText$freeText",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (totalBytes != null && freeBytes != null) {
+                            val storageDetail = if (wontFit) {
+                                val shortBy = (totalBytes + safetyHeadroom - freeBytes!!).coerceAtLeast(1L)
+                                "Not enough space — need ${formatBytes(shortBy)} more"
+                            } else {
+                                val leftAfter = (freeBytes!! - totalBytes).coerceAtLeast(0L)
+                                "${formatBytes(leftAfter)} free after download"
+                            }
+                            Text(
+                                text = storageDetail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    wontFit -> Danger
+                                    tightFit -> Warning
+                                    else -> Success
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -451,11 +505,25 @@ private fun DownloadPopupSheet(
                     modifier = Modifier.weight(0.9f),
                     onClick = onDismiss,
                 )
-                PrimaryButton(
-                    text = "Download",
-                    modifier = Modifier.weight(1.1f),
-                    onClick = { submitDownload() },
-                )
+                if (wontFit) {
+                    SecondaryButton(
+                        text = "Not enough space",
+                        modifier = Modifier.weight(1.1f),
+                        onClick = {
+                            Toast.makeText(
+                                context,
+                                "Free up space or choose another folder",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    )
+                } else {
+                    PrimaryButton(
+                        text = "Download",
+                        modifier = Modifier.weight(1.1f),
+                        onClick = { submitDownload() },
+                    )
+                }
             }
         }
     }
@@ -559,5 +627,35 @@ internal fun openDownloadItem(context: android.content.Context, item: DownloadIt
         runCatching { context.startActivity(intent) }
     } else {
         FileOpener.open(context, out)
+    }
+}
+
+internal fun resolveFileTypeLabel(fileName: String, mimeType: String?): String {
+    val cleanName = fileName.trim()
+    val lower = cleanName.lowercase()
+    when {
+        lower.endsWith(".tar.gz") -> return "TAR.GZ"
+        lower.endsWith(".tar.xz") -> return "TAR.XZ"
+        lower.endsWith(".tar.bz2") -> return "TAR.BZ2"
+        lower.endsWith(".tar.zst") -> return "TAR.ZST"
+    }
+    val dot = cleanName.lastIndexOf('.')
+    if (dot in 1 until cleanName.length - 1) {
+        val ext = cleanName.substring(dot + 1).trim()
+        if (ext.length in 1..6 && ext.all { it.isLetterOrDigit() }) {
+            return ext.uppercase()
+        }
+    }
+    val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    return when {
+        cleanMime == "application/vnd.android.package-archive" -> "APK"
+        cleanMime.contains("rar") -> "RAR"
+        cleanMime.contains("7z") -> "7Z"
+        cleanMime.contains("zip") -> "ZIP"
+        cleanMime.contains("pdf") -> "PDF"
+        cleanMime.startsWith("video/") -> cleanMime.substringAfter('/').uppercase().take(6)
+        cleanMime.startsWith("audio/") -> cleanMime.substringAfter('/').uppercase().take(6)
+        cleanMime.startsWith("image/") -> cleanMime.substringAfter('/').uppercase().take(6)
+        else -> "FILE"
     }
 }
