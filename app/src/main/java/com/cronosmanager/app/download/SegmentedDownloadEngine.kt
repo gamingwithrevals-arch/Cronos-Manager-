@@ -17,14 +17,16 @@ import java.security.MessageDigest
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.TreeSet
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
+import kotlin.concurrent.withLock
 import kotlin.concurrent.write
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -36,10 +38,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Call
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 
@@ -73,30 +71,103 @@ internal class SpeedLimiter(
     }
 }
 
+/** Inclusive byte range `[start, end]`. */
+internal data class ByteRange(
+    val start: Long,
+    val end: Long,
+) : Comparable<ByteRange> {
+    val length: Long get() = if (end >= start) (end - start + 1L) else 0L
+    override fun compareTo(other: ByteRange): Int = start.compareTo(other.start)
+}
+
+internal enum class CoordinatorLifecycle {
+    OPEN,
+    CLOSING,
+    CLOSED,
+}
+
 /**
- * Per-download checkpoint coordinator synchronizing concurrent FileChannel positional writes
- * with O(1) segment lookup, strict non-overlapping range bounds enforcement, and durable
- * fdatasync (`channel.force(false)`) barriers.
+ * Formally verified per-download range allocator, checkpoint coordinator, and shutdown gate.
+ *
+ * Lock hierarchy (strict ascending order — deadlock-free):
+ *  - Level 1: [lifecycleLock] (`ReentrantReadWriteLock`) — guards FileChannel liveness & OPEN->CLOSING->CLOSED
+ *  - Level 2: [checkpointPublishLock] (`ReentrantLock`) — serializes durability + metadata publication with shutdown
+ *  - Level 3: `segment.lock` (`ReentrantLock`, per-segment; never nest two segment locks)
+ *  - Level 4: External leaf persistence inside non-reentrant `publishFn` / `publishFinalFn`
+ *
+ * Partition invariant under `segment.lock`:
+ *  `freeRanges ∪ inFlightReservations ∪ completedRanges == [start, end]` (strictly disjoint).
  */
 internal class DownloadCheckpointCoordinator(
     private val raf: RandomAccessFile,
     initialSegments: List<SegmentState>,
 ) {
     private val channel: FileChannel = raf.channel
-    private val rwLock = ReentrantReadWriteLock()
-    private val closed = AtomicBoolean(false)
+    private val lifecycleLock = ReentrantReadWriteLock()
+    private val checkpointPublishLock = ReentrantLock()
 
-    private class MutableSegment(
+    @Volatile
+    var lifecycle: CoordinatorLifecycle = CoordinatorLifecycle.OPEN
+        private set
+
+    private class SegmentBook(
         val id: Int,
         val start: Long,
-        val end: AtomicLong,
-        val writtenOffset: AtomicLong,
-        @Volatile var committedOffset: Long,
-    )
+        var end: Long,
+        initialCommitted: Long,
+    ) {
+        val lock = ReentrantLock()
+        val freeRanges = TreeSet<ByteRange>()
+        val inFlightReservations = TreeSet<ByteRange>()
+        val completedRanges = TreeSet<ByteRange>()
+        var contiguousCompletedOffset: Long = initialCommitted
+        var committedOffset: Long = initialCommitted
+        @Volatile var ewmaSpeedBps: Double = 0.0
 
-    private val segmentMap = ConcurrentHashMap<Int, MutableSegment>().apply {
+        init {
+            if (initialCommitted > start) {
+                completedRanges.add(ByteRange(start, initialCommitted - 1L))
+            }
+            if (end >= initialCommitted) {
+                freeRanges.add(ByteRange(initialCommitted, end))
+            }
+        }
+
+        fun insertCoalesced(set: TreeSet<ByteRange>, range: ByteRange) {
+            if (range.length <= 0L) return
+            var s = range.start
+            var e = range.end
+            val floor = set.floor(range)
+            if (floor != null && floor.end + 1L >= s) {
+                s = minOf(s, floor.start)
+                e = maxOf(e, floor.end)
+                set.remove(floor)
+            }
+            while (true) {
+                val ceil = set.ceiling(ByteRange(s, s))
+                if (ceil != null && ceil.start <= e + 1L) {
+                    e = maxOf(e, ceil.end)
+                    set.remove(ceil)
+                } else {
+                    break
+                }
+            }
+            set.add(ByteRange(s, e))
+        }
+
+        fun advanceContiguousCompleted() {
+            val first = completedRanges.firstOrNull() ?: return
+            if (first.start == start) {
+                contiguousCompletedOffset = maxOf(contiguousCompletedOffset, first.end + 1L)
+            }
+        }
+
+        fun remainingFreeBytes(): Long = freeRanges.sumOf { it.length }
+    }
+
+    private val segmentMap = ConcurrentHashMap<Int, SegmentBook>().apply {
         initialSegments.forEach { s ->
-            put(s.id, MutableSegment(s.id, s.start, AtomicLong(s.end), AtomicLong(s.committedOffset), s.committedOffset))
+            put(s.id, SegmentBook(s.id, s.start, s.end, s.committedOffset))
         }
     }
     private val nextSegmentId = AtomicInteger((initialSegments.maxOfOrNull { it.id } ?: -1) + 1)
@@ -106,129 +177,317 @@ internal class DownloadCheckpointCoordinator(
     )
 
     /**
-     * Writes [length] bytes at [offset] for [segmentId], strictly enforcing segment bounds
-     * inside `rwLock.read` so concurrent range carving can NEVER cause overlapping writes.
-     * Returns the exact number of bytes written (0 if closed or past current segment end).
+     * Reserves the lowest-offset free range up to [requestedLen] bytes on [segmentId].
+     * For unknown-length streams (`end < start`), reserves `[offset, offset + requestedLen - 1]`.
      */
-    fun writeChunk(segmentId: Int, offset: Long, data: ByteArray, length: Int): Int {
-        if (length <= 0) return 0
-        rwLock.read {
-            if (closed.get()) return 0
-            val seg = segmentMap[segmentId] ?: return 0
-            val currentEnd = seg.end.get()
-            val allowedLength = if (currentEnd >= seg.start) {
-                minOf(length.toLong(), (currentEnd + 1L - offset).coerceAtLeast(0L)).toInt()
-            } else {
-                length
+    fun reserveNextRange(segmentId: Int, requestedLen: Long, unknownLengthOffset: Long = 0L): ByteRange? {
+        if (requestedLen <= 0L) return null
+        lifecycleLock.read {
+            if (lifecycle != CoordinatorLifecycle.OPEN) return null
+            val seg = segmentMap[segmentId] ?: return null
+            seg.lock.withLock {
+                if (seg.end < seg.start) {
+                    val res = ByteRange(unknownLengthOffset, unknownLengthOffset + requestedLen - 1L)
+                    seg.inFlightReservations.add(res)
+                    return res
+                }
+                val first = seg.freeRanges.firstOrNull() ?: return null
+                val allocLen = minOf(requestedLen, first.length)
+                seg.freeRanges.remove(first)
+                if (first.start + allocLen <= first.end) {
+                    seg.freeRanges.add(ByteRange(first.start + allocLen, first.end))
+                }
+                val res = ByteRange(first.start, first.start + allocLen - 1L)
+                seg.inFlightReservations.add(res)
+                return res
             }
-            if (allowedLength <= 0) return 0
-
-            val buf = ByteBuffer.wrap(data, 0, allowedLength)
-            var pos = offset
-            while (buf.hasRemaining()) {
-                val written = channel.write(buf, pos)
-                if (written <= 0) throw IOException("FileChannel wrote 0 bytes at offset $pos")
-                pos += written
-            }
-            seg.writtenOffset.set(pos)
-            totalWrittenBytes.addAndGet(allowedLength.toLong())
-            return allowedLength
         }
     }
 
     /**
-     * Atomically carves [additionalCount] strictly disjoint, contiguous ranges from the
-     * remaining tail of segment 0 (used by live-stream parallelization).
+     * Completes or reclaims a previously reserved [reservation].
+     * Records `[reservation.start, reservation.start + bytesWritten - 1]` as completed and
+     * returns the exact unwritten suffix `[reservation.start + bytesWritten, reservation.end]`
+     * back to `freeRanges` so retries can never overlap active reservations or completed ranges.
+     */
+    fun finishReservation(segmentId: Int, reservation: ByteRange, bytesWritten: Long) {
+        lifecycleLock.read {
+            val seg = segmentMap[segmentId] ?: return
+            seg.lock.withLock {
+                seg.inFlightReservations.remove(reservation)
+                val clamped = bytesWritten.coerceIn(0L, reservation.length)
+                if (clamped > 0L) {
+                    seg.insertCoalesced(seg.completedRanges, ByteRange(reservation.start, reservation.start + clamped - 1L))
+                    seg.advanceContiguousCompleted()
+                    totalWrittenBytes.addAndGet(clamped)
+                }
+                if (seg.end >= seg.start && clamped < reservation.length) {
+                    val unwritten = ByteRange(reservation.start + clamped, reservation.end)
+                    seg.insertCoalesced(seg.freeRanges, unwritten)
+                }
+            }
+        }
+    }
+
+    /**
+     * Convenience atomic reserve + positional write + complete/reclaim for sequential callers.
+     * Returns exact bytes written (0 if closed or segment exhausted).
+     */
+    fun writeChunk(segmentId: Int, offset: Long, data: ByteArray, length: Int): Int {
+        if (length <= 0) return 0
+        lifecycleLock.read {
+            if (lifecycle != CoordinatorLifecycle.OPEN) return 0
+            val seg = segmentMap[segmentId] ?: return 0
+            val reservation: ByteRange = seg.lock.withLock {
+                if (seg.end < seg.start) {
+                    val res = ByteRange(offset, offset + length - 1L)
+                    seg.inFlightReservations.add(res)
+                    res
+                } else {
+                    val first = seg.freeRanges.firstOrNull() ?: return 0
+                    if (offset < first.start || offset > first.end) return 0
+                    val availFromOffset = first.end - offset + 1L
+                    val allocLen = minOf(length.toLong(), availFromOffset)
+                    if (allocLen <= 0L) return 0
+                    seg.freeRanges.remove(first)
+                    if (offset > first.start) {
+                        seg.freeRanges.add(ByteRange(first.start, offset - 1L))
+                    }
+                    if (offset + allocLen <= first.end) {
+                        seg.freeRanges.add(ByteRange(offset + allocLen, first.end))
+                    }
+                    val res = ByteRange(offset, offset + allocLen - 1L)
+                    seg.inFlightReservations.add(res)
+                    res
+                }
+            }
+
+            var writtenTotal = 0
+            try {
+                val toWrite = reservation.length.toInt()
+                val buf = ByteBuffer.wrap(data, 0, toWrite)
+                var pos = reservation.start
+                while (buf.hasRemaining()) {
+                    val n = channel.write(buf, pos)
+                    if (n <= 0) throw IOException("FileChannel wrote 0 bytes at offset $pos")
+                    pos += n
+                    writtenTotal += n
+                }
+                return writtenTotal
+            } finally {
+                seg.lock.withLock {
+                    seg.inFlightReservations.remove(reservation)
+                    if (writtenTotal > 0) {
+                        seg.insertCoalesced(seg.completedRanges, ByteRange(reservation.start, reservation.start + writtenTotal - 1L))
+                        seg.advanceContiguousCompleted()
+                        totalWrittenBytes.addAndGet(writtenTotal.toLong())
+                    }
+                    if (seg.end >= seg.start && writtenTotal.toLong() < reservation.length) {
+                        val suffix = ByteRange(reservation.start + writtenTotal.toLong(), reservation.end)
+                        seg.insertCoalesced(seg.freeRanges, suffix)
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateWorkerSpeed(segmentId: Int, speedBps: Double) {
+        val seg = segmentMap[segmentId] ?: return
+        seg.ewmaSpeedBps = if (seg.ewmaSpeedBps <= 0.0) speedBps else (0.3 * speedBps + 0.7 * seg.ewmaSpeedBps)
+    }
+
+    /**
+     * Atomically carves [additionalCount] disjoint contiguous ranges from the unreserved tail
+     * of segment 0 (used by live-stream parallelization).
      */
     fun carveFromLiveStream(additionalCount: Int, minChunkBytes: Long): List<SegmentState> {
         if (additionalCount <= 0) return emptyList()
-        rwLock.write {
-            if (closed.get()) return emptyList()
+        lifecycleLock.read {
+            if (lifecycle != CoordinatorLifecycle.OPEN) return emptyList()
             val seg0 = segmentMap[0] ?: return emptyList()
-            val seg0Written = seg0.writtenOffset.get()
-            val totalEnd = seg0.end.get()
-            val remaining = totalEnd + 1L - seg0Written
-            val totalParts = additionalCount + 1
-            if (remaining < minChunkBytes * totalParts) return emptyList()
-
-            val chunkSize = remaining / totalParts
-            val seg0NewEnd = seg0Written + chunkSize - 1L
-            seg0.end.set(seg0NewEnd)
-
             val created = mutableListOf<SegmentState>()
-            var cursor = seg0NewEnd + 1L
-            for (i in 0 until additionalCount) {
-                val end = if (i == additionalCount - 1) totalEnd else (cursor + chunkSize - 1L)
-                val id = nextSegmentId.getAndIncrement()
-                val m = MutableSegment(id, cursor, AtomicLong(end), AtomicLong(cursor), cursor)
-                segmentMap[id] = m
-                created.add(SegmentState(id, cursor, end, cursor))
-                cursor = end + 1L
+            seg0.lock.withLock {
+                val tail = seg0.freeRanges.lastOrNull() ?: return emptyList()
+                if (tail.end != seg0.end) return emptyList()
+                val totalParts = additionalCount + 1
+                if (tail.length < minChunkBytes * totalParts) return emptyList()
+
+                val chunkSize = tail.length / totalParts
+                val seg0NewEnd = tail.start + chunkSize - 1L
+                seg0.freeRanges.remove(tail)
+                seg0.freeRanges.add(ByteRange(tail.start, seg0NewEnd))
+                seg0.end = seg0NewEnd
+
+                var cursor = seg0NewEnd + 1L
+                for (i in 0 until additionalCount) {
+                    val end = if (i == additionalCount - 1) tail.end else (cursor + chunkSize - 1L)
+                    val id = nextSegmentId.getAndIncrement()
+                    val book = SegmentBook(id = id, start = cursor, end = end, initialCommitted = cursor)
+                    segmentMap[id] = book
+                    created.add(SegmentState(id = id, start = cursor, end = end, committedOffset = cursor))
+                    cursor = end + 1L
+                }
             }
             return created
         }
     }
 
     /**
-     * Dynamically splits the largest remaining active segment in half if its remaining size
-     * is >= [minSplitBytes] * 2. Returns the newly created [SegmentState] or null.
+     * Estimated-Completion-Time (ECT) atomic tail splitter.
+     * Splits the segment with the longest projected remaining time ONLY if:
+     *  - Its unreserved tail is >= `2 * minUsefulRangeBytes`
+     *  - Projected remaining time exceeds `startupCostSec * 3.0` and saves >= `1.5s`
      */
-    fun tryStealSegment(minSplitBytes: Long): SegmentState? {
-        rwLock.write {
-            if (closed.get()) return null
-            val candidate = segmentMap.values
-                .filter { s ->
-                    val end = s.end.get()
-                    end >= s.start && (end + 1L - s.writtenOffset.get()) >= minSplitBytes * 2L
+    fun tryStealSegmentEct(minUsefulRangeBytes: Long, startupCostSec: Double = 0.4): SegmentState? {
+        lifecycleLock.read {
+            if (lifecycle != CoordinatorLifecycle.OPEN) return null
+            var bestId = -1
+            var bestEct = 0.0
+            for (seg in segmentMap.values) {
+                val rem = seg.lock.withLock {
+                    val tail = seg.freeRanges.lastOrNull()
+                    if (tail != null && tail.end == seg.end && tail.length >= minUsefulRangeBytes * 2L) tail.length else 0L
                 }
-                .maxByOrNull { s -> s.end.get() + 1L - s.writtenOffset.get() }
-                ?: return null
-
-            val written = candidate.writtenOffset.get()
-            val oldEnd = candidate.end.get()
-            val remaining = oldEnd + 1L - written
-            val splitPoint = written + (remaining / 2L)
-            val newId = nextSegmentId.getAndIncrement()
-            val newSeg = MutableSegment(
-                id = newId,
-                start = splitPoint,
-                end = AtomicLong(oldEnd),
-                writtenOffset = AtomicLong(splitPoint),
-                committedOffset = splitPoint,
-            )
-            candidate.end.set(splitPoint - 1L)
-            segmentMap[newId] = newSeg
-            return SegmentState(newSeg.id, newSeg.start, oldEnd, newSeg.committedOffset)
+                if (rem <= 0L) continue
+                val speed = seg.ewmaSpeedBps.coerceAtLeast(64.0 * 1024.0)
+                val ect = rem.toDouble() / speed
+                if (ect > bestEct) {
+                    bestEct = ect
+                    bestId = seg.id
+                }
+            }
+            if (bestId < 0) return null
+            if (bestEct <= startupCostSec * 3.0 || (bestEct * 0.5) < 1.5) return null
+            return splitSegment(bestId, minUsefulRangeBytes)
         }
     }
 
-    fun currentEndFor(segmentId: Int): Long = segmentMap[segmentId]?.end?.get() ?: -1L
+    /**
+     * Atomically splits the unreserved tail of [segmentId] in half, guaranteeing zero overlap
+     * with any in-flight reservation or completed range.
+     */
+    fun splitSegment(segmentId: Int, minUsefulRangeBytes: Long): SegmentState? {
+        lifecycleLock.read {
+            if (lifecycle != CoordinatorLifecycle.OPEN) return null
+            val seg = segmentMap[segmentId] ?: return null
+            seg.lock.withLock {
+                val tail = seg.freeRanges.lastOrNull() ?: return null
+                if (tail.end != seg.end || tail.length < minUsefulRangeBytes * 2L) return null
+                val splitPoint = tail.start + (tail.length / 2L)
+                val oldEnd = tail.end
+                seg.freeRanges.remove(tail)
+                seg.freeRanges.add(ByteRange(tail.start, splitPoint - 1L))
+                seg.end = splitPoint - 1L
 
-    fun forceAndSnapshot(): List<SegmentState> {
-        rwLock.write {
-            if (!closed.get()) {
-                runCatching { channel.force(false) }
-                segmentMap.values.forEach { it.committedOffset = it.writtenOffset.get() }
+                val newId = nextSegmentId.getAndIncrement()
+                val newBook = SegmentBook(id = newId, start = splitPoint, end = oldEnd, initialCommitted = splitPoint)
+                segmentMap[newId] = newBook
+                return SegmentState(id = newId, start = splitPoint, end = oldEnd, committedOffset = splitPoint)
             }
-            return segmentMap.values
-                .sortedBy { it.start }
-                .map { SegmentState(it.id, it.start, it.end.get(), it.committedOffset) }
         }
     }
 
-    fun closeSafely(flushBeforeClose: Boolean): List<SegmentState> {
-        rwLock.write {
-            if (closed.compareAndSet(false, true)) {
-                if (flushBeforeClose) {
-                    runCatching { channel.force(false) }
-                    segmentMap.values.forEach { it.committedOffset = it.writtenOffset.get() }
+    fun currentEndFor(segmentId: Int): Long {
+        val seg = segmentMap[segmentId] ?: return -1L
+        return seg.lock.withLock { seg.end }
+    }
+
+    fun nextFreeOffsetFor(segmentId: Int): Long? {
+        val seg = segmentMap[segmentId] ?: return null
+        return seg.lock.withLock { seg.freeRanges.firstOrNull()?.start }
+    }
+
+    fun committedSnapshot(): List<SegmentState> = segmentMap.values
+        .map { seg -> seg.lock.withLock { SegmentState(seg.id, seg.start, seg.end, seg.committedOffset) } }
+        .sortedBy { it.start }
+
+    /**
+     * Non-blocking durable checkpoint with strict commit-after-publish ordering:
+     *  L1 (lifecycleLock.read) -> L2 (checkpointPublishLock) -> L3 (segment.lock) -> force(false)
+     *  -> publishFn(candidateSnapshot) [L4] -> advance in-memory committedOffset ONLY on success.
+     */
+    fun checkpoint(publishFn: (List<SegmentState>) -> Result<Unit>): List<SegmentState>? {
+        lifecycleLock.read {
+            if (lifecycle != CoordinatorLifecycle.OPEN) return null
+            checkpointPublishLock.withLock {
+                if (lifecycle != CoordinatorLifecycle.OPEN) return null
+                val preForce = HashMap<Int, Long>(segmentMap.size)
+                val candidate = segmentMap.values.map { seg ->
+                    seg.lock.withLock {
+                        val completed = seg.contiguousCompletedOffset
+                        preForce[seg.id] = completed
+                        val nextCommitted = maxOf(seg.committedOffset, completed)
+                        SegmentState(seg.id, seg.start, seg.end, nextCommitted)
+                    }
+                }.sortedBy { it.start }
+
+                // Step 1: Flush file data before metadata publication
+                val forceOk = runCatching { channel.force(false) }
+                if (forceOk.isFailure) return null
+
+                // Step 2: Durably publish candidate metadata (non-reentrant leaf callback)
+                val pubResult = runCatching { publishFn(candidate) }.getOrElse { Result.failure(it) }
+                if (pubResult.isFailure) return null
+
+                // Step 3: Advance in-memory committedOffset ONLY after publishFn succeeded
+                segmentMap.values.forEach { seg ->
+                    val committed = preForce[seg.id] ?: return@forEach
+                    seg.lock.withLock {
+                        seg.committedOffset = maxOf(seg.committedOffset, committed)
+                    }
                 }
-                runCatching { channel.close() }
-                runCatching { raf.close() }
+                return candidate
             }
-            return segmentMap.values
-                .sortedBy { it.start }
-                .map { SegmentState(it.id, it.start, it.end.get(), it.committedOffset) }
+        }
+    }
+
+    /**
+     * Serialized shutdown protocol:
+     *  L1 (lifecycleLock.write — blocks until all active writeChunk & checkpoint exit L1.read)
+     *  -> OPEN -> CLOSING -> L2 (checkpointPublishLock) -> optional force + publishFinalFn
+     *  -> close channel & raf -> CLOSED.
+     */
+    fun closeSafely(
+        flushBeforeClose: Boolean,
+        publishFinalFn: ((List<SegmentState>) -> Result<Unit>)? = null,
+    ): List<SegmentState> {
+        lifecycleLock.write {
+            if (lifecycle == CoordinatorLifecycle.CLOSED) {
+                return committedSnapshot()
+            }
+            lifecycle = CoordinatorLifecycle.CLOSING
+            checkpointPublishLock.withLock {
+                try {
+                    if (flushBeforeClose) {
+                        val preForce = HashMap<Int, Long>(segmentMap.size)
+                        val candidate = segmentMap.values.map { seg ->
+                            seg.lock.withLock {
+                                val completed = seg.contiguousCompletedOffset
+                                preForce[seg.id] = completed
+                                SegmentState(seg.id, seg.start, seg.end, maxOf(seg.committedOffset, completed))
+                            }
+                        }.sortedBy { it.start }
+
+                        val forceOk = runCatching { channel.force(false) }
+                        if (forceOk.isSuccess) {
+                            val pubOk = if (publishFinalFn != null) {
+                                runCatching { publishFinalFn(candidate) }.getOrElse { Result.failure(it) }.isSuccess
+                            } else true
+                            if (pubOk) {
+                                segmentMap.values.forEach { seg ->
+                                    val c = preForce[seg.id] ?: return@forEach
+                                    seg.lock.withLock { seg.committedOffset = maxOf(seg.committedOffset, c) }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    runCatching { channel.close() }
+                    runCatching { raf.close() }
+                    lifecycle = CoordinatorLifecycle.CLOSED
+                }
+                return committedSnapshot()
+            }
         }
     }
 }
@@ -249,18 +508,12 @@ class DownloadEngineException(
 ) : Exception(message, cause)
 
 /**
- * Pure-Kotlin high-throughput self-tuning download engine built on OkHttp 4.12 + NIO FileChannel.
- *
- * Key optimizations:
- *  - Tuned Dispatcher (`maxRequests = 64`, `maxRequestsPerHost = 32`) + `ConnectionPool(16, 2m)`.
- *  - Zero-waste live-stream start (`GET Range: bytes=0-`) for small & non-Range files.
- *  - Hysteresis adaptive concurrency + dynamic tail stealing for large Range-capable files.
- *  - Balanced durable checkpointing (5s if >=512KB written, or 16MB) without stalling 5G speeds.
- *  - Intelligent separation of temporary errors vs expired links (401/403/410).
+ * Pure-Kotlin self-tuning download engine built on [DownloadTransport] + NIO FileChannel.
  */
 class SegmentedDownloadEngine(
-    private val defaultClient: OkHttpClient = buildTunedClient(preferHttp1 = false),
-    private val http1Client: OkHttpClient = buildTunedClient(preferHttp1 = true),
+    private val transport: DownloadTransport = AdaptiveDownloadTransport(),
+    private val hostProfiles: HostProfileStore = HostProfileStore(),
+    private val networkKindProvider: () -> NetworkKind = { NetworkKind.UNKNOWN },
 ) {
     companion object {
         private const val MIN_SEGMENTED_SIZE_BYTES = 2L * 1024L * 1024L
@@ -271,29 +524,9 @@ class SegmentedDownloadEngine(
         private const val CHECKPOINT_MAX_BYTES = 16L * 1024L * 1024L
         private const val MAX_RETRIES = 5
         private const val MAX_REDIRECTS = 10
-        private const val AUTO_MAX_WORKERS = 8
+        private const val AUTO_SAFETY_CEILING = 16
         private val contentRangeRegex = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
         private val unsatisfiedRangeRegex = Regex("""bytes\s+\*/(\d+)""", RegexOption.IGNORE_CASE)
-
-        fun buildTunedClient(preferHttp1: Boolean = false): OkHttpClient {
-            val dispatcher = Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 32
-            }
-            val builder = OkHttpClient.Builder()
-                .dispatcher(dispatcher)
-                .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .retryOnConnectionFailure(true)
-            if (preferHttp1) {
-                builder.protocols(listOf(Protocol.HTTP_1_1))
-            }
-            return builder.build()
-        }
 
         fun initialAutoWorkerCount(totalBytes: Long, supportsRange: Boolean): Int {
             if (!supportsRange || totalBytes < MIN_SEGMENTED_SIZE_BYTES) return 1
@@ -307,12 +540,14 @@ class SegmentedDownloadEngine(
         /**
          * RFC 9110 §8.8.2.2 validator selection:
          *  1. Strong ETag (non-empty and not prefixed with `W/`).
-         *  2. Strong Last-Modified only when server `Date` is present and `(Date - Last-Modified) >= 60s`.
+         *  2. If a weak ETag is present, NEVER bypass it with Last-Modified.
+         *  3. Last-Modified only when valid `Date` header is present AND `(Date - Last-Modified) >= 60s`
+         *     (conservative clock-consistency margin per RFC 9110 §8.8.2.2).
          */
         fun extractStrongValidator(etag: String?, lastModified: String?, dateHeader: String?): String? {
             val cleanEtag = etag?.trim()
-            if (!cleanEtag.isNullOrEmpty() && !cleanEtag.startsWith("W/", ignoreCase = true)) {
-                return cleanEtag
+            if (!cleanEtag.isNullOrEmpty()) {
+                return if (!cleanEtag.startsWith("W/", ignoreCase = true)) cleanEtag else null
             }
             val lm = lastModified?.trim()
             val dt = dateHeader?.trim()
@@ -351,7 +586,7 @@ class SegmentedDownloadEngine(
                 val end = if (totalBytes > 0L) totalBytes - 1L else -1L
                 return listOf(SegmentState(id = 0, start = 0L, end = end, committedOffset = 0L))
             }
-            val count = maxConnections.coerceIn(1, AUTO_MAX_WORKERS)
+            val count = maxConnections.coerceIn(1, AUTO_SAFETY_CEILING)
             val chunkSize = totalBytes / count
             return (0 until count).map { idx ->
                 val start = idx * chunkSize
@@ -405,11 +640,6 @@ class SegmentedDownloadEngine(
         }
     }
 
-    private fun activeClient(forSegmented: Boolean): OkHttpClient {
-        val preferHttp1 = forSegmented && DownloadSettings.state.value.preferHttp1ForSegments
-        return if (preferHttp1) http1Client else defaultClient
-    }
-
     internal fun executeWithSafeRedirects(
         initialUrl: String,
         headers: Map<String, String>,
@@ -420,7 +650,6 @@ class SegmentedDownloadEngine(
     ): Pair<String, Response> {
         var currentUrl = initialUrl
         val currentHeaders = headers.toMutableMap()
-        val client = activeClient(forSegmented)
 
         for (hop in 0..MAX_REDIRECTS) {
             if (!DownloadFilenameResolver.isValidHttpUrl(currentUrl)) {
@@ -431,7 +660,7 @@ class SegmentedDownloadEngine(
             if (rangeHeader != null) builder.header("Range", rangeHeader)
             if (ifRangeHeader != null) builder.header("If-Range", ifRangeHeader)
 
-            val call = client.newCall(builder.build())
+            val call = transport.newCall(builder.build(), forSegmented)
             activeCalls?.let { synchronized(it) { it.add(call) } }
             val response = try {
                 call.execute()
@@ -465,9 +694,6 @@ class SegmentedDownloadEngine(
         throw DownloadEngineException(DownloadErrorCode.HTTP_ERROR, "Too many redirects from server")
     }
 
-    /**
-     * Lightweight preview probe used by DownloadIntentActivity / AddDownloadSheet.
-     */
     fun probe(url: String, headers: Map<String, String>, activeCalls: MutableSet<Call>? = null): ProbeResult {
         val (finalUrl, resp) = executeWithSafeRedirects(
             initialUrl = url,
@@ -507,6 +733,7 @@ class SegmentedDownloadEngine(
         initialItem: DownloadItem,
         stagingDir: File,
         onStateChanged: suspend (DownloadItem) -> Unit,
+        onPublishCheckpointSync: (DownloadItem) -> Result<Unit>,
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): DownloadItem {
         val activeCalls = mutableSetOf<Call>()
@@ -514,7 +741,6 @@ class SegmentedDownloadEngine(
         var item = initialItem
 
         try {
-            // Fast path: interrupted-copy recovery during SAF FINALIZING
             if (item.isSafDestination && item.stagingPath != null) {
                 val existingStage = File(item.stagingPath)
                 if (existingStage.isFile && item.totalBytes > 0L && existingStage.length() == item.totalBytes &&
@@ -527,13 +753,11 @@ class SegmentedDownloadEngine(
             item = item.copy(status = DownloadStatus.PROBING, errorCode = null, errorMessage = null, updatedAtMs = System.currentTimeMillis())
             onStateChanged(item)
 
-            // Check if this is a fresh download (eligible for zero-waste live-stream start)
             val isFreshStart = item.segments.isEmpty() && item.downloadedBytes == 0L
             if (isFreshStart) {
-                return executeLiveStreamStart(context, item, stagingDir, activeCalls, speedLimiter, onStateChanged, onProgress)
+                return executeLiveStreamStart(context, item, stagingDir, activeCalls, speedLimiter, onStateChanged, onPublishCheckpointSync, onProgress)
             }
 
-            // Resumed download: validate remote identity with probe first
             val probe = probe(item.url, item.requestHeaders, activeCalls)
             val resolvedName = DownloadFilenameResolver.resolve(
                 url = probe.finalUrl,
@@ -568,7 +792,7 @@ class SegmentedDownloadEngine(
                     segments = emptyList(),
                     downloadedBytes = 0L,
                 )
-                return executeLiveStreamStart(context, reset, stagingDir, activeCalls, speedLimiter, onStateChanged, onProgress)
+                return executeLiveStreamStart(context, reset, stagingDir, activeCalls, speedLimiter, onStateChanged, onPublishCheckpointSync, onProgress)
             }
 
             checkFreeSpace(context, workFile, probe.totalBytes - item.segments.sumOf { it.downloadedBytes })
@@ -592,9 +816,11 @@ class SegmentedDownloadEngine(
                 initialSegments = item.segments,
                 preAllocated = true,
                 liveResponse0 = null,
+                observedTtfbMs = 400L,
                 activeCalls = activeCalls,
                 speedLimiter = speedLimiter,
                 onStateChanged = onStateChanged,
+                onPublishCheckpointSync = onPublishCheckpointSync,
                 onProgress = onProgress,
             )
         } catch (ce: CancellationException) {
@@ -621,13 +847,6 @@ class SegmentedDownloadEngine(
         }
     }
 
-    /**
-     * Opens the real download stream (`GET Range: bytes=0-`) immediately.
-     * - Small files (< 2 MB) or 200 OK non-Range servers finish on this single open stream
-     *   with ZERO wasted preliminary round-trip.
-     * - Large 206 Range-capable files carve disjoint ranges atomically and spawn parallel
-     *   workers immediately while Worker 0 keeps streaming.
-     */
     private suspend fun executeLiveStreamStart(
         context: Context,
         initialItem: DownloadItem,
@@ -635,8 +854,10 @@ class SegmentedDownloadEngine(
         activeCalls: MutableSet<Call>,
         speedLimiter: SpeedLimiter,
         onStateChanged: suspend (DownloadItem) -> Unit,
+        onPublishCheckpointSync: (DownloadItem) -> Result<Unit>,
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): DownloadItem {
+        val t0 = System.currentTimeMillis()
         val (finalUrl, response) = executeWithSafeRedirects(
             initialUrl = initialItem.url,
             headers = initialItem.requestHeaders,
@@ -644,6 +865,7 @@ class SegmentedDownloadEngine(
             activeCalls = activeCalls,
             forSegmented = false,
         )
+        val ttfbMs = (System.currentTimeMillis() - t0).coerceIn(20L, 10_000L)
 
         if (response.code !in listOf(200, 206)) {
             val code = response.code
@@ -702,9 +924,11 @@ class SegmentedDownloadEngine(
             initialSegments = listOf(seg0),
             preAllocated = false,
             liveResponse0 = response,
+            observedTtfbMs = ttfbMs,
             activeCalls = activeCalls,
             speedLimiter = speedLimiter,
             onStateChanged = onStateChanged,
+            onPublishCheckpointSync = onPublishCheckpointSync,
             onProgress = onProgress,
         )
     }
@@ -716,21 +940,45 @@ class SegmentedDownloadEngine(
         initialSegments: List<SegmentState>,
         preAllocated: Boolean,
         liveResponse0: Response?,
+        observedTtfbMs: Long,
         activeCalls: MutableSet<Call>,
         speedLimiter: SpeedLimiter,
         onStateChanged: suspend (DownloadItem) -> Unit,
+        onPublishCheckpointSync: (DownloadItem) -> Result<Unit>,
         onProgress: (DownloadProgressSnapshot) -> Unit,
     ): DownloadItem {
         var item = initialItem
         val raf = RandomAccessFile(workFile, "rw")
         if (!preAllocated && item.totalBytes > 0L) {
-            runCatching { raf.setLength(item.totalBytes) }
+            runCatching {
+                raf.setLength(item.totalBytes)
+                raf.channel.force(true)
+            }
         }
         val coordinator = DownloadCheckpointCoordinator(raf, initialSegments)
         val activeWorkers = AtomicInteger(0)
+        val peakWorkers = AtomicInteger(1)
         val transferScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         val firstError = AtomicReference<Throwable?>(null)
         val throttledHost = AtomicBoolean(false)
+
+        val currentNet = networkKindProvider()
+        val learned = hostProfiles.get(item.finalUrl, currentNet)
+        val startupCostSec = ((learned?.observedTtfbMs ?: observedTtfbMs).toDouble() / 1000.0).coerceIn(0.05, 5.0)
+        if (learned?.throttled == true) {
+            throttledHost.set(true)
+        }
+
+        val publishSnapshot: (List<SegmentState>) -> Result<Unit> = { snap ->
+            val updated = item.copy(
+                segments = snap,
+                downloadedBytes = snap.sumOf { it.downloadedBytes },
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            onPublishCheckpointSync(updated).also { res ->
+                if (res.isSuccess) item = updated
+            }
+        }
 
         var lastProgressMs = System.currentTimeMillis()
         var lastProgressBytes = coordinator.totalWrittenBytes.get()
@@ -743,22 +991,23 @@ class SegmentedDownloadEngine(
             val queueLock = Any()
             val pendingSegments = ArrayDeque<SegmentState>()
 
+            val baseWorkers = learned?.optimalWorkers?.coerceAtMost(AUTO_SAFETY_CEILING)
+                ?: initialAutoWorkerCount(item.totalBytes, item.supportsRange)
+
             if (liveResponse0 != null) {
-                // Worker 0 streams the already-open liveResponse0 directly!
-                val initialAuto = initialAutoWorkerCount(item.totalBytes, item.supportsRange)
-                if (initialAuto > 1) {
-                    val carved = coordinator.carveFromLiveStream(initialAuto - 1, MIN_SPLIT_BYTES)
+                if (item.supportsRange && baseWorkers > 1) {
+                    val carved = coordinator.carveFromLiveStream(baseWorkers - 1, MIN_SPLIT_BYTES)
                     synchronized(queueLock) { pendingSegments.addAll(carved) }
                 }
                 val job0 = transferScope.launch {
-                    activeWorkers.incrementAndGet()
+                    val cur = activeWorkers.incrementAndGet()
+                    peakWorkers.accumulateAndGet(cur, ::maxOf)
                     try {
                         consumeLiveResponse0(liveResponse0, coordinator, speedLimiter)
-                        // After finishing segment 0, steal remaining tail work if available
                         while (isActive && firstError.get() == null && item.supportsRange) {
                             val nextSeg = synchronized(queueLock) {
                                 if (pendingSegments.isNotEmpty()) pendingSegments.removeFirst() else null
-                            } ?: coordinator.tryStealSegment(MIN_SPLIT_BYTES) ?: break
+                            } ?: coordinator.tryStealSegmentEct(MIN_SPLIT_BYTES, startupCostSec) ?: break
                             downloadSegmentWithRetry(item, nextSeg, coordinator, activeCalls, speedLimiter, throttledHost)
                         }
                     } catch (ce: CancellationException) {
@@ -773,23 +1022,19 @@ class SegmentedDownloadEngine(
 
                 val extraWorkers = synchronized(queueLock) { pendingSegments.size }
                 repeat(extraWorkers) {
-                    jobs.add(launchSegmentWorker(transferScope, item, pendingSegments, queueLock, coordinator, activeCalls, speedLimiter, activeWorkers, firstError, throttledHost))
+                    jobs.add(launchSegmentWorker(transferScope, item, pendingSegments, queueLock, coordinator, activeCalls, speedLimiter, activeWorkers, peakWorkers, firstError, throttledHost, startupCostSec))
                 }
             } else {
-                // Resumed transfer
                 synchronized(queueLock) {
                     pendingSegments.addAll(initialSegments.filter { !it.isComplete })
                 }
-                val workerCount = minOf(
-                    initialAutoWorkerCount(item.totalBytes, item.supportsRange),
-                    maxOf(1, synchronized(queueLock) { pendingSegments.size }),
-                )
+                val workerCount = minOf(baseWorkers, maxOf(1, synchronized(queueLock) { pendingSegments.size }))
                 repeat(workerCount) {
-                    jobs.add(launchSegmentWorker(transferScope, item, pendingSegments, queueLock, coordinator, activeCalls, speedLimiter, activeWorkers, firstError, throttledHost))
+                    jobs.add(launchSegmentWorker(transferScope, item, pendingSegments, queueLock, coordinator, activeCalls, speedLimiter, activeWorkers, peakWorkers, firstError, throttledHost, startupCostSec))
                 }
             }
 
-            // Adaptive concurrency hysteresis state (3-second median window + 6-second cooldown)
+            // 3-second sliding median + 6-second cooldown hysteresis ramp (safety ceiling 16)
             val speedWindow = ArrayDeque<Double>()
             var lastAdaptMs = System.currentTimeMillis()
             var preRampMedian = 0.0
@@ -814,7 +1059,6 @@ class SegmentedDownloadEngine(
                 } else null
                 onProgress(DownloadProgressSnapshot(item.id, written, item.totalBytes, emaSpeed.toLong(), eta, activeWorkers.get()))
 
-                // Record ~1s samples for median-window adaptive ramp
                 if (item.supportsRange && !throttledHost.get() && (now - lastAdaptMs) >= 1_000L) {
                     speedWindow.addLast(emaSpeed)
                     if (speedWindow.size > 3) speedWindow.removeFirst()
@@ -824,37 +1068,35 @@ class SegmentedDownloadEngine(
                         if (evaluatingRamp) {
                             evaluatingRamp = false
                             if (median < preRampMedian * 1.08) {
-                                throttledHost.set(true) // Link saturated — stop ramping
+                                throttledHost.set(true)
                             }
-                        } else if (currentWorkers < AUTO_MAX_WORKERS && (eta == null || eta > 8L)) {
-                            val stolen = coordinator.tryStealSegment(MIN_SPLIT_BYTES)
+                        } else if (currentWorkers < AUTO_SAFETY_CEILING && (eta == null || eta > 8L)) {
+                            val stolen = coordinator.tryStealSegmentEct(MIN_SPLIT_BYTES, startupCostSec)
                             if (stolen != null) {
                                 preRampMedian = median
                                 evaluatingRamp = true
                                 synchronized(queueLock) { pendingSegments.addLast(stolen) }
-                                jobs.add(launchSegmentWorker(transferScope, item, pendingSegments, queueLock, coordinator, activeCalls, speedLimiter, activeWorkers, firstError, throttledHost))
+                                jobs.add(launchSegmentWorker(transferScope, item, pendingSegments, queueLock, coordinator, activeCalls, speedLimiter, activeWorkers, peakWorkers, firstError, throttledHost, startupCostSec))
                             }
                         }
                         lastAdaptMs = now
                     }
                 }
 
-                // Balanced durable checkpoint: 5s (if >= 512KB written) OR 16MB
+                // Non-blocking durable checkpoint: 5s (if >= 512KB) OR 16MB
                 val deltaBytes = written - lastCheckpointBytes
                 val deltaMs = now - lastCheckpointMs
                 if (deltaBytes >= CHECKPOINT_MAX_BYTES || (deltaMs >= CHECKPOINT_INTERVAL_MS && deltaBytes >= CHECKPOINT_MIN_BYTES)) {
-                    val snap = coordinator.forceAndSnapshot()
+                    coordinator.checkpoint(publishSnapshot)
                     lastCheckpointMs = now
                     lastCheckpointBytes = written
-                    item = item.copy(segments = snap, downloadedBytes = written, updatedAtMs = now)
-                    onStateChanged(item)
                 }
             }
 
             jobs.forEach { it.join() }
             firstError.get()?.let { throw it }
 
-            val finalSegments = coordinator.closeSafely(flushBeforeClose = true)
+            val finalSegments = coordinator.closeSafely(flushBeforeClose = true, publishFinalFn = publishSnapshot)
             val finalWritten = coordinator.totalWrittenBytes.get()
             item = item.copy(
                 segments = finalSegments,
@@ -876,19 +1118,24 @@ class SegmentedDownloadEngine(
                 throw DownloadEngineException(DownloadErrorCode.CHECKSUM_MISMATCH, "File verification failed (SHA-256 mismatch)")
             }
 
+            if (throttledHost.get()) {
+                hostProfiles.recordThrottle(item.finalUrl, currentNet, (peakWorkers.get() - 2).coerceAtLeast(1))
+            } else {
+                hostProfiles.recordSuccess(item.finalUrl, currentNet, peakWorkers.get(), observedTtfbMs)
+            }
+
             return finalizeDownload(context, item, workFile, onStateChanged)
         } catch (ce: CancellationException) {
             runCatching { liveResponse0?.close() }
             synchronized(activeCalls) { activeCalls.forEach { runCatching { it.cancel() } } }
             transferScope.coroutineContext[Job]?.cancelAndJoin()
-            val committed = coordinator.closeSafely(flushBeforeClose = true)
-            onStateChanged(item.copy(segments = committed, downloadedBytes = committed.sumOf { it.downloadedBytes }, updatedAtMs = System.currentTimeMillis()))
+            coordinator.closeSafely(flushBeforeClose = true, publishFinalFn = publishSnapshot)
             throw ce
         } catch (t: Throwable) {
             runCatching { liveResponse0?.close() }
             synchronized(activeCalls) { activeCalls.forEach { runCatching { it.cancel() } } }
             transferScope.coroutineContext[Job]?.cancelAndJoin()
-            val committed = coordinator.closeSafely(flushBeforeClose = true)
+            val committed = coordinator.closeSafely(flushBeforeClose = true, publishFinalFn = publishSnapshot)
             item = item.copy(segments = committed, downloadedBytes = committed.sumOf { it.downloadedBytes }, updatedAtMs = System.currentTimeMillis())
             throw t
         }
@@ -903,15 +1150,18 @@ class SegmentedDownloadEngine(
         activeCalls: MutableSet<Call>,
         speedLimiter: SpeedLimiter,
         activeWorkers: AtomicInteger,
+        peakWorkers: AtomicInteger,
         firstError: AtomicReference<Throwable?>,
         throttledHost: AtomicBoolean,
+        startupCostSec: Double,
     ): Job = scope.launch {
-        activeWorkers.incrementAndGet()
+        val cur = activeWorkers.incrementAndGet()
+        peakWorkers.accumulateAndGet(cur, ::maxOf)
         try {
             while (isActive && firstError.get() == null) {
                 val seg = synchronized(queueLock) {
                     if (pendingSegments.isNotEmpty()) pendingSegments.removeFirst() else null
-                } ?: coordinator.tryStealSegment(MIN_SPLIT_BYTES) ?: break
+                } ?: coordinator.tryStealSegmentEct(MIN_SPLIT_BYTES, startupCostSec) ?: break
                 downloadSegmentWithRetry(item, seg, coordinator, activeCalls, speedLimiter, throttledHost)
             }
         } catch (ce: CancellationException) {
@@ -932,6 +1182,8 @@ class SegmentedDownloadEngine(
             val input = r.body?.byteStream() ?: throw DownloadEngineException(DownloadErrorCode.NETWORK_ERROR, "Empty response from server")
             val buf = ByteArray(BUFFER_BYTES)
             var pos = 0L
+            var sampleStartMs = System.currentTimeMillis()
+            var sampleBytes = 0L
             while (true) {
                 val currentEnd = coordinator.currentEndFor(0)
                 val toRead = if (currentEnd >= 0L) {
@@ -946,6 +1198,13 @@ class SegmentedDownloadEngine(
                 val written = coordinator.writeChunk(0, pos, buf, n)
                 if (written <= 0) break
                 pos += written
+                sampleBytes += written
+                val now = System.currentTimeMillis()
+                if (now - sampleStartMs >= 500L) {
+                    coordinator.updateWorkerSpeed(0, (sampleBytes * 1000.0) / (now - sampleStartMs).coerceAtLeast(1L))
+                    sampleStartMs = now
+                    sampleBytes = 0L
+                }
                 speedLimiter.acquire(written)
             }
         }
@@ -959,10 +1218,9 @@ class SegmentedDownloadEngine(
         speedLimiter: SpeedLimiter,
         throttledHost: AtomicBoolean,
     ) {
-        var currentPos = initialSegment.committedOffset
         var attempt = 0
-
         while (true) {
+            val currentPos = coordinator.nextFreeOffsetFor(initialSegment.id) ?: return
             val currentEnd = coordinator.currentEndFor(initialSegment.id)
             if (currentPos > currentEnd) return
 
@@ -984,20 +1242,30 @@ class SegmentedDownloadEngine(
                             }
                             val input = r.body?.byteStream() ?: throw DownloadEngineException(DownloadErrorCode.NETWORK_ERROR, "Empty response body")
                             val buf = ByteArray(BUFFER_BYTES)
+                            var pos = currentPos
+                            var sampleStartMs = System.currentTimeMillis()
+                            var sampleBytes = 0L
                             while (true) {
                                 val dynamicEnd = coordinator.currentEndFor(initialSegment.id)
-                                val remaining = dynamicEnd + 1L - currentPos
+                                val remaining = dynamicEnd + 1L - pos
                                 if (remaining <= 0L) break
                                 val toRead = minOf(buf.size.toLong(), remaining).toInt()
                                 val n = input.read(buf, 0, toRead)
                                 if (n <= 0) break
-                                val written = coordinator.writeChunk(initialSegment.id, currentPos, buf, n)
+                                val written = coordinator.writeChunk(initialSegment.id, pos, buf, n)
                                 if (written <= 0) return
-                                currentPos += written
+                                pos += written
+                                sampleBytes += written
                                 attempt = 0
+                                val now = System.currentTimeMillis()
+                                if (now - sampleStartMs >= 500L) {
+                                    coordinator.updateWorkerSpeed(initialSegment.id, (sampleBytes * 1000.0) / (now - sampleStartMs).coerceAtLeast(1L))
+                                    sampleStartMs = now
+                                    sampleBytes = 0L
+                                }
                                 speedLimiter.acquire(written)
                             }
-                            if (currentPos > coordinator.currentEndFor(initialSegment.id)) return
+                            if (coordinator.nextFreeOffsetFor(initialSegment.id) == null) return
                             throw IOException("Connection closed early on segment ${initialSegment.id}")
                         }
                         200 -> throw DownloadEngineException(

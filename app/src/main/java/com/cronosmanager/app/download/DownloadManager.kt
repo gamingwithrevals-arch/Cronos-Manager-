@@ -33,7 +33,15 @@ object DownloadManager {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val stateMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
-    private val engine = SegmentedDownloadEngine()
+    private val transport = AdaptiveDownloadTransport()
+    private val hostProfiles = HostProfileStore()
+    @Volatile
+    private var currentNetworkKind: NetworkKind = NetworkKind.UNKNOWN
+    private val engine = SegmentedDownloadEngine(
+        transport = transport,
+        hostProfiles = hostProfiles,
+        networkKindProvider = { currentNetworkKind },
+    )
 
     @Volatile
     private var appContext: Context? = null
@@ -65,6 +73,7 @@ object DownloadManager {
         val ctx = context.applicationContext
         appContext = ctx
         DownloadSettings.load(ctx)
+        transport.initCronetAsync(ctx)
         val stateDir = File(ctx.filesDir, "downloads").apply { mkdirs() }
         val stageDir = File(ctx.filesDir, "download-staging").apply { mkdirs() }
         stagingDir = stageDir
@@ -390,6 +399,15 @@ object DownloadManager {
                             persistLocked()
                         }
                     },
+                    onPublishCheckpointSync = { updated ->
+                        // Strictly non-reentrant leaf persistence (Level 4 only; never acquires stateMutex)
+                        val ds = store ?: return@executeDownload Result.success(Unit)
+                        val snapshotList = _items.value.map { if (it.id == updated.id) updated else it }
+                        runCatching {
+                            ds.writePayloadSync(DownloadStorePayload(items = snapshotList))
+                            _items.update { cur -> cur.map { if (it.id == updated.id) updated else it } }
+                        }
+                    },
                     onProgress = { snap ->
                         _progressMap.update { it + (snap.id to snap) }
                         val sumSpeed = _progressMap.value.values.sumOf { it.speedBps }
@@ -476,6 +494,11 @@ object DownloadManager {
         val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         isUnmeteredNetwork = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+        currentNetworkKind = when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> NetworkKind.WIFI
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> NetworkKind.CELLULAR
+            else -> NetworkKind.UNKNOWN
+        }
 
         runCatching {
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
@@ -489,6 +512,11 @@ object DownloadManager {
                     val unmetered = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     val changed = unmetered != isUnmeteredNetwork
                     isUnmeteredNetwork = unmetered
+                    currentNetworkKind = when {
+                        networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkKind.WIFI
+                        networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkKind.CELLULAR
+                        else -> NetworkKind.UNKNOWN
+                    }
                     if (changed && unmetered) {
                         scheduleNext(context)
                     }

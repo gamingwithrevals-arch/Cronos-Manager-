@@ -14,8 +14,8 @@ data class DownloadSettingsState(
     val notificationsEnabled: Boolean = true,
     /** Speed limit in bytes per second; 0L means Unlimited. */
     val speedLimitBps: Long = 0L,
-    /** Hidden Advanced Diagnostic toggle for benchmarking HTTP/1.1 vs negotiated HTTP/2. */
-    val preferHttp1ForSegments: Boolean = false,
+    /** Hidden Advanced Diagnostic selector for A/B transport benchmarking. */
+    val transportMode: TransportMode = TransportMode.AUTO_OKHTTP,
 )
 
 /**
@@ -29,7 +29,7 @@ object DownloadSettings {
     private const val KEY_AUTO_RETRY = "auto_retry_resume"
     private const val KEY_NOTIFICATIONS = "notifications_enabled"
     private const val KEY_SPEED_LIMIT_BPS = "speed_limit_bps"
-    private const val KEY_PREFER_HTTP1 = "prefer_http1_segments"
+    private const val KEY_TRANSPORT_MODE = "transport_mode"
 
     @Volatile
     private var prefs: SharedPreferences? = null
@@ -40,6 +40,9 @@ object DownloadSettings {
     fun load(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
+        val modeName = sp.getString(KEY_TRANSPORT_MODE, TransportMode.AUTO_OKHTTP.name)
+        val parsedMode = runCatching { TransportMode.valueOf(modeName.orEmpty()) }
+            .getOrDefault(TransportMode.AUTO_OKHTTP)
         _state.value = DownloadSettingsState(
             maxSimultaneousDownloads = sp.getInt(KEY_MAX_SIMULTANEOUS, 3).coerceIn(1, 5),
             defaultFolder = sp.getString(KEY_DEFAULT_FOLDER, "").orEmpty(),
@@ -47,7 +50,7 @@ object DownloadSettings {
             autoRetryAndResume = sp.getBoolean(KEY_AUTO_RETRY, true),
             notificationsEnabled = sp.getBoolean(KEY_NOTIFICATIONS, true),
             speedLimitBps = sp.getLong(KEY_SPEED_LIMIT_BPS, 0L).coerceAtLeast(0L),
-            preferHttp1ForSegments = sp.getBoolean(KEY_PREFER_HTTP1, false),
+            transportMode = parsedMode,
         )
     }
 
@@ -66,7 +69,7 @@ object DownloadSettings {
             ?.putBoolean(KEY_AUTO_RETRY, next.autoRetryAndResume)
             ?.putBoolean(KEY_NOTIFICATIONS, next.notificationsEnabled)
             ?.putLong(KEY_SPEED_LIMIT_BPS, next.speedLimitBps)
-            ?.putBoolean(KEY_PREFER_HTTP1, next.preferHttp1ForSegments)
+            ?.putString(KEY_TRANSPORT_MODE, next.transportMode.name)
             ?.apply()
     }
 
